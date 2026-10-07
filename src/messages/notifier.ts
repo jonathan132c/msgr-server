@@ -1,6 +1,9 @@
 /** Called with no payload: a listener re-reads the mailbox, so nothing about the envelope travels here. */
 export type MailboxListener = () => void
 
+/** Told which device got mail, and nothing else; push wake (MSGR-1.8) needs the address because an offline device has no per-device listener. */
+export type MailboxAddressListener = (aci: string, deviceId: number) => void
+
 /**
  * The in-process "new mail for this device" signal. PUT /v1/messages fires it
  * after its transaction commits; WebSocket delivery (MSGR-1.7) and push wake
@@ -9,6 +12,7 @@ export type MailboxListener = () => void
  */
 export class MailboxNotifier {
   private readonly listeners = new Map<string, Set<MailboxListener>>()
+  private readonly everyDevice = new Set<MailboxAddressListener>()
 
   /** Listen for new mail to one device; returns the unsubscribe function. */
   subscribe(aci: string, deviceId: number, listener: MailboxListener): () => void {
@@ -28,20 +32,42 @@ export class MailboxNotifier {
   }
 
   /**
+   * Listen for new mail to every device; returns the unsubscribe function.
+   * Per-device listeners run first, so a live socket (MSGR-1.7) has already
+   * started its drain when push wake asks whether the device is connected.
+   */
+  subscribeAll(listener: MailboxAddressListener): () => void {
+    this.everyDevice.add(listener)
+    return () => {
+      this.everyDevice.delete(listener)
+    }
+  }
+
+  /**
    * Tell one device's listeners that its mailbox has new envelopes. A throwing
    * listener must not stop the others or fail the sender's already-committed
    * request, so each call is isolated and the error handed to onError.
    */
   notify(aci: string, deviceId: number, onError: (err: unknown) => void = () => undefined): void {
-    const set = this.listeners.get(mailboxKey(aci, deviceId))
-    if (set === undefined) return
-    for (const listener of [...set]) {
+    for (const listener of [...(this.listeners.get(mailboxKey(aci, deviceId)) ?? [])]) {
       try {
         listener()
       } catch (err) {
         onError(err)
       }
     }
+    for (const listener of [...this.everyDevice]) {
+      try {
+        listener(aci, deviceId)
+      } catch (err) {
+        onError(err)
+      }
+    }
+  }
+
+  /** How many every-device listeners there are (tests and diagnostics). */
+  get allListenerCount(): number {
+    return this.everyDevice.size
   }
 
   /** How many listeners one device has (tests and diagnostics). */

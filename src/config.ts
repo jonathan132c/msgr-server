@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createPrivateKey } from 'node:crypto'
 import { isIP } from 'node:net'
 import { buildSha } from './version.js'
 
@@ -17,6 +17,44 @@ export interface TwilioConfig {
   /** TWILIO_FROM: the sending number or messaging service the SMS comes from. */
   readonly from: string
 }
+
+/** The APNs environments APNS_ENV may name: Apple's development and production gateways. */
+export const APNS_ENVS = ['sandbox', 'production'] as const
+
+/** An APNs gateway environment. */
+export type ApnsEnv = (typeof APNS_ENVS)[number]
+
+/** The APNS_* keys: any one set makes all of them required (MSGR-1.8 push wake). */
+export const APNS_KEYS: readonly string[] = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8', 'APNS_TOPIC', 'APNS_ENV']
+
+/** APNs token-based (.p8) provider credentials; present only when the APNS_* keys are set. */
+export interface ApnsConfig {
+  /** APNS_KEY_ID: the 10-character id of the .p8 signing key (the JWT `kid`). */
+  readonly keyId: string
+  /** APNS_TEAM_ID: the Apple developer team that owns the key (the JWT `iss`). */
+  readonly teamId: string
+  /** APNS_KEY_P8: the PEM of the .p8 EC P-256 private key. SECRET — never logged or digested. */
+  readonly keyP8: string
+  /** APNS_TOPIC: the app's bundle id, sent as apns-topic. */
+  readonly topic: string
+  /** APNS_ENV: which APNs gateway to call. */
+  readonly env: ApnsEnv
+}
+
+/** FCM HTTP v1 credentials from a Google service-account JSON; present only when FCM_SERVICE_ACCOUNT_JSON is set. */
+export interface FcmConfig {
+  /** project_id: the Firebase project messages:send is called on. */
+  readonly projectId: string
+  /** client_email: the service account (the OAuth JWT `iss`). */
+  readonly clientEmail: string
+  /** private_key: the service account's RSA private key PEM. SECRET — never logged or digested. */
+  readonly privateKey: string
+  /** token_uri: the OAuth token endpoint; Google's when the JSON omits it. */
+  readonly tokenUri: string
+}
+
+/** The OAuth token endpoint a service-account JSON without token_uri uses. */
+export const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 /** The typed configuration contract, parsed once at boot. */
 export interface Config {
@@ -46,6 +84,10 @@ export interface Config {
   readonly metricsAllowCidrs: readonly string[]
   /** TWILIO_*: required when verificationSender is 'twilio', absent (and ignored) otherwise. */
   readonly twilio?: TwilioConfig
+  /** APNS_*: present when any APNS_* key is set (then all are required); absent means no APNs sender. */
+  readonly apns?: ApnsConfig
+  /** FCM_SERVICE_ACCOUNT_JSON: present when set; absent means no FCM sender. */
+  readonly fcm?: FcmConfig
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -60,7 +102,13 @@ export const DEFAULT_USERNAME_LOOKUP_PER_MIN = 30
 export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_METRICS_ALLOW_CIDRS', 'MSGR_TEST_DATABASE_URL']
 
 /** Config keys whose values are secret: excluded from configDigest and never echoed in an error. */
-export const SECRET_KEYS: readonly string[] = ['DATABASE_URL', 'NUMBER_HASH_PEPPER', 'TWILIO_AUTH_TOKEN']
+export const SECRET_KEYS: readonly string[] = [
+  'DATABASE_URL',
+  'NUMBER_HASH_PEPPER',
+  'TWILIO_AUTH_TOKEN',
+  'APNS_KEY_P8',
+  'FCM_SERVICE_ACCOUNT_JSON',
+]
 
 /** Thrown for any missing, malformed or unknown config key; the message always names the key. */
 export class ConfigError extends Error {
@@ -156,6 +204,90 @@ function twilioConfig(env: NodeJS.ProcessEnv): TwilioConfig {
   }
 }
 
+function isSet(env: NodeJS.ProcessEnv, key: string): boolean {
+  const value = env[key]
+  return value !== undefined && value.trim() !== ''
+}
+
+// Env files and secret stores often carry a PEM on one line with literal "\n"
+// escapes; accept both forms rather than fail a correctly-provisioned key.
+function pem(raw: string): string {
+  return raw.includes('\\n') ? raw.replace(/\\n/g, '\n') : raw
+}
+
+// A key that does not parse must fail boot, not the first wake hours later.
+// The message never echoes the value: it is a private key.
+function privateKeyPem(key: string, raw: string, expected: 'ec' | 'rsa'): string {
+  const value = pem(raw)
+  let type: string | undefined
+  try {
+    type = createPrivateKey(value).asymmetricKeyType
+  } catch {
+    throw new ConfigError(key, 'must be a PEM private key')
+  }
+  if (type !== expected) throw new ConfigError(key, `must be an ${expected.toUpperCase()} private key`)
+  return value
+}
+
+/**
+ * APNs credentials, or undefined when no APNS_* key is set. Setting some but
+ * not all is a half-provisioned deploy that would boot and then never wake an
+ * iPhone, so it fails boot naming every missing key.
+ */
+function apnsConfig(env: NodeJS.ProcessEnv): ApnsConfig | undefined {
+  if (!APNS_KEYS.some((key) => isSet(env, key))) return undefined
+  const missing = APNS_KEYS.filter((key) => !isSet(env, key))
+  if (missing.length > 0) {
+    throw new ConfigError(missing.join(', '), 'is required when any APNS_* key is set')
+  }
+  const rawEnv = required(env, 'APNS_ENV')
+  const apnsEnv = APNS_ENVS.find((name) => name === rawEnv)
+  if (apnsEnv === undefined) throw new ConfigError('APNS_ENV', `must be one of ${APNS_ENVS.join(', ')}`)
+  return {
+    keyId: required(env, 'APNS_KEY_ID'),
+    teamId: required(env, 'APNS_TEAM_ID'),
+    // Secret: validated without echo, and configDigest never reads this field.
+    keyP8: privateKeyPem('APNS_KEY_P8', required(env, 'APNS_KEY_P8'), 'ec'),
+    topic: required(env, 'APNS_TOPIC'),
+    env: apnsEnv,
+  }
+}
+
+function jsonString(record: Record<string, unknown>, field: string): string | undefined {
+  const value = record[field]
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+/** FCM credentials from the service-account JSON, or undefined when the key is unset. */
+function fcmConfig(env: NodeJS.ProcessEnv): FcmConfig | undefined {
+  const key = 'FCM_SERVICE_ACCOUNT_JSON'
+  if (!isSet(env, key)) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(required(env, key))
+  } catch {
+    // Never echo the parse error: it quotes the (secret) input around the bad byte.
+    throw new ConfigError(key, 'must be a service-account JSON object')
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ConfigError(key, 'must be a service-account JSON object')
+  }
+  const record = parsed as Record<string, unknown>
+  const projectId = jsonString(record, 'project_id')
+  const clientEmail = jsonString(record, 'client_email')
+  const privateKey = jsonString(record, 'private_key')
+  if (projectId === undefined || clientEmail === undefined || privateKey === undefined) {
+    throw new ConfigError(key, 'must carry project_id, client_email and private_key')
+  }
+  const tokenUri = jsonString(record, 'token_uri') ?? GOOGLE_TOKEN_URI
+  return {
+    projectId,
+    clientEmail,
+    privateKey: privateKeyPem(key, privateKey, 'rsa'),
+    tokenUri: httpUrl(key, tokenUri),
+  }
+}
+
 /**
  * Parse the whole config from an env object, failing closed: the first missing,
  * malformed or unknown key throws a ConfigError naming it. No required key is
@@ -205,8 +337,17 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // Fail closed only for the sender that needs them: a 'log' deploy must not be
     // forced to carry Twilio credentials, and a 'twilio' deploy must not boot without them.
     ...(verificationSender === 'twilio' ? { twilio: twilioConfig(env) } : {}),
+    // Push providers are each optional, but a provider that is configured at all
+    // must be configured completely (MSGR-1.8: config fails closed).
+    ...optional('apns', apnsConfig(env)),
+    ...optional('fcm', fcmConfig(env)),
     buildSha,
   }
+}
+
+// exactOptionalPropertyTypes: an absent provider must be a missing key, never `apns: undefined`.
+function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V }
 }
 
 /**

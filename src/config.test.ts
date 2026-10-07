@@ -1,6 +1,8 @@
+import { generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { ConfigError, DEFAULT_BUNDLE_FETCH_PER_MIN, DEFAULT_USERNAME_LOOKUP_PER_MIN, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
 import { buildSha } from './version.js'
+import { apnsTestEnv, fcmTestEnv, testPushKeys } from './testing/fixtures.js'
 
 // loadConfig takes env as an argument, so cases pass crafted objects instead of
 // stubbing process.env — no module-level env read to reset.
@@ -200,7 +202,83 @@ describe('loadConfig: MSGR_METRICS_ALLOW_CIDRS (ticket MSGR-1.7)', () => {
   })
 })
 
+describe('loadConfig: push providers (MSGR-1.8)', () => {
+  it('boots with no push provider configured at all', () => {
+    const config = loadConfig(valid)
+    expect(config.apns).toBeUndefined()
+    expect(config.fcm).toBeUndefined()
+    expect('apns' in config).toBe(false)
+  })
+
+  it('parses a complete APNS_* block', () => {
+    expect(loadConfig({ ...valid, ...apnsTestEnv() }).apns).toEqual({
+      keyId: 'ABC123DEFG',
+      teamId: 'TEAM123456',
+      keyP8: testPushKeys().apnsP8,
+      topic: 'app.msgr.ios',
+      env: 'sandbox',
+    })
+  })
+
+  it('accepts a one-line .p8 with literal \\n escapes', () => {
+    const oneLine = testPushKeys().apnsP8.replace(/\n/g, '\\n')
+    expect(loadConfig({ ...valid, ...apnsTestEnv(), APNS_KEY_P8: oneLine }).apns?.keyP8).toBe(testPushKeys().apnsP8)
+  })
+
+  it('refuses APNS_TOPIC without APNS_KEY_P8, naming APNS_KEY_P8 (AC5)', () => {
+    const err = errorOf({ ...valid, APNS_TOPIC: 'app.msgr.ios' })
+    expect(err.message).toContain('APNS_KEY_P8')
+    const almost = { ...valid, ...apnsTestEnv() }
+    delete almost['APNS_KEY_P8']
+    expect(errorOf(almost).key).toBe('APNS_KEY_P8')
+    expect(errorOf({ ...valid, ...apnsTestEnv(), APNS_KEY_P8: '  ' }).key).toBe('APNS_KEY_P8')
+  })
+
+  it('names every missing APNS_* key when only some are set', () => {
+    expect(errorOf({ ...valid, APNS_TOPIC: 'app.msgr.ios' }).key).toBe('APNS_KEY_ID, APNS_TEAM_ID, APNS_KEY_P8, APNS_ENV')
+  })
+
+  it('restricts APNS_ENV to sandbox or production', () => {
+    expect(loadConfig({ ...valid, ...apnsTestEnv(), APNS_ENV: 'production' }).apns?.env).toBe('production')
+    expect(errorOf({ ...valid, ...apnsTestEnv(), APNS_ENV: 'prod' }).key).toBe('APNS_ENV')
+  })
+
+  it('refuses an APNS_KEY_P8 that is not an EC private key, without echoing it', () => {
+    const notAKey = 'not-a-pem-secret-value'
+    const err = errorOf({ ...valid, ...apnsTestEnv(), APNS_KEY_P8: notAKey })
+    expect(err.key).toBe('APNS_KEY_P8')
+    expect(err.message).not.toContain(notAKey)
+    expect(errorOf({ ...valid, ...apnsTestEnv(), APNS_KEY_P8: testPushKeys().fcmPrivateKey }).message).toContain('EC')
+  })
+
+  it('parses FCM_SERVICE_ACCOUNT_JSON into the fields the v1 sender needs', () => {
+    expect(loadConfig({ ...valid, ...fcmTestEnv() }).fcm).toEqual({
+      projectId: 'msgr-test',
+      clientEmail: 'push@msgr-test.iam.gserviceaccount.com',
+      privateKey: testPushKeys().fcmPrivateKey,
+      tokenUri: 'https://oauth2.example.test/token',
+    })
+  })
+
+  it('refuses malformed or incomplete FCM_SERVICE_ACCOUNT_JSON without echoing it', () => {
+    const secret = '{"private_key": "very-secret-material'
+    const err = errorOf({ ...valid, FCM_SERVICE_ACCOUNT_JSON: secret })
+    expect(err.key).toBe('FCM_SERVICE_ACCOUNT_JSON')
+    expect(err.message).not.toContain('very-secret-material')
+    expect(errorOf({ ...valid, FCM_SERVICE_ACCOUNT_JSON: '[]' }).key).toBe('FCM_SERVICE_ACCOUNT_JSON')
+    expect(errorOf({ ...valid, FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({ project_id: 'p' }) }).message).toContain('client_email')
+    const ecKey = JSON.stringify({ project_id: 'p', client_email: 'e', private_key: testPushKeys().apnsP8 })
+    expect(errorOf({ ...valid, FCM_SERVICE_ACCOUNT_JSON: ecKey }).message).toContain('RSA')
+  })
+})
+
 describe('loadConfigOrReport', () => {
+  it('reports APNS_KEY_P8 on stderr when APNS_TOPIC is set without it, so boot exits non-zero (AC5)', () => {
+    const lines: string[] = []
+    expect(loadConfigOrReport({ ...valid, APNS_TOPIC: 'app.msgr.ios' }, (line) => lines.push(line))).toBeUndefined()
+    expect(lines.join('')).toContain('APNS_KEY_P8')
+  })
+
   it('writes the offending key to stderr and returns undefined on a bad config', () => {
     const lines: string[] = []
     expect(loadConfigOrReport(without('DATABASE_URL'), (line) => lines.push(line))).toBeUndefined()
@@ -231,8 +309,26 @@ describe('configDigest', () => {
     expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
   })
 
-  it('lists NUMBER_HASH_PEPPER and TWILIO_AUTH_TOKEN among the SECRET_KEYS', () => {
-    expect(SECRET_KEYS).toEqual(['DATABASE_URL', 'NUMBER_HASH_PEPPER', 'TWILIO_AUTH_TOKEN'])
+  it('lists NUMBER_HASH_PEPPER, TWILIO_AUTH_TOKEN and the two push credentials among the SECRET_KEYS', () => {
+    expect(SECRET_KEYS).toEqual([
+      'DATABASE_URL',
+      'NUMBER_HASH_PEPPER',
+      'TWILIO_AUTH_TOKEN',
+      'APNS_KEY_P8',
+      'FCM_SERVICE_ACCOUNT_JSON',
+    ])
+  })
+
+  it('excludes the secret push credentials APNS_KEY_P8 and FCM_SERVICE_ACCOUNT_JSON', () => {
+    const push = { ...valid, ...apnsTestEnv(), ...fcmTestEnv() }
+    const otherKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const otherAccount = JSON.parse(fcmTestEnv()['FCM_SERVICE_ACCOUNT_JSON'] ?? '') as Record<string, string>
+    const other = {
+      ...push,
+      APNS_KEY_P8: otherKey,
+      FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({ ...otherAccount, client_email: 'other@msgr-test.iam.gserviceaccount.com' }),
+    }
+    expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(push)))
   })
 
   it('excludes the secret TWILIO_AUTH_TOKEN', () => {

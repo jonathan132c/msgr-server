@@ -18,6 +18,12 @@ import { MessageStore } from '../messages/message-store.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { registerMessageRoutes } from '../messages/routes.js'
 import { DeliveryMetrics, METRICS_CONTENT_TYPE, MetricsRegistry } from '../metrics/registry.js'
+import { PushMetrics } from '../push/metrics.js'
+import { createPushSenders } from '../push/push-sender.js'
+import type { PushSenders } from '../push/push-sender.js'
+import { registerPushRoutes } from '../push/routes.js'
+import { PushTokenStore } from '../push/token-store.js'
+import { PushWaker } from '../push/wake.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
 import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
@@ -26,8 +32,9 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
 
 /**
  * Field names that must never reach a log line: phone number, credentials,
- * verification codes, and (MSGR-2.1) the nickname a username is reserved for
- * and the reservation token that confirms it.
+ * verification codes, (MSGR-2.1) the nickname a username is reserved for
+ * and the reservation token that confirms it, and (MSGR-1.8) a push token,
+ * which addresses one phone through Apple or Google.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -37,6 +44,7 @@ export const REDACTED_FIELDS: readonly string[] = [
   'authorization',
   'nickname',
   'reservationToken',
+  'token',
 ]
 
 // pino's redact paths are literal with single-segment wildcards, so each field is
@@ -73,6 +81,16 @@ export interface AccountDeps {
   readonly now?: () => number
 }
 
+/** Push wake (MSGR-1.8) knobs; everything defaults for production. */
+export interface PushDeps {
+  /** One sender per platform; createPushSenders(config) (real providers, or loud-failing unconfigured ones) when absent. */
+  readonly senders?: PushSenders
+  /** Milliseconds clock for the wake debounce; opts.accounts.now, then Date.now, when absent. */
+  readonly now?: () => number
+  /** Wake debounce window; WAKE_DEBOUNCE_MS (10 s) when absent. */
+  readonly debounceMs?: number
+}
+
 /** Options a caller (main.ts or a test) may pass to buildApp. */
 export interface BuildAppOptions {
   /** Where JSON log lines go; stdout (pino's default) when absent. Tests inject a capture stream. */
@@ -100,6 +118,8 @@ export interface BuildAppOptions {
   readonly connections?: ConnectionRegistry
   /** WebSocket ping interval in ms; HEARTBEAT_INTERVAL_MS (30 s) when absent. Tests shorten it. */
   readonly heartbeatMs?: number
+  /** Push wake on new mail (MSGR-1.8), wired with opts.accounts; production defaults when absent. */
+  readonly push?: PushDeps
 }
 
 /**
@@ -152,8 +172,9 @@ export const errorEnvelopeSchema = {
  * when opts.accounts is given, POST /v1/registration and every authenticated
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
- * DELETE /v1/messages/:guid and the /v1/accounts/username routes) plus
- * WebSocket delivery on /v1/websocket and /websocket. GET /metrics is always
+ * DELETE /v1/messages/:guid, the /v1/accounts/username routes and
+ * PUT/DELETE /v1/accounts/push) plus WebSocket delivery on /v1/websocket and
+ * /websocket and push wake for devices without a live socket. GET /metrics is always
  * registered, answering only callers inside config.metricsAllowCidrs.
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
@@ -275,16 +296,41 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
   if (accounts !== undefined && limits !== undefined && pool !== undefined) {
     const messages = new MessageStore(pool)
     const mailbox = opts.mailbox ?? new MailboxNotifier()
+    const connections = opts.connections ?? new ConnectionRegistry()
     installWebsocketDelivery(app, {
       messages,
       mailbox,
       metrics: delivery,
       verifier: accounts,
-      connections: opts.connections ?? new ConnectionRegistry(),
+      connections,
       rateLimitPerMin: config.rateLimitPerMin,
       trustedProxyHops: TRUSTED_PROXY_HOPS,
       ...(now === undefined ? {} : { now }),
       ...(opts.heartbeatMs === undefined ? {} : { heartbeatMs: opts.heartbeatMs }),
+    })
+    const pushTokens = new PushTokenStore(pool)
+    const senders = opts.push?.senders ?? createPushSenders(config)
+    const pushNow = opts.push?.now ?? now
+    const debounceMs = opts.push?.debounceMs
+    const waker = new PushWaker({
+      notifier: mailbox,
+      connections,
+      tokens: pushTokens,
+      senders,
+      metrics: new PushMetrics(metrics),
+      logger: app.log,
+      ...(pushNow === undefined ? {} : { now: pushNow }),
+      ...(debounceMs === undefined ? {} : { debounceMs }),
+    })
+    waker.start()
+    // preClose, not onClose: onClose hooks run in reverse registration order, so
+    // main.ts's pool.end() would run before an onClose hook added here. Stopping
+    // first and letting in-flight wakes settle means none queries a closed pool.
+    app.addHook('preClose', async () => {
+      waker.stop()
+      await waker.idle()
+      senders.apns.close?.()
+      senders.fcm.close?.()
     })
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
@@ -295,6 +341,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
       registerAccountRoutes(scope, { accounts })
+      registerPushRoutes(scope, { tokens: pushTokens })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
         bundleFetchPerMin: config.bundleFetchPerMin,
