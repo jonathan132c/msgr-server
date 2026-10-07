@@ -184,6 +184,8 @@ class FakeMessages {
   readonly pending: DeliveredEnvelope[] = []
   readonly listCalls: Array<{ limit: number, exclude: readonly string[] }> = []
   readonly deleted: string[] = []
+  /** When set, deleteByGuid rejects (a Postgres blip during an ack). */
+  failDeletes = false
   private gate: Promise<void> | undefined
   private listWaiters: Array<{ count: number, resolve: () => void }> = []
 
@@ -223,6 +225,7 @@ class FakeMessages {
   }
 
   async deleteByGuid(guid: string): Promise<DeleteResult> {
+    if (this.failDeletes) throw new Error('connection terminated unexpectedly')
     const at = this.pending.findIndex((m) => m.guid === guid)
     if (at < 0) return { kind: 'not-found' }
     this.pending.splice(at, 1)
@@ -337,6 +340,19 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     expect(messages.deleted).toEqual([one.guid])
     expect(client.socket.readyState).toBe(WebSocket.OPEN)
     expect(capture.raw.join('\n')).not.toContain(one.content)
+  })
+
+  it('closes the socket with 1011 when an ack cannot be deleted, so a failed ack never pins an in-flight slot', async () => {
+    const port = await fakeApp()
+    const one = messages.add()
+    const client = track(await open(port, basic(aci, 1, PASSWORD)))
+    await client.waitForFrames(1)
+    messages.failDeletes = true
+    client.ack(one.guid)
+    // The reconnect re-drains from the database, so closing is the recovery path (as for a failed drain).
+    const { code } = await within('socket closed after a failed ack', 5000, client.closed)
+    expect(code).toBe(1011)
+    expect(messages.pending.map((m) => m.guid)).toEqual([one.guid])
   })
 
   it('terminates a socket after 2 missed pongs', async () => {

@@ -178,8 +178,11 @@ class DeviceConnection {
       result = await this.deps.messages.deleteByGuid(guid, this.aci, this.deviceId)
       if (result.kind === 'deleted') this.deps.metrics.recordAck(guid)
     } catch (err) {
-      // The row is still there; keeping its slot stops this socket resending it, and a reconnect will.
+      // The row is still there, but its slot can never be freed on this socket (only a
+      // successful ack releases it), so enough failures would stall delivery on a live
+      // connection. Close instead: a reconnect re-drains from the database and resends it.
       this.log.error({ err, deviceId: this.deviceId }, 'websocket ack failed')
+      if (!this.stopped) this.socket.close(1011, 'internal error')
       return
     }
     // Released even when not-found (already acked via DELETE, swept, trimmed), or a slot would leak.
