@@ -19,12 +19,13 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          the device-authenticated scope when opts.accounts is given (main.ts always gives both)
     src/server/http.ts   shared reply helpers and schemas: error envelope, 429 body, clientIp
     src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
-    src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes
+    src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes;
+                         UsernameStore, the reserved-nickname list and the /v1/accounts/username routes
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
                          the post-commit MailboxNotifier and the expiry sweep
     src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
-    src/crypto/          number_hash (HMAC), Argon2id code hashing, the sealed session destination
+    src/crypto/          number_hash (HMAC), username_hash (SHA-256), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
     src/config.ts        the typed config contract, parsed once from env; configDigest
     src/version.ts       buildSha from MSGR_BUILD_SHA ("dev" fallback)
@@ -47,12 +48,12 @@ the database suites execute instead of skipping. `npm run build` emits `dist/`, 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
 `twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `BUNDLE_FETCH_PER_MIN`
-(default 60), `NUMBER_HASH_PEPPER` (secret), and optional `MSGR_BUILD_SHA`. With `VERIFICATION_SENDER=twilio`,
+(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `NUMBER_HASH_PEPPER` (secret), and optional `MSGR_BUILD_SHA`. With `VERIFICATION_SENDER=twilio`,
 `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (secret) and `TWILIO_FROM` are
 required too; with `log` they are ignored. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
-binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
-`BUNDLE_FETCH_PER_MIN` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
+binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
+`BUNDLE_FETCH_PER_MIN` and `USERNAME_LOOKUP_PER_MIN` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
 `NUMBER_HASH_PEPPER`, `TWILIO_AUTH_TOKEN`) are never echoed in an error and never feed
 `configDigest`.
 
@@ -83,6 +84,13 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
   (the sender's ms-epoch `timestamp`, 0 for older rows) and an `expires_at`
   index. Envelopes expire 30 days after the server timestamp; the sweep
   (`src/messages/sweep.ts`, every 10 min) deletes expired rows.
+- `accounts.username_hash` (0007) is SHA-256 of the canonical username
+  (`nickname.NN`, the value of the 0001 `accounts.username` column), unique;
+  CHECKs keep it set exactly when `username` is, and 32 bytes long.
+  `username_reservations` (0007) holds one 5-minute reservation per account
+  (UNIQUE `aci`; UNIQUE `nickname, discriminator`), its token stored only as
+  SHA-256 (`token_hash`). Expired rows are deleted by the next reserve of the
+  same nickname or account; no sweep runs for them.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -191,13 +199,34 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
     in-process mailbox notification fires after the commit, never before.
     The route's body limit is ~17.6 MB so a full batch of maximum envelopes
     reaches validation instead of a 413.
+  - Usernames (MSGR-2.1). `PUT /v1/accounts/username/reserve` `{nickname}` →
+    200 `{username, reservationToken}`: the nickname is case-folded, then must
+    match `[a-z_][a-z0-9_]{2,31}` (else 422 `INVALID_NICKNAME`) and not be on
+    the committed reserved list in `src/accounts/reserved-nicknames.ts` (else
+    422 `NICKNAME_RESERVED`); a random discriminator 01-99 held by no confirmed
+    username and no live reservation is held for 5 minutes (`username` is
+    `nickname.NN`), replacing the caller's previous reservation; 409
+    `DISCRIMINATORS_EXHAUSTED` when none is free. Same-nickname reserves
+    serialize on an advisory lock, so two callers never get the same one.
+    `PUT /v1/accounts/username/confirm` `{reservationToken}` → 204 sets the
+    caller's username (replacing any previous, which frees its discriminator)
+    and `username_hash`; an expired, unknown or other account's token is the
+    same 410 `RESERVATION_EXPIRED` and changes nothing.
+    `DELETE /v1/accounts/username` → 204 clears the username, its hash and any
+    pending reservation. `GET /v1/accounts/username/{usernameHash}` → `{aci}`,
+    where `usernameHash` is lowercase hex of SHA-256 over the canonical
+    `nickname.NN` (anything else is 400), so a looked-up name never reaches
+    the server; 404 `NOT_FOUND` for any hash no account holds. On top of the
+    scope's limits, lookups are limited per calling account to
+    `USERNAME_LOOKUP_PER_MIN` (default 30; 429 with `retryAfter`).
 - Every route schema sets `additionalProperties: false`; ajv runs with
   `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
   wrongly typed field is a 400.
 - Every error, including 404 and validation failures, is
   `{error: {code, message, requestId}}`; 5xx messages are a fixed string.
 - Logs are pino JSON lines carrying the server-minted `reqId`; `number`,
-  `password`, `pin`, `code` and `authorization` are logged as `[Redacted]`.
+  `password`, `pin`, `code`, `authorization`, `nickname` and `reservationToken`
+  are logged as `[Redacted]`.
   The one deliberate exception is the dev-only `log` verification sender's
   `verificationCode` field; never select it where real users can register.
 
