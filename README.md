@@ -23,10 +23,13 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 
 ## The gate
 
-    npm ci --ignore-scripts && npm run typecheck && npm test
+    npm ci --ignore-scripts && npm run typecheck && bash scripts/gate/with-pg.sh && npm run build
 
-That is the whole gate: CI runs it, and a change is not done until it exits 0
-locally. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
+That is the whole gate: CI runs the same legs (with a `services: postgres`
+container standing in for the script), and a change is not done until it exits 0
+locally. `scripts/gate/with-pg.sh` starts a throwaway `postgres:16-alpine`,
+exports `MSGR_TEST_DATABASE_URL`, runs `npm test` and removes the container, so
+the database suites execute instead of skipping. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
 
 ## Configuration
 
@@ -56,7 +59,8 @@ binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
 - The database suites run against the scratch Postgres named by
   `MSGR_TEST_DATABASE_URL` (each in its own schema, dropped and recreated).
   When it is unset they are skipped and named on stderr as `SKIPPED: ...`,
-  never reported as passing; CI provisions no Postgres, so run them locally.
+  never reported as passing. The gate (`scripts/gate/with-pg.sh`) and CI both
+  provide a scratch Postgres, so a `SKIPPED:` line in a gate run is a red run.
 
 ## HTTP conventions
 
