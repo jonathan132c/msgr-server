@@ -132,6 +132,14 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
   it('adds accounts.registration_lock_at (timestamptz) so the 7-day lock expiry runs on the DB clock (0005)', async () => {
     expect(await repoColumns()).toContainEqual({ table: 'accounts', name: 'registration_lock_at', type: 'timestamptz' })
   })
+
+  it('adds accounts.username_hash (bytea) and username_reservations storing only a token hash (0007)', async () => {
+    const columns = await repoColumns()
+    expect(columns).toContainEqual({ table: 'accounts', name: 'username_hash', type: 'bytea' })
+    expect(columns).toContainEqual({ table: 'username_reservations', name: 'token_hash', type: 'bytea' })
+    // A raw reservation token column would let a leaked table confirm anyone's reservation.
+    expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
@@ -168,7 +176,19 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     }))
     expect(columns).toContainEqual({ table: 'accounts', name: 'number_hash', type: 'bytea' })
     expect(columns).toContainEqual({ table: 'accounts', name: 'registration_lock_at', type: 'timestamptz' })
+    expect(columns).toContainEqual({ table: 'accounts', name: 'username_hash', type: 'bytea' })
     expect(rawNumberViolations(columns)).toEqual([])
+  })
+
+  it('refuses a username without its hash, and a hash that is not one SHA-256 digest (0007)', async () => {
+    await expect(
+      pool.query(`INSERT INTO accounts (aci, number_hash, username) VALUES ('8c3f2a0e-1b2c-4d5e-8f90-123456789abc', '\\x01', 'rowan.42')`),
+    ).rejects.toThrow(/accounts_username_pair/)
+    await expect(
+      pool.query(
+        `INSERT INTO accounts (aci, number_hash, username, username_hash) VALUES ('9c3f2a0e-1b2c-4d5e-8f90-123456789abc', '\\x02', 'rowan.42', '\\x00')`,
+      ),
+    ).rejects.toThrow(/accounts_username_hash_len/)
   })
 
   it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {

@@ -4,6 +4,8 @@ import type { FastifyError, FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { AccountStore } from '../accounts/account-store.js'
 import { registerAccountRoutes } from '../accounts/routes.js'
+import { registerUsernameRoutes } from '../accounts/username-routes.js'
+import { UsernameStore } from '../accounts/username-store.js'
 import { installDeviceAuth } from '../auth/device-auth.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
@@ -18,8 +20,20 @@ import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
 import type { VerificationSenderPort } from '../registration/verification-sender.js'
 
-/** Field names that must never reach a log line (phone number, credentials, verification codes). */
-export const REDACTED_FIELDS: readonly string[] = ['number', 'password', 'pin', 'code', 'authorization']
+/**
+ * Field names that must never reach a log line: phone number, credentials,
+ * verification codes, and (MSGR-2.1) the nickname a username is reserved for
+ * and the reservation token that confirms it.
+ */
+export const REDACTED_FIELDS: readonly string[] = [
+  'number',
+  'password',
+  'pin',
+  'code',
+  'authorization',
+  'nickname',
+  'reservationToken',
+]
 
 // pino's redact paths are literal with single-segment wildcards, so each field is
 // listed at the top level and one/two levels deep (e.g. { body: { password } },
@@ -66,8 +80,8 @@ export interface BuildAppOptions {
   /**
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
-   * rate limiter, which also holds the MSGR-1.5 prekey routes and the MSGR-1.6
-   * mailbox route on the same pool.
+   * rate limiter, which also holds the MSGR-1.5 prekey routes, the MSGR-1.6
+   * mailbox route and the MSGR-2.1 username routes on the same pool.
    */
   readonly accounts?: AccountDeps
   /**
@@ -108,7 +122,8 @@ export const errorEnvelopeSchema = {
  * when opts.registration is given — the /v1/registration/session routes;
  * when opts.accounts is given, POST /v1/registration and every authenticated
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
- * GET /v1/keys/:aci/:deviceId and PUT /v1/messages/:aci).
+ * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci and the
+ * /v1/accounts/username routes).
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -223,6 +238,11 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       registerMessageRoutes(scope, {
         messages: new MessageStore(pool),
         notifier: opts.mailbox ?? new MailboxNotifier(),
+      })
+      registerUsernameRoutes(scope, {
+        usernames: new UsernameStore(pool),
+        lookupPerMin: config.usernameLookupPerMin,
+        ...(now === undefined ? {} : { now }),
       })
     })
   }
