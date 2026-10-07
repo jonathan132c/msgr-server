@@ -8,6 +8,8 @@ import { installDeviceAuth } from '../auth/device-auth.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
+import { KeyStore } from '../keys/key-store.js'
+import { registerKeyRoutes } from '../keys/routes.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
 import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
@@ -46,7 +48,7 @@ export interface RegistrationDeps {
 export interface AccountDeps {
   /** The Postgres pool accounts, devices and registration sessions live in. */
   readonly pool: Pool
-  /** Milliseconds clock for the rate limiter; Date.now when absent. Tests inject a fake. */
+  /** Milliseconds clock for the rate limiters; Date.now when absent. Tests inject a fake. */
   readonly now?: () => number
 }
 
@@ -61,7 +63,7 @@ export interface BuildAppOptions {
   /**
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
-   * rate limiter.
+   * rate limiter, which also holds the MSGR-1.5 prekey routes on the same pool.
    */
   readonly accounts?: AccountDeps
 }
@@ -95,7 +97,8 @@ export const errorEnvelopeSchema = {
  * strict schema validation, the global error envelope, GET /healthz, and —
  * when opts.registration is given — the /v1/registration/session routes;
  * when opts.accounts is given, POST /v1/registration and every authenticated
- * route.
+ * route (the registration lock, and PUT /v1/keys, GET /v1/keys/count and
+ * GET /v1/keys/:aci/:deviceId).
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -191,7 +194,8 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     })
   }
 
-  if (accounts !== undefined && limits !== undefined) {
+  const pool = opts.accounts?.pool
+  if (accounts !== undefined && limits !== undefined && pool !== undefined) {
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
     // per-IP limit (onRequest: before any Argon2id work, so password guessing is
@@ -201,6 +205,11 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
       registerAccountRoutes(scope, { accounts })
+      registerKeyRoutes(scope, {
+        keys: new KeyStore(pool),
+        bundleFetchPerMin: config.bundleFetchPerMin,
+        ...(now === undefined ? {} : { now }),
+      })
     })
   }
 

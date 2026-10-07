@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ConfigError, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
+import { ConfigError, DEFAULT_BUNDLE_FETCH_PER_MIN, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
 import { buildSha } from './version.js'
 
 // loadConfig takes env as an argument, so cases pass crafted objects instead of
@@ -11,6 +11,7 @@ const valid: NodeJS.ProcessEnv = {
   VERIFICATION_SENDER: 'log',
   ARGON2_MEMORY_KIB: '65536',
   RATE_LIMIT_PER_MIN: '60',
+  BUNDLE_FETCH_PER_MIN: '30',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 }
 
@@ -39,6 +40,7 @@ describe('loadConfig', () => {
       verificationSender: 'log',
       argon2MemoryKib: 65536,
       rateLimitPerMin: 60,
+      bundleFetchPerMin: 30,
       numberHashPepper: 'test-pepper-not-a-real-secret',
       buildSha,
     })
@@ -46,6 +48,12 @@ describe('loadConfig', () => {
 
   it('defaults only PORT, to 8080', () => {
     expect(loadConfig(without('PORT')).port).toBe(8080)
+  })
+
+  it('defaults BUNDLE_FETCH_PER_MIN to 60 when unset or empty (ticket MSGR-1.5)', () => {
+    expect(DEFAULT_BUNDLE_FETCH_PER_MIN).toBe(60)
+    expect(loadConfig(without('BUNDLE_FETCH_PER_MIN')).bundleFetchPerMin).toBe(60)
+    expect(loadConfig({ ...valid, BUNDLE_FETCH_PER_MIN: '' }).bundleFetchPerMin).toBe(60)
   })
 
   it('accepts the known MSGR_BUILD_SHA key', () => {
@@ -94,6 +102,8 @@ describe('loadConfig', () => {
     ['ARGON2_MEMORY_KIB', '-1'],
     ['ARGON2_MEMORY_KIB', '64k'],
     ['RATE_LIMIT_PER_MIN', '0'],
+    ['BUNDLE_FETCH_PER_MIN', '0'],
+    ['BUNDLE_FETCH_PER_MIN', 'sixty'],
     ['DATABASE_URL', 'mysql://u:p@h/db'],
   ])('rejects a malformed %s (%s) by name', (key, value) => {
     expect(errorOf({ ...valid, [key]: value }).message).toContain(key)
@@ -190,6 +200,11 @@ describe('configDigest', () => {
 
   it('changes when a non-secret key changes', () => {
     const other = { ...valid, RATE_LIMIT_PER_MIN: '61' }
+    expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('covers BUNDLE_FETCH_PER_MIN (a non-secret tuning key)', () => {
+    const other = { ...valid, BUNDLE_FETCH_PER_MIN: '31' }
     expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
   })
 })
