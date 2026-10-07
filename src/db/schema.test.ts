@@ -1,0 +1,168 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import pg from 'pg'
+import type { Pool } from 'pg'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { defaultMigrationsDir, readMigrationSet, runMigrations } from './migrate.js'
+
+const dbUrl = process.env['MSGR_TEST_DATABASE_URL']
+const DB_SUITE = 'schema columns (database: MSGR_TEST_DATABASE_URL)'
+
+// Loud skip: the default reporter only counts skipped tests, so name the
+// suite on stderr too — an unset URL must never read as a green DB run.
+if (dbUrl === undefined || dbUrl === '') {
+  process.stderr.write(`SKIPPED: ${DB_SUITE} — MSGR_TEST_DATABASE_URL is unset; set it to a scratch database to run it\n`)
+}
+
+// A phone number is persisted only as number_hash (HMAC-SHA256, bytea). The
+// ticket's schema also carries discoverable_by_number, a boolean flag that
+// cannot hold a number; both are pinned to their type so neither exemption
+// can quietly become a raw-number column.
+const NUMBER_COLUMNS: Record<string, string> = {
+  number_hash: 'bytea',
+  discoverable_by_number: 'boolean',
+}
+
+// Substrings that would name a raw phone number column.
+const RAW_NUMBER_WORDS = ['number', 'phone', 'e164', 'msisdn']
+
+interface Column {
+  table: string
+  name: string
+  type: string
+}
+
+const CONSTRAINT_WORDS = new Set(['primary', 'foreign', 'unique', 'constraint', 'check', 'exclude'])
+
+// Split a CREATE TABLE body on top-level commas (a type like numeric(10, 2) must stay whole).
+function topLevelItems(body: string): string[] {
+  const items: string[] = []
+  let depth = 0
+  let current = ''
+  for (const ch of body) {
+    if (ch === '(') depth += 1
+    if (ch === ')') depth -= 1
+    if (ch === ',' && depth === 0) {
+      items.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  items.push(current)
+  return items
+}
+
+/** Every column declared by CREATE TABLE or ALTER TABLE ... ADD COLUMN in the SQL. */
+function declaredColumns(sql: string): Column[] {
+  const text = sql.replace(/--[^\n]*/g, '')
+  const columns: Column[] = []
+  const create = /create\s+table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)\s*\(/gi
+  for (let match = create.exec(text); match !== null; match = create.exec(text)) {
+    const table = (match[1] ?? '').toLowerCase()
+    let depth = 1
+    let end = create.lastIndex
+    while (end < text.length && depth > 0) {
+      if (text[end] === '(') depth += 1
+      if (text[end] === ')') depth -= 1
+      end += 1
+    }
+    for (const item of topLevelItems(text.slice(create.lastIndex, end - 1))) {
+      const [name, type] = item.trim().split(/\s+/)
+      if (name === undefined || name === '' || CONSTRAINT_WORDS.has(name.toLowerCase())) continue
+      columns.push({ table, name: name.replace(/"/g, '').toLowerCase(), type: (type ?? '').toLowerCase() })
+    }
+  }
+  const add = /alter\s+table\s+([a-z_][a-z0-9_]*)[^;]*?add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?"?([a-z_][a-z0-9_]*)"?\s+([a-z0-9_]+)/gi
+  for (let match = add.exec(text); match !== null; match = add.exec(text)) {
+    columns.push({
+      table: (match[1] ?? '').toLowerCase(),
+      name: (match[2] ?? '').toLowerCase(),
+      type: (match[3] ?? '').toLowerCase(),
+    })
+  }
+  return columns
+}
+
+function rawNumberViolations(columns: readonly Column[]): string[] {
+  return columns
+    .filter((column) => RAW_NUMBER_WORDS.some((word) => column.name.includes(word)))
+    .filter((column) => NUMBER_COLUMNS[column.name] !== column.type)
+    .map((column) => `${column.table}.${column.name} (${column.type})`)
+}
+
+async function repoColumns(): Promise<Column[]> {
+  const dir = defaultMigrationsDir()
+  const columns: Column[] = []
+  for (const migration of await readMigrationSet(dir)) {
+    columns.push(...declaredColumns(await readFile(join(dir, migration.file), 'utf8')))
+  }
+  return columns
+}
+
+describe('declaredColumns', () => {
+  it('finds a raw phone column the guard must reject', () => {
+    const columns = declaredColumns('CREATE TABLE t (id uuid PRIMARY KEY, phone_number text, PRIMARY KEY (id));')
+    expect(columns.map((c) => c.name)).toEqual(['id', 'phone_number'])
+    expect(rawNumberViolations(columns)).toEqual(['t.phone_number (text)'])
+  })
+
+  it('catches a column added later by ALTER TABLE', () => {
+    expect(rawNumberViolations(declaredColumns('ALTER TABLE accounts ADD COLUMN e164 text;'))).toEqual([
+      'accounts.e164 (text)',
+    ])
+  })
+
+  it('rejects an exempt name re-typed to hold a number', () => {
+    expect(rawNumberViolations(declaredColumns('CREATE TABLE t (number_hash text);'))).toEqual([
+      't.number_hash (text)',
+    ])
+  })
+})
+
+describe('schema: no raw phone number column (static scan of migrations/)', () => {
+  it('declares no column containing "number" except number_hash (bytea) and the boolean discoverable_by_number', async () => {
+    const columns = await repoColumns()
+    // Non-vacuous: the scan must actually see the schema it guards.
+    expect(columns.length).toBeGreaterThan(30)
+    expect(columns).toContainEqual({ table: 'accounts', name: 'number_hash', type: 'bytea' })
+    expect(rawNumberViolations(columns)).toEqual([])
+  })
+})
+
+describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
+  // Its own Postgres schema, so this file never races migrate.test.ts on the scratch DB.
+  const schema = 'msgr_test_schema'
+  let pool: Pool
+
+  beforeAll(async () => {
+    const admin = new pg.Pool({ connectionString: dbUrl, max: 1 })
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+      await admin.query(`CREATE SCHEMA ${schema}`)
+    } finally {
+      await admin.end()
+    }
+    pool = new pg.Pool({ connectionString: dbUrl, options: `-c search_path=${schema}`, max: 2 })
+    await runMigrations(pool)
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  it('has no live column containing "number" except number_hash (bytea) and discoverable_by_number', async () => {
+    const { rows } = await pool.query<{ table_name: string; column_name: string; udt_name: string }>(
+      'SELECT table_name, column_name, udt_name FROM information_schema.columns WHERE table_schema = $1',
+      [schema],
+    )
+    expect(rows.length).toBeGreaterThan(30)
+    const columns = rows.map((row) => ({
+      table: row.table_name,
+      name: row.column_name,
+      type: row.udt_name === 'bool' ? 'boolean' : row.udt_name,
+    }))
+    expect(columns).toContainEqual({ table: 'accounts', name: 'number_hash', type: 'bytea' })
+    expect(rawNumberViolations(columns)).toEqual([])
+  })
+})
