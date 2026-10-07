@@ -11,11 +11,12 @@ subprojects/repos/msgr-server/
   src/registration/     MSGR-1.3 registration sessions: e164 normaliser, RegistrationSessionStore (pg, FOR UPDATE), log/twilio senders, /v1 routes, expiry sweep
   src/accounts/         MSGR-1.4 AccountStore (register/re-register in one tx with the session claim, registration lock, verifyDevice with dummy-hash timing, touchLastSeen) + PUT/DELETE /v1/accounts/registration-lock
   src/keys/             MSGR-1.5 KeyStore (PUT /v1/keys upload with identity/length/pool-cap checks, GET /v1/keys/count, GET /v1/keys/:aci/:deviceId popping one-time keys via DELETE…RETURNING + FOR UPDATE SKIP LOCKED) + its per-caller BUNDLE_FETCH_PER_MIN limiter
+  src/messages/         MSGR-1.6 ciphertext mailbox: MessageStore (PUT /v1/messages/:aci batch in one tx, 409 missing/extra and 410 stale device checks, 10k-per-device cap), envelope-type codes, post-commit MailboxNotifier, expiry sweep
   src/auth/             device-auth preHandler (Basic <aci>.<deviceId>:<password>, one fixed 401) and in-process token-bucket rate limiter (per IP onRequest, per account after auth)
   src/server/http.ts    shared reply helpers/schemas (error envelope, 429 body, clientIp, API_PREFIX)
   src/crypto/           number-hash (HMAC), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)
   src/testing/          test-only helpers (LogCapture, testConfig, scratch-DB pools); no *.test.ts suffix so vitest never collects them
-  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at)
+  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at, 0006 = messages.client_timestamp + expires_at index)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling
