@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { BlockList, isIPv4 } from 'node:net'
 import Fastify from 'fastify'
 import type { FastifyError, FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
@@ -8,15 +9,18 @@ import { installDeviceAuth } from '../auth/device-auth.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
+import { ConnectionRegistry, installWebsocketDelivery } from '../delivery/websocket.js'
 import { KeyStore } from '../keys/key-store.js'
 import { registerKeyRoutes } from '../keys/routes.js'
 import { MessageStore } from '../messages/message-store.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { registerMessageRoutes } from '../messages/routes.js'
+import { DeliveryMetrics, METRICS_CONTENT_TYPE, MetricsRegistry } from '../metrics/registry.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
 import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
 import type { VerificationSenderPort } from '../registration/verification-sender.js'
+import { clientIp, errorSchema, noQuery, sendError } from './http.js'
 
 /** Field names that must never reach a log line (phone number, credentials, verification codes). */
 export const REDACTED_FIELDS: readonly string[] = ['number', 'password', 'pin', 'code', 'authorization']
@@ -76,6 +80,31 @@ export interface BuildAppOptions {
    * WebSocket delivery and push wake subscribe to; tests pass a spy.
    */
   readonly mailbox?: MailboxNotifier
+  /** The counters GET /metrics serves; a fresh registry when absent. Later tickets register theirs on it. */
+  readonly metrics?: MetricsRegistry
+  /** Live delivery sockets by device (MSGR-1.7); a fresh registry when absent. Push wake (MSGR-1.8) asks it has(). */
+  readonly connections?: ConnectionRegistry
+  /** WebSocket ping interval in ms; HEARTBEAT_INTERVAL_MS (30 s) when absent. Tests shorten it. */
+  readonly heartbeatMs?: number
+}
+
+/**
+ * The /metrics allow list as a BlockList (used as an allow list). An
+ * IPv4-mapped IPv6 peer (::ffff:10.0.0.1, what a dual-stack socket reports)
+ * is checked as the IPv4 address it carries.
+ */
+function metricsAllowList(cidrs: readonly string[]): (ip: string) => boolean {
+  const list = new BlockList()
+  for (const cidr of cidrs) {
+    const slash = cidr.lastIndexOf('/')
+    const address = cidr.slice(0, slash)
+    list.addSubnet(address, Number(cidr.slice(slash + 1)), isIPv4(address) ? 'ipv4' : 'ipv6')
+  }
+  return (ip) => {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1]
+    if (mapped !== undefined) return list.check(mapped, 'ipv4')
+    return list.check(ip, isIPv4(ip) ? 'ipv4' : 'ipv6')
+  }
 }
 
 interface ErrorEnvelope {
@@ -108,7 +137,10 @@ export const errorEnvelopeSchema = {
  * when opts.registration is given — the /v1/registration/session routes;
  * when opts.accounts is given, POST /v1/registration and every authenticated
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
- * GET /v1/keys/:aci/:deviceId and PUT /v1/messages/:aci).
+ * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages and
+ * DELETE /v1/messages/:guid) plus WebSocket delivery on /v1/websocket and
+ * /websocket. GET /metrics is always registered, answering only callers inside
+ * config.metricsAllowCidrs.
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -185,6 +217,27 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     }),
   )
 
+  const metrics = opts.metrics ?? new MetricsRegistry()
+  const delivery = new DeliveryMetrics(metrics)
+  const metricsAllowed = metricsAllowList(config.metricsAllowCidrs)
+
+  // Outside /v1 and outside device auth, like /healthz: it is for the operator's
+  // scraper, so the gate is the network (clientIp honours TRUSTED_PROXY_HOPS),
+  // and with no CIDR configured nobody is inside it. Counters only, no labels.
+  app.get(
+    '/metrics',
+    {
+      schema: {
+        querystring: noQuery,
+        response: { 200: { type: 'string' }, 403: errorSchema },
+      },
+    },
+    async (request, reply) => {
+      if (!metricsAllowed(clientIp(request))) return sendError(request, reply, 403, 'FORBIDDEN', 'forbidden')
+      return reply.status(200).type(METRICS_CONTENT_TYPE).send(metrics.render())
+    },
+  )
+
   const accounts = opts.accounts === undefined ? undefined : new AccountStore(opts.accounts.pool, config)
   // One limiter for the whole app, so an IP has a single budget across
   // POST /v1/registration and the authenticated scope.
@@ -206,6 +259,19 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
 
   const pool = opts.accounts?.pool
   if (accounts !== undefined && limits !== undefined && pool !== undefined) {
+    const messages = new MessageStore(pool)
+    const mailbox = opts.mailbox ?? new MailboxNotifier()
+    installWebsocketDelivery(app, {
+      messages,
+      mailbox,
+      metrics: delivery,
+      verifier: accounts,
+      connections: opts.connections ?? new ConnectionRegistry(),
+      rateLimitPerMin: config.rateLimitPerMin,
+      trustedProxyHops: TRUSTED_PROXY_HOPS,
+      ...(now === undefined ? {} : { now }),
+      ...(opts.heartbeatMs === undefined ? {} : { heartbeatMs: opts.heartbeatMs }),
+    })
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
     // per-IP limit (onRequest: before any Argon2id work, so password guessing is
@@ -220,10 +286,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         bundleFetchPerMin: config.bundleFetchPerMin,
         ...(now === undefined ? {} : { now }),
       })
-      registerMessageRoutes(scope, {
-        messages: new MessageStore(pool),
-        notifier: opts.mailbox ?? new MailboxNotifier(),
-      })
+      registerMessageRoutes(scope, { messages, notifier: mailbox, metrics: delivery })
     })
   }
 

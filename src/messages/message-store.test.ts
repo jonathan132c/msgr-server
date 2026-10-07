@@ -112,4 +112,94 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       extraDevices: [2],
     })
   })
+
+  /**
+   * One row written directly, so server_timestamp, type and expiry are under
+   * the test's control. server_timestamp is a fixed instant minus secondsAgo
+   * (not now(): each statement's now() differs, which would break ties).
+   */
+  async function pending(
+    aci: string,
+    deviceId: number,
+    secondsAgo: number,
+    extra: { guid?: string, type?: number, expiresInSeconds?: number, clientTimestamp?: number, content?: Buffer } = {},
+  ): Promise<string> {
+    const guid = extra.guid ?? randomUUID()
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id, type, content,
+                             client_timestamp, server_timestamp, expires_at)
+       VALUES ($1, $2, $3, $4, 2, $5, $6, $7,
+               timestamptz '2026-01-01T00:00:00Z' - make_interval(secs => $8), now() + make_interval(secs => $9))`,
+      [guid, aci, deviceId, aci, extra.type ?? ENVELOPE_TYPE_CODES.ciphertext, extra.content ?? randomBytes(8),
+        extra.clientTimestamp ?? 1_700_000_000_123, secondsAgo, extra.expiresInSeconds ?? 3600],
+    )
+    return guid
+  }
+
+  describe('listPending (MSGR-1.7)', () => {
+    it('returns the wire-contract fields, oldest server timestamp first', async () => {
+      const aci = await account({ 1: 10 })
+      const content = randomBytes(16)
+      const newest = await pending(aci, 1, 1)
+      const oldest = await pending(aci, 1, 30, { type: ENVELOPE_TYPE_CODES.prekey, content, clientTimestamp: 1_700_000_000_999 })
+      const middle = await pending(aci, 1, 10)
+      const page = await store.listPending(aci, 1, 10)
+      expect(page.more).toBe(false)
+      expect(page.messages.map((m) => m.guid)).toEqual([oldest, middle, newest])
+      expect(page.messages[0]).toEqual({
+        guid: oldest,
+        type: 'prekey',
+        sourceAci: aci,
+        sourceDeviceId: 2,
+        timestamp: 1_700_000_000_999,
+        content: content.toString('base64'),
+      })
+    })
+
+    it('breaks a server-timestamp tie by guid', async () => {
+      const aci = await account({ 1: 10 })
+      const high = await pending(aci, 1, 5, { guid: 'ffffffff-0000-4000-8000-000000000000' })
+      const low = await pending(aci, 1, 5, { guid: '00000000-0000-4000-8000-000000000000' })
+      expect((await store.listPending(aci, 1, 10)).messages.map((m) => m.guid)).toEqual([low, high])
+    })
+
+    it('stops at limit and says more when older-than-the-rest envelopes remain', async () => {
+      const aci = await account({ 1: 10 })
+      const guids = [await pending(aci, 1, 3), await pending(aci, 1, 2), await pending(aci, 1, 1)]
+      const page = await store.listPending(aci, 1, 2)
+      expect(page.messages.map((m) => m.guid)).toEqual(guids.slice(0, 2))
+      expect(page.more).toBe(true)
+      expect((await store.listPending(aci, 1, 3)).more).toBe(false)
+    })
+
+    it('skips excluded guids, other devices, expired rows and unknown type codes', async () => {
+      const aci = await account({ 1: 10, 2: 20 })
+      const kept = await pending(aci, 1, 4)
+      const excluded = await pending(aci, 1, 3)
+      await pending(aci, 2, 5)
+      await pending(aci, 1, 6, { expiresInSeconds: -1 })
+      await pending(aci, 1, 7, { type: 99 })
+      const page = await store.listPending(aci, 1, 10, [excluded])
+      expect(page.messages.map((m) => m.guid)).toEqual([kept])
+    })
+  })
+
+  describe('deleteByGuid (MSGR-1.7)', () => {
+    it('deletes the envelope from the owner device and says not-found the second time', async () => {
+      const aci = await account({ 1: 10 })
+      const guid = await pending(aci, 1, 1)
+      expect(await store.deleteByGuid(guid, aci, 1)).toEqual({ kind: 'deleted' })
+      expect(await rows(aci)).toBe(0)
+      expect(await store.deleteByGuid(guid, aci, 1)).toEqual({ kind: 'not-found' })
+    })
+
+    it('never deletes another device\'s or another account\'s envelope', async () => {
+      const aci = await account({ 1: 10, 2: 20 })
+      const other = await account({ 1: 10 })
+      const guid = await pending(aci, 1, 1)
+      expect(await store.deleteByGuid(guid, aci, 2)).toEqual({ kind: 'not-found' })
+      expect(await store.deleteByGuid(guid, other, 1)).toEqual({ kind: 'not-found' })
+      expect(await rows(aci)).toBe(1)
+    })
+  })
 })

@@ -11,7 +11,8 @@ import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbU
 import { ENVELOPE_TYPE_CODES } from './envelope-type.js'
 import { MAILBOX_CAP, MESSAGE_TTL_DAYS } from './message-store.js'
 import { MailboxNotifier } from './notifier.js'
-import { MAX_CONTENT_BYTES, MESSAGES_BODY_LIMIT } from './routes.js'
+import { MetricsRegistry } from '../metrics/registry.js'
+import { GET_MESSAGES_LIMIT, MAX_CONTENT_BYTES, MESSAGES_BODY_LIMIT } from './routes.js'
 
 const DB_SUITE = 'mailbox submission routes (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -129,6 +130,46 @@ describe('mailbox submission: wiring, auth and schema before any database work (
     expect(payload.length).toBeLessThan(MESSAGES_BODY_LIMIT)
     const res = await app.inject({ method: 'PUT', url, payload, headers: { 'content-type': 'application/json' } })
     expect(res.statusCode).toBe(401)
+  })
+})
+
+describe('pull and ack routes (MSGR-1.7): wiring, auth and schema before any database work (no database)', () => {
+  let idlePool: Pool
+  const guid = '0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a'
+
+  beforeAll(() => {
+    idlePool = new pg.Pool({ connectionString: 'postgres://nobody@127.0.0.1:1/none' })
+  })
+
+  afterAll(async () => {
+    await idlePool.end()
+  })
+
+  function withIdlePool(): FastifyInstance {
+    return buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+  }
+
+  it('registers GET /v1/messages and DELETE /v1/messages/:guid behind device auth', async () => {
+    app = withIdlePool()
+    expect((await app.inject({ method: 'GET', url: '/v1/messages' })).statusCode).toBe(401)
+    expect((await app.inject({ method: 'DELETE', url: `/v1/messages/${guid}` })).statusCode).toBe(401)
+  })
+
+  it('does not register them on the healthz-only app', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture() })
+    expect((await app.inject({ method: 'GET', url: '/v1/messages' })).statusCode).toBe(404)
+    expect((await app.inject({ method: 'DELETE', url: `/v1/messages/${guid}` })).statusCode).toBe(404)
+  })
+
+  it.each([
+    ['GET with a query string', 'GET', '/v1/messages?limit=5'],
+    ['DELETE with a non-uuid guid', 'DELETE', '/v1/messages/not-a-guid'],
+    ['DELETE with a query string', 'DELETE', `/v1/messages/${guid}?x=1`],
+  ] as const)('rejects %s with 400 before auth', async (_what, method, url) => {
+    app = withIdlePool()
+    const res = await app.inject({ method, url })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
   })
 })
 
@@ -413,5 +454,107 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(warn['destinationDeviceId']).toBe(1)
     expect(warn['dropped']).toBe(1)
     expect(capture.raw.join('\n')).not.toContain(one.content)
+  })
+
+  describe('GET /v1/messages and DELETE /v1/messages/:guid (MSGR-1.7)', () => {
+    interface PendingBody {
+      messages: Array<{ guid: string, type: string, sourceAci: string, sourceDeviceId: number, timestamp: number, content: string }>
+      more: boolean
+    }
+
+    async function pull(target: FastifyInstance, aci: string, deviceId = 1): Promise<PendingBody> {
+      const res = await target.inject({ method: 'GET', url: '/v1/messages', headers: { authorization: basic(aci, deviceId, PASSWORD) } })
+      expect(res.statusCode).toBe(200)
+      return res.json() as PendingBody
+    }
+
+    async function ack(target: FastifyInstance, aci: string, guid: string, deviceId = 1) {
+      return target.inject({ method: 'DELETE', url: `/v1/messages/${guid}`, headers: { authorization: basic(aci, deviceId, PASSWORD) } })
+    }
+
+    it('AC5: GET then DELETE for one envelope, then a following GET omits it and DELETE on an unknown guid is 404', async () => {
+      const registry = new MetricsRegistry()
+      app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
+        logStream: new LogCapture(),
+        logLevel: 'warn',
+        accounts: { pool, now: frozenClock() },
+        metrics: registry,
+      })
+      const sender = await account({ 1: 11 })
+      const recipient = await account({ 1: 101 })
+      const first = envelope(1, 101, { type: 'prekey' })
+      expect((await submit(app, sender, recipient, batch([first]))).statusCode).toBe(200)
+      expect((await submit(app, sender, recipient, batch([envelope(1, 101)], { timestamp: 1_700_000_000_999 }))).statusCode).toBe(200)
+
+      const before = await pull(app, recipient)
+      expect(before.more).toBe(false)
+      expect(before.messages).toHaveLength(2)
+      expect(before.messages[0]).toEqual({
+        guid: expect.any(String) as string,
+        type: 'prekey',
+        sourceAci: sender,
+        sourceDeviceId: 1,
+        timestamp: 1_700_000_000_123,
+        content: first.content,
+      })
+      const acked = before.messages[0]?.guid ?? ''
+
+      const del = await ack(app, recipient, acked)
+      expect(del.statusCode).toBe(200)
+      expect(del.json()).toEqual({})
+      expect(registry.counter('msgr_envelopes_acked_total', '').value).toBe(1)
+
+      const after = await pull(app, recipient)
+      expect(after.messages.map((m) => m.guid)).toEqual([before.messages[1]?.guid])
+
+      const again = await ack(app, recipient, acked)
+      expect(again.statusCode).toBe(404)
+      expect((again.json() as ErrorBody).error.code).toBe('NOT_FOUND')
+      expect((await ack(app, recipient, randomUUID())).statusCode).toBe(404)
+      expect(registry.counter('msgr_envelopes_acked_total', '').value).toBe(1)
+    })
+
+    it('never lets one device delete another device\'s envelope (404, row kept)', async () => {
+      app = appWith()
+      const sender = await account({ 1: 11 })
+      const recipient = await account({ 1: 101, 2: 102 })
+      expect((await submit(app, sender, recipient, batch([envelope(1, 101), envelope(2, 102)]))).statusCode).toBe(200)
+      const mine = (await pull(app, recipient, 1)).messages[0]?.guid ?? ''
+      expect((await ack(app, recipient, mine, 2)).statusCode).toBe(404)
+      expect((await ack(app, sender, mine, 1)).statusCode).toBe(404)
+      expect((await pull(app, recipient, 1)).messages.map((m) => m.guid)).toEqual([mine])
+    })
+
+    it('pages at GET_MESSAGES_LIMIT oldest-first with more: true, then more: false', async () => {
+      app = appWith()
+      const recipient = await account({ 1: 101 })
+      await pool.query(
+        `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id, type, content,
+                               server_timestamp, expires_at)
+         SELECT gen_random_uuid(), $1, 1, $1, 2, 1, '\\x00',
+                timestamptz '2026-01-01T00:00:00Z' + make_interval(secs => i), now() + interval '1 day'
+         FROM generate_series(1, $2::int) AS i`,
+        [recipient, GET_MESSAGES_LIMIT + 5],
+      )
+      const page = await pull(app, recipient)
+      expect(page.messages).toHaveLength(GET_MESSAGES_LIMIT)
+      expect(page.more).toBe(true)
+      const { rows: oldest } = await pool.query<{ guid: string }>(
+        'SELECT guid FROM messages WHERE destination_aci = $1 ORDER BY server_timestamp LIMIT 1',
+        [recipient],
+      )
+      expect(page.messages[0]?.guid).toBe(oldest[0]?.guid)
+      for (const m of page.messages) expect((await ack(app, recipient, m.guid)).statusCode).toBe(200)
+      const rest = await pull(app, recipient)
+      expect(rest.messages).toHaveLength(5)
+      expect(rest.more).toBe(false)
+    })
+
+    it('answers 401 with a wrong password', async () => {
+      app = appWith()
+      const recipient = await account({ 1: 101 })
+      const res = await app.inject({ method: 'GET', url: '/v1/messages', headers: { authorization: basic(recipient, 1, 'wrong-password') } })
+      expect(res.statusCode).toBe(401)
+    })
   })
 })

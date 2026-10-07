@@ -3,12 +3,16 @@ import { MAX_DEVICE_ID, authenticatedDevice } from '../auth/device-auth.js'
 import { API_PREFIX, envelopeError, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
 import { ENVELOPE_TYPES, ENVELOPE_TYPE_CODES } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
-import { MAILBOX_CAP } from './message-store.js'
+import type { DeliveryMetrics } from '../metrics/registry.js'
+import { MAILBOX_CAP, deliveredEnvelopeSchema } from './message-store.js'
 import type { MessageStore, OutgoingEnvelope } from './message-store.js'
 import type { MailboxNotifier } from './notifier.js'
 
 /** Fewest and most envelopes in one PUT /messages batch (ticket MSGR-1.6). */
 export const MAX_BATCH_MESSAGES = 50
+
+/** Most envelopes one GET /messages page returns (ticket MSGR-1.7: "oldest-first, up to 100"). */
+export const GET_MESSAGES_LIMIT = 100
 
 /** Largest decoded envelope content in bytes: 256 KiB (ticket MSGR-1.6). */
 export const MAX_CONTENT_BYTES = 256 * 1024
@@ -33,6 +37,8 @@ export interface MessageRouteDeps {
   readonly messages: MessageStore
   /** Told about each addressed device once its batch has committed. */
   readonly notifier: MailboxNotifier
+  /** Delivery counters for /metrics; DELETE /messages/:guid counts as an ack. */
+  readonly metrics: DeliveryMetrics
 }
 
 interface WireEnvelope {
@@ -48,6 +54,9 @@ interface SubmitBody {
 }
 
 const aciPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+/** An envelope guid: the same UUID shape as an aci (messages.guid is a uuid column). */
+export const GUID_PATTERN = aciPattern
 
 const deviceList = { type: 'array', items: { type: 'integer' } } as const
 
@@ -84,10 +93,14 @@ function toEnvelopes(messages: readonly WireEnvelope[]): OutgoingEnvelope[] {
 }
 
 /**
- * PUT /v1/messages/:aci (MSGR-1.6): one ciphertext per recipient device.
- * Register it only inside the scope that installs device auth and the rate
- * limiter (buildApp does): the sender is always the authenticated device, and
- * the schema refuses any source field in the body.
+ * PUT /v1/messages/:aci (MSGR-1.6): one ciphertext per recipient device; and
+ * the pull fallback for clients that cannot hold a socket (MSGR-1.7):
+ * GET /v1/messages (oldest first, up to GET_MESSAGES_LIMIT, with a more flag)
+ * and DELETE /v1/messages/:guid (ack one envelope, 404 when it is not in the
+ * caller's own mailbox). Register them only inside the scope that installs
+ * device auth and the rate limiter (buildApp does): the sender and the
+ * mailbox owner are always the authenticated device, and the PUT schema
+ * refuses any source field in the body.
  */
 export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRouteDeps): void {
   scope.put<{ Params: { aci: string }, Body: SubmitBody }>(
@@ -195,6 +208,69 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
               request.log.error({ err }, 'mailbox listener failed')
             })
           }
+          return reply.status(200).send({})
+      }
+    },
+  )
+
+  scope.get(
+    `${API_PREFIX}/messages`,
+    {
+      schema: {
+        querystring: noQuery,
+        response: {
+          200: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['messages', 'more'],
+            properties: {
+              messages: { type: 'array', maxItems: GET_MESSAGES_LIMIT, items: deliveredEnvelopeSchema },
+              more: { type: 'boolean' },
+            },
+          },
+          400: errorSchema,
+          401: errorSchema,
+          429: rateLimitedSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const device = authenticatedDevice(request)
+      const page = await deps.messages.listPending(device.aci, device.deviceId, GET_MESSAGES_LIMIT)
+      return reply.status(200).send({ messages: page.messages, more: page.more })
+    },
+  )
+
+  scope.delete<{ Params: { guid: string } }>(
+    `${API_PREFIX}/messages/:guid`,
+    {
+      schema: {
+        querystring: noQuery,
+        params: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['guid'],
+          properties: { guid: { type: 'string', pattern: GUID_PATTERN } },
+        },
+        response: {
+          // Like PUT: the spec fixes no body, so an empty object leaves room to add fields.
+          200: { type: 'object', additionalProperties: false, properties: {} },
+          400: errorSchema,
+          401: errorSchema,
+          404: errorSchema,
+          429: rateLimitedSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const device = authenticatedDevice(request)
+      const guid = request.params.guid.toLowerCase()
+      const result = await deps.messages.deleteByGuid(guid, device.aci, device.deviceId)
+      switch (result.kind) {
+        case 'not-found':
+          return sendError(request, reply, 404, 'NOT_FOUND', 'no such envelope')
+        case 'deleted':
+          deps.metrics.recordAck(guid)
           return reply.status(200).send({})
       }
     },

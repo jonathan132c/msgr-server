@@ -42,6 +42,7 @@ describe('loadConfig', () => {
       rateLimitPerMin: 60,
       bundleFetchPerMin: 30,
       numberHashPepper: 'test-pepper-not-a-real-secret',
+      metricsAllowCidrs: [],
       buildSha,
     })
   })
@@ -154,6 +155,38 @@ describe('loadConfig: the twilio sender', () => {
   it('never echoes the TWILIO_AUTH_TOKEN value in an error', () => {
     const err = errorOf({ ...valid, ...twilioKeys, TWILIO_FROM: '' })
     expect(err.message).not.toContain('twilio-token-not-a-real-secret')
+  })
+})
+
+describe('loadConfig: MSGR_METRICS_ALLOW_CIDRS (ticket MSGR-1.7)', () => {
+  it('is the empty allow list when unset or empty, so /metrics stays closed', () => {
+    expect(loadConfig(valid).metricsAllowCidrs).toEqual([])
+    expect(loadConfig({ ...valid, MSGR_METRICS_ALLOW_CIDRS: '' }).metricsAllowCidrs).toEqual([])
+    expect(loadConfig({ ...valid, MSGR_METRICS_ALLOW_CIDRS: '  ' }).metricsAllowCidrs).toEqual([])
+  })
+
+  it('parses a comma-separated IPv4 and IPv6 CIDR list, trimming spaces', () => {
+    const config = loadConfig({ ...valid, MSGR_METRICS_ALLOW_CIDRS: '10.0.0.0/8, 192.168.1.7/32 ,fd00::/8' })
+    expect(config.metricsAllowCidrs).toEqual(['10.0.0.0/8', '192.168.1.7/32', 'fd00::/8'])
+  })
+
+  it.each([
+    ['a bare address with no prefix', '10.0.0.1'],
+    ['an IPv4 prefix past 32', '10.0.0.0/33'],
+    ['an IPv6 prefix past 128', 'fd00::/129'],
+    ['a non-address', 'metrics.internal/24'],
+    ['an empty entry', '10.0.0.0/8,'],
+    ['a non-numeric prefix', '10.0.0.0/x'],
+  ])('fails boot naming the key on %s', (_what, raw) => {
+    const err = errorOf({ ...valid, MSGR_METRICS_ALLOW_CIDRS: raw })
+    expect(err.key).toBe('MSGR_METRICS_ALLOW_CIDRS')
+    expect(err.message).toContain('MSGR_METRICS_ALLOW_CIDRS')
+  })
+
+  it('feeds configDigest (non-secret), so a changed allow list changes the digest', () => {
+    const open = loadConfig({ ...valid, MSGR_METRICS_ALLOW_CIDRS: '10.0.0.0/8' })
+    expect(configDigest(open)).not.toBe(configDigest(loadConfig(valid)))
+    expect(SECRET_KEYS).not.toContain('MSGR_METRICS_ALLOW_CIDRS')
   })
 })
 
