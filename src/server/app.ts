@@ -10,6 +10,9 @@ import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
 import { KeyStore } from '../keys/key-store.js'
 import { registerKeyRoutes } from '../keys/routes.js'
+import { MessageStore } from '../messages/message-store.js'
+import { MailboxNotifier } from '../messages/notifier.js'
+import { registerMessageRoutes } from '../messages/routes.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
 import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
@@ -63,9 +66,16 @@ export interface BuildAppOptions {
   /**
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
-   * rate limiter, which also holds the MSGR-1.5 prekey routes on the same pool.
+   * rate limiter, which also holds the MSGR-1.5 prekey routes and the MSGR-1.6
+   * mailbox route on the same pool.
    */
   readonly accounts?: AccountDeps
+  /**
+   * The new-mail signal PUT /v1/messages fires after each committed batch;
+   * a fresh, listener-less one when absent. main.ts passes the instance that
+   * WebSocket delivery and push wake subscribe to; tests pass a spy.
+   */
+  readonly mailbox?: MailboxNotifier
 }
 
 interface ErrorEnvelope {
@@ -97,8 +107,8 @@ export const errorEnvelopeSchema = {
  * strict schema validation, the global error envelope, GET /healthz, and —
  * when opts.registration is given — the /v1/registration/session routes;
  * when opts.accounts is given, POST /v1/registration and every authenticated
- * route (the registration lock, and PUT /v1/keys, GET /v1/keys/count and
- * GET /v1/keys/:aci/:deviceId).
+ * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
+ * GET /v1/keys/:aci/:deviceId and PUT /v1/messages/:aci).
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -209,6 +219,10 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         keys: new KeyStore(pool),
         bundleFetchPerMin: config.bundleFetchPerMin,
         ...(now === undefined ? {} : { now }),
+      })
+      registerMessageRoutes(scope, {
+        messages: new MessageStore(pool),
+        notifier: opts.mailbox ?? new MailboxNotifier(),
       })
     })
   }

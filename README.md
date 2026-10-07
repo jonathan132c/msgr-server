@@ -21,6 +21,8 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
     src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
+    src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
+                         the post-commit MailboxNotifier and the expiry sweep
     src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
     src/crypto/          number_hash (HMAC), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
@@ -77,6 +79,10 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
 - `accounts.registration_lock_at` (0005) records when the registration lock
   was set; a CHECK keeps it set exactly when `registration_lock_hash` is. The
   7-day lock expiry is computed from it on the database clock.
+- `messages` (0003) is the ciphertext mailbox; 0006 adds `client_timestamp`
+  (the sender's ms-epoch `timestamp`, 0 for older rows) and an `expires_at`
+  index. Envelopes expire 30 days after the server timestamp; the sweep
+  (`src/messages/sweep.ts`, every 10 min) deletes expired rows.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -166,6 +172,25 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
     account, an unknown device or a device without keys. On top of the scope's
     limits, fetches are limited per calling account to `BUNDLE_FETCH_PER_MIN`
     (429 with `retryAfter`), to blunt one-time-key exhaustion.
+  - `PUT /v1/messages/{aci}` `{timestamp, messages: [{destinationDeviceId,
+    destinationRegistrationId, type, content}]}` → 200 `{}` (MSGR-1.6). 1-50
+    envelopes, one per recipient device (a repeated device is 400); `type` is
+    one of `prekey`, `ciphertext`, `receipt`, `typing`, `sync`, `call`;
+    `content` is base64 of at most 256 KiB once decoded (else 400 naming
+    `messages[i].content`) and is never decoded further or logged. The sender
+    is always the authenticated device: any source field in the body is 400.
+    The batch must address exactly the recipient's devices — when writing to
+    one's own aci, every device except the sender — else 409 `{error,
+    missingDevices, extraDevices}`; with the set right, any
+    `destinationRegistrationId` that is out of date is 410 `{error,
+    staleDevices}` (409 wins when both apply). Unknown aci is 404 `NOT_FOUND`.
+    A refused batch stores nothing. Accepted envelopes go in one `INSERT` in
+    one transaction with `expires_at` = now + 30 days; each recipient device
+    keeps at most 10,000 pending envelopes, the oldest dropped with a `warn`
+    log carrying only the device id and count. Each addressed device's
+    in-process mailbox notification fires after the commit, never before.
+    The route's body limit is ~17.6 MB so a full batch of maximum envelopes
+    reaches validation instead of a 413.
 - Every route schema sets `additionalProperties: false`; ajv runs with
   `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
   wrongly typed field is a 400.
