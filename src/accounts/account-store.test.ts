@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { verifyCode } from '../crypto/code-hash.js'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hashCode, verifyCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
 import { MAX_VERIFY_ATTEMPTS } from '../registration/session-store.js'
 import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { AccountStore, PRIMARY_DEVICE_ID, REGISTRATION_LOCK_DAYS } from './account-store.js'
 import type { NewRegistration } from './account-store.js'
+
+// The real hash and verify, wrapped so a test can count Argon2id hashes (ESM exports cannot be spied directly).
+vi.mock('../crypto/code-hash.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../crypto/code-hash.js')>()
+  return { ...real, hashCode: vi.fn(real.hashCode) }
+})
 
 const DB_SUITE = 'account store (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -87,6 +93,19 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await store.register(registration(expired))).toEqual({ kind: 'not-found' })
     const { rows } = await pool.query('SELECT 1 FROM registration_sessions WHERE consumed_at IS NOT NULL')
     expect(rows).toHaveLength(0)
+  })
+
+  it('refuses an unknown or already-consumed session before any Argon2id work', async () => {
+    const hashes = vi.mocked(hashCode)
+    hashes.mockClear()
+    expect(await store.register(registration(randomUUID()))).toEqual({ kind: 'not-found' })
+    expect(hashes).not.toHaveBeenCalled()
+
+    const sessionId = await insertVerifiedSession(pool, '+15550400010')
+    expect((await store.register(registration(sessionId))).kind).toBe('registered')
+    hashes.mockClear()
+    expect(await store.register(registration(sessionId))).toEqual({ kind: 'already-consumed' })
+    expect(hashes).not.toHaveBeenCalled()
   })
 
   it('serializes two concurrent first registrations of one number into one account', async () => {

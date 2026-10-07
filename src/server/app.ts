@@ -173,23 +173,30 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
   )
 
   const accounts = opts.accounts === undefined ? undefined : new AccountStore(opts.accounts.pool, config)
+  // One limiter for the whole app, so an IP has a single budget across
+  // POST /v1/registration and the authenticated scope.
+  const now = opts.accounts?.now
+  const limits = accounts === undefined
+    ? undefined
+    : rateLimitHooks({ perMin: config.rateLimitPerMin, ...(now === undefined ? {} : { now }) })
 
   if (opts.registration !== undefined) {
     registerRegistrationRoutes(app, {
       store: new RegistrationSessionStore(opts.registration.pool, config),
       sender: opts.registration.sender ?? createVerificationSender(config, app.log),
-      ...(accounts === undefined ? {} : { accounts }),
+      // POST /v1/registration sits on the root instance, outside the scope below,
+      // so it takes the per-IP hook explicitly: an anonymous caller must not be
+      // able to buy unlimited Argon2id hashes with schema-valid bodies.
+      ...(accounts === undefined || limits === undefined ? {} : { accounts, registrationRateLimit: limits.perIp }),
     })
   }
 
-  if (accounts !== undefined) {
-    const now = opts.accounts?.now
+  if (accounts !== undefined && limits !== undefined) {
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
     // per-IP limit (onRequest: before any Argon2id work, so password guessing is
     // throttled too) -> device auth -> per-account limit (needs request.device).
     void app.register(async (scope) => {
-      const limits = rateLimitHooks({ perMin: config.rateLimitPerMin, ...(now === undefined ? {} : { now }) })
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)

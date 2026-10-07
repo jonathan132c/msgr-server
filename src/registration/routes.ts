@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { AccountStore } from '../accounts/account-store.js'
 import {
   API_PREFIX,
@@ -24,6 +24,12 @@ export interface RegistrationRouteDeps {
   readonly sender: VerificationSenderPort
   /** POST /v1/registration (MSGR-1.4) is registered only when given. */
   readonly accounts?: AccountStore
+  /**
+   * onRequest hook for POST /v1/registration: the per-IP rate limit
+   * (rateLimitHooks().perIp), run before body validation and before any
+   * Argon2id work. buildApp always passes it alongside accounts.
+   */
+  readonly registrationRateLimit?: (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined>
 }
 
 const sessionParams = {
@@ -169,7 +175,7 @@ export function registerRegistrationRoutes(app: FastifyInstance, deps: Registrat
     },
   )
 
-  if (deps.accounts !== undefined) registerAccountCreation(app, deps.accounts)
+  if (deps.accounts !== undefined) registerAccountCreation(app, deps.accounts, deps.registrationRateLimit)
 }
 
 /** POST /v1/registration's body (MSGR spec wire contract); never rename a field. */
@@ -197,10 +203,16 @@ const base64 = '^[A-Za-z0-9+/]*={0,2}$'
  * {timeRemaining} (ms) and leaves the session usable for the retry with
  * registrationLock.pin; a spent session is 409.
  */
-function registerAccountCreation(app: FastifyInstance, accounts: AccountStore): void {
+function registerAccountCreation(
+  app: FastifyInstance,
+  accounts: AccountStore,
+  rateLimit: RegistrationRouteDeps['registrationRateLimit'],
+): void {
   app.post<{ Body: RegistrationBody }>(
     `${API_PREFIX}/registration`,
     {
+      // onRequest runs before body validation, so even a malformed body spends the IP's budget.
+      ...(rateLimit === undefined ? {} : { onRequest: rateLimit }),
       schema: {
         querystring: noQuery,
         body: {
@@ -238,6 +250,7 @@ function registerAccountCreation(app: FastifyInstance, accounts: AccountStore): 
             properties: { aci: { type: 'string', format: 'uuid' }, deviceId: { type: 'integer', minimum: 1 } },
           },
           423: registrationLockedSchema,
+          429: rateLimitedSchema,
           ...errorResponses,
         },
       },

@@ -82,7 +82,13 @@ export class AccountStore {
    * expired one is cleared, since the new holder of the number never knew it.
    */
   async register(input: NewRegistration): Promise<RegisterResult> {
-    // Hash before taking any lock: Argon2id is the slow part and needs none.
+    // Refuse an unusable session (unknown, spent, burned, unverified) before
+    // any Argon2id work, so a random or replayed sessionId costs one indexed
+    // read, not a memory-hard hash. A short transaction of its own: the row
+    // lock is released before hashing. The claim below stays authoritative.
+    const precheck = await withTransaction(this.pool, async (tx) => claimVerifiedSession(tx, input.sessionId))
+    if (precheck.kind !== 'claimable') return precheck
+    // Hash before taking the claim's lock: Argon2id is the slow part and needs none.
     const passwordHash = await hashCode(input.devicePassword, this.options.argon2MemoryKib)
     return withTransaction(this.pool, async (tx) => {
       const claim = await claimVerifiedSession(tx, input.sessionId)

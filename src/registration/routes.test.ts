@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -53,6 +54,12 @@ class RecordingSender implements VerificationSenderPort {
     if (last === undefined) throw new Error('no code was sent')
     return last.code
   }
+}
+
+/** A clock that never moves, so a burst is "inside a minute" by construction rather than by luck. */
+function frozenClock(): () => number {
+  const t = Date.now()
+  return () => t
 }
 
 let app: FastifyInstance | undefined
@@ -130,6 +137,26 @@ describe('registration routes: wiring and schema validation (no database)', () =
     await app.close()
     app = withAccounts()
     expect((await app.inject({ method: 'POST', url: REGISTER, payload: {} })).statusCode).toBe(400)
+  })
+
+  it('rate-limits POST /v1/registration per IP before validation: the 4th request from one IP is 429, another IP is not', async () => {
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '3' }), {
+      logStream: new LogCapture(),
+      registration: { pool: idlePool, sender: new RecordingSender() },
+      accounts: { pool: idlePool, now: frozenClock() },
+    })
+    // An unknown body key is a 400 at validation, so no request reaches the (unreachable) pool:
+    // a 429 here can only come from a hook that runs before validation and before any hashing.
+    const from = (ip: string) =>
+      app?.inject({ method: 'POST', url: REGISTER, payload: registerBody(UNKNOWN_ID, { extra: 1 }), headers: { 'x-forwarded-for': ip } })
+    for (let i = 0; i < 3; i += 1) expect((await from('203.0.113.9'))?.statusCode).toBe(400)
+    const limited = await from('203.0.113.9')
+    expect(limited?.statusCode).toBe(429)
+    const body = limited?.json() as ErrorBody
+    expect(body.error.code).toBe('RATE_LIMITED')
+    expect(body.retryAfter).toBe(20)
+    expect(limited?.headers['retry-after']).toBe('20')
+    expect((await from('203.0.113.10'))?.statusCode).toBe(400)
   })
 
   it.each([
@@ -473,6 +500,22 @@ describe.skipIf(testDbUrl === undefined)(ACCOUNT_DB_SUITE, () => {
     const again = await register(app, sessionId)
     expect(again.statusCode).toBe(409)
     expect((again.json() as ErrorBody).error.code).toBe('SESSION_CONSUMED')
+  })
+
+  it('rate-limits a burst of random-UUID sessionIds per IP: 404, 404, 404, then 429; another IP still 404', async () => {
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '3' }), {
+      logStream: new LogCapture(),
+      registration: { pool, sender: new RecordingSender() },
+      accounts: { pool, now: frozenClock() },
+    })
+    const from = (ip: string) =>
+      app?.inject({ method: 'POST', url: REGISTER, payload: registerBody(randomUUID()), headers: { 'x-forwarded-for': ip } })
+    for (let i = 0; i < 3; i += 1) expect((await from('203.0.113.9'))?.statusCode).toBe(404)
+    const limited = await from('203.0.113.9')
+    expect(limited?.statusCode).toBe(429)
+    expect((limited?.json() as ErrorBody).error.code).toBe('RATE_LIMITED')
+    expect(limited?.headers['retry-after']).toBe('20')
+    expect((await from('203.0.113.10'))?.statusCode).toBe(404)
   })
 
   it('refuses an unverified session with 403 and an unknown one with 404', async () => {

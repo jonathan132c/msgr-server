@@ -116,7 +116,11 @@ binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
     `timeRemaining` (milliseconds until the lock expires); a wrong PIN spends
     one of the session's 5 attempts, so a session cannot brute-force a PIN.
     A lock older than 7 days no longer blocks and is cleared on that
-    re-registration; a lock opened with its PIN stays.
+    re-registration; a lock opened with its PIN stays. The route is
+    rate-limited per client IP (onRequest, before body validation; 429
+    `RATE_LIMITED`, sharing the device-authenticated scope's per-IP bucket),
+    and an unknown, spent, burned or unverified session is refused before
+    any Argon2id work.
   - `nextCodeAt` is epoch milliseconds. Every 429 is the error envelope plus a
     top-level integer `retryAfter` (seconds), mirrored in a `Retry-After`
     header: `{"error": {...}, "retryAfter": 60}`.
