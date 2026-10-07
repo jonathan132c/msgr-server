@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import { loadConfig } from '../config.js'
@@ -7,7 +7,11 @@ import type { Config } from '../config.js'
 
 // Test support only (no *.test.ts suffix, so vitest never collects it as a suite).
 
-/** A valid env for loadConfig; ARGON2_MEMORY_KIB is small so hashing stays fast in tests. */
+/**
+ * A valid env for loadConfig; ARGON2_MEMORY_KIB is small so hashing stays fast in tests.
+ * Every APNS_* / FCM_* key stays unset: push providers are optional, and a
+ * half-set provider would fail every suite's boot (MSGR-1.8 fails closed).
+ */
 export const TEST_ENV: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://user:secret@db:5432/msgr',
   PUBLIC_BASE_URL: 'https://msgr.example.test',
@@ -67,4 +71,43 @@ export async function insertVerifiedSession(pool: Pool, e164: string, clientIp =
     [id, numberHash(e164, TEST_ENV['NUMBER_HASH_PEPPER'] ?? ''), clientIp],
   )
   return id
+}
+
+let pushKeys: { apnsP8: string, fcmPrivateKey: string } | undefined
+
+/**
+ * Throwaway push-provider private keys, generated per test process so no key
+ * (even a fake one) is ever committed: an EC P-256 PEM shaped like an APNs
+ * .p8 and an RSA PEM shaped like a service account's private_key.
+ */
+export function testPushKeys(): { apnsP8: string, fcmPrivateKey: string } {
+  pushKeys ??= {
+    apnsP8: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    fcmPrivateKey: generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  }
+  return pushKeys
+}
+
+/** A complete APNS_* env block for loadConfig, using testPushKeys(). */
+export function apnsTestEnv(): NodeJS.ProcessEnv {
+  return {
+    APNS_KEY_ID: 'ABC123DEFG',
+    APNS_TEAM_ID: 'TEAM123456',
+    APNS_KEY_P8: testPushKeys().apnsP8,
+    APNS_TOPIC: 'app.msgr.ios',
+    APNS_ENV: 'sandbox',
+  }
+}
+
+/** A complete FCM_SERVICE_ACCOUNT_JSON env block for loadConfig, using testPushKeys(). */
+export function fcmTestEnv(): NodeJS.ProcessEnv {
+  return {
+    FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      type: 'service_account',
+      project_id: 'msgr-test',
+      client_email: 'push@msgr-test.iam.gserviceaccount.com',
+      private_key: testPushKeys().fcmPrivateKey,
+      token_uri: 'https://oauth2.example.test/token',
+    }),
+  }
 }

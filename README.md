@@ -25,6 +25,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
                          GET /v1/messages, DELETE /v1/messages/:guid, the post-commit MailboxNotifier and the sweep
     src/delivery/        WebSocket delivery (MSGR-1.7): upgrade auth, one socket per device, drain/ack loop, heartbeat
+    src/push/            push wake (MSGR-1.8): token store, PUT/DELETE /v1/accounts/push, APNs/FCM/log senders, PushWaker
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
     src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
     src/crypto/          number_hash (HMAC), username_hash (SHA-256), Argon2id code hashing, the sealed session destination
@@ -55,11 +56,19 @@ optional `MSGR_BUILD_SHA`, and
 optional `MSGR_METRICS_ALLOW_CIDRS` (comma-separated `address/prefix` list that
 may read `GET /metrics`; unset means nobody may, and a malformed entry fails boot). With `VERIFICATION_SENDER=twilio`,
 `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (secret) and `TWILIO_FROM` are
-required too; with `log` they are ignored. A missing or malformed required key, or any `MSGR_*` key not
+required too; with `log` they are ignored. Push wake (MSGR-1.8) is optional per
+provider: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (secret, the `.p8` PEM;
+one-line `\n` escapes accepted), `APNS_TOPIC` and `APNS_ENV` (`sandbox` or
+`production`) are all required as soon as any one is set, and
+`FCM_SERVICE_ACCOUNT_JSON` (secret) must be a service-account JSON carrying
+`project_id`, `client_email` and an RSA `private_key`; a half-configured
+provider or an unparsable key fails boot naming the key. A provider left
+unconfigured gets a sender that fails (counted and logged) every wake for a
+token stored on that platform. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 `BUNDLE_FETCH_PER_MIN` and `USERNAME_LOOKUP_PER_MIN` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
-`NUMBER_HASH_PEPPER`, `TWILIO_AUTH_TOKEN`) are never echoed in an error and never feed
+`NUMBER_HASH_PEPPER`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) are never echoed in an error and never feed
 `configDigest`.
 
 ## Database
@@ -96,6 +105,10 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   (UNIQUE `aci`; UNIQUE `nickname, discriminator`), its token stored only as
   SHA-256 (`token_hash`). Expired rows are deleted by the next reserve of the
   same nickname or account; no sweep runs for them.
+- `push_tokens` (0008) holds one APNs or FCM token per device (primary key
+  `aci, device_id`; `platform` CHECKed to `apns`/`fcm`), replaced on change.
+  Its device foreign key cascades, so re-registration and account deletion
+  drop the tokens with the devices.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -244,9 +257,20 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   in flight per socket; sending pauses until acks free slots. Malformed client
   frames are ignored. The server pings every 30 s and terminates a socket after
   2 missed pongs.
+- `PUT /v1/accounts/push` `{platform: "apns"|"fcm", token}` → 204 stores the
+  calling device's push token (one per device; a new PUT replaces it). An APNs
+  token must be 64-200 hex characters, an FCM token `[A-Za-z0-9_:.-]`, at most
+  4096. `DELETE /v1/accounts/push` → 204 removes it. When an envelope is stored
+  for a device with no live WebSocket, the server sends a content-free wake:
+  APNs `{"aps": {"content-available": 1}}` as a background push (priority 5,
+  no alert), FCM data-only `{"wake": "1"}` at high priority — never a guid,
+  sender or content. At most one wake per device per 10 s. A token the provider
+  calls dead (APNs 410 `Unregistered`, FCM `UNREGISTERED`) is deleted and a warn
+  line names the device (`aci`, `deviceId`), never the token.
 - `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
   `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
-  `msgr_envelopes_redelivered_total` to callers inside
+  `msgr_envelopes_redelivered_total`, plus `msgr_push_attempts_total` and
+  `msgr_push_failures_total` (MSGR-1.8), to callers inside
   `MSGR_METRICS_ALLOW_CIDRS` (judged on the proxy-appended client address);
   everyone else gets 403. Re-deliveries are counted from process memory, so the
   count restarts with the process.
@@ -256,8 +280,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - Every error, including 404 and validation failures, is
   `{error: {code, message, requestId}}`; 5xx messages are a fixed string.
 - Logs are pino JSON lines carrying the server-minted `reqId`; `number`,
-  `password`, `pin`, `code`, `authorization`, `nickname` and `reservationToken`
-  are logged as `[Redacted]`.
+  `password`, `pin`, `code`, `authorization`, `nickname`, `reservationToken` and
+  `token` (a push token) are logged as `[Redacted]`.
   The one deliberate exception is the dev-only `log` verification sender's
   `verificationCode` field; never select it where real users can register.
 

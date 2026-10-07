@@ -17,9 +17,10 @@ if (config === undefined) {
 } else {
   const pool = createPool(config)
   // Always wire registration and accounts in production; only unit tests build the healthz-only app.
-  // One notifier for the process: delivery (MSGR-1.7) and push (MSGR-1.8) subscribe to this instance.
+  // One notifier for the process: delivery (MSGR-1.7) and push wake (MSGR-1.8) subscribe to this instance.
+  // buildApp builds the push senders from config (APNS_*, FCM_SERVICE_ACCOUNT_JSON) itself.
   const mailbox = new MailboxNotifier()
-  // Held here, like the mailbox, so push wake (MSGR-1.8) can ask about live sockets and add its counters.
+  // Held here, like the mailbox: push wake (MSGR-1.8) asks it about live sockets and adds its counters to metrics.
   const connections = new ConnectionRegistry()
   const metrics = new MetricsRegistry()
   const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics })

@@ -13,12 +13,13 @@ subprojects/repos/msgr-server/
   src/keys/             MSGR-1.5 KeyStore (PUT /v1/keys upload with identity/length/pool-cap checks, GET /v1/keys/count, GET /v1/keys/:aci/:deviceId popping one-time keys via DELETE…RETURNING + FOR UPDATE SKIP LOCKED) + its per-caller BUNDLE_FETCH_PER_MIN limiter
   src/messages/         MSGR-1.6 ciphertext mailbox: MessageStore (PUT /v1/messages/:aci batch in one tx, 409 missing/extra and 410 stale device checks, 10k-per-device cap; MSGR-1.7 listPending/deleteByGuid behind GET /v1/messages and DELETE /v1/messages/:guid), envelope-type codes, post-commit MailboxNotifier, expiry sweep
   src/delivery/         MSGR-1.7 WebSocket delivery (/v1/websocket and /websocket): manual upgrade auth + per-IP limit, ConnectionRegistry (one socket per device, 4409 on replace), drain/ack loop capped at 100 in flight, 30 s heartbeat
+  src/push/             MSGR-1.8 push wake: PushTokenStore (one APNs/FCM token per device), PUT/DELETE /v1/accounts/push, PushSender port (APNs HTTP/2 + ES256 provider JWT, FCM v1 + RS256 OAuth, log and loud-failing unconfigured senders), PushWaker (mailbox subscribeAll -> skip live sockets -> 10 s per-device debounce -> content-free wake; drops 410/UNREGISTERED tokens), PushMetrics
   src/metrics/          MetricsRegistry (Prometheus text counters) + DeliveryMetrics (pushed/acked/re-delivered) served by CIDR-gated GET /metrics
   src/auth/             device-auth preHandler (Basic <aci>.<deviceId>:<password>, one fixed 401) and in-process token-bucket rate limiter (per IP onRequest, per account after auth)
   src/server/http.ts    shared reply helpers/schemas (error envelope, 429 body, clientIp, API_PREFIX)
   src/crypto/           number-hash (HMAC), username-hash (plain SHA-256 of the canonical nickname.NN), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)
   src/testing/          test-only helpers (LogCapture, testConfig, scratch-DB pools); no *.test.ts suffix so vitest never collects them
-  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at, 0006 = messages.client_timestamp + expires_at index, 0007 = accounts.username_hash + username_reservations)
+  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at, 0006 = messages.client_timestamp + expires_at index, 0007 = accounts.username_hash + username_reservations, 0008 = push_tokens)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling

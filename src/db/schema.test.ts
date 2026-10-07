@@ -140,6 +140,17 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     // A raw reservation token column would let a leaked table confirm anyone's reservation.
     expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
   })
+
+  it('adds push_tokens keyed one row per device, holding a token and its platform but no message metadata (0008)', async () => {
+    const columns = (await repoColumns()).filter((c) => c.table === 'push_tokens')
+    expect(columns).toEqual([
+      { table: 'push_tokens', name: 'aci', type: 'uuid' },
+      { table: 'push_tokens', name: 'device_id', type: 'smallint' },
+      { table: 'push_tokens', name: 'platform', type: 'text' },
+      { table: 'push_tokens', name: 'token', type: 'text' },
+      { table: 'push_tokens', name: 'updated_at', type: 'timestamptz' },
+    ])
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
@@ -189,6 +200,22 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
         `INSERT INTO accounts (aci, number_hash, username, username_hash) VALUES ('9c3f2a0e-1b2c-4d5e-8f90-123456789abc', '\\x02', 'rowan.42', '\\x00')`,
       ),
     ).rejects.toThrow(/accounts_username_hash_len/)
+  })
+
+  it('keeps one push token per device, refuses an unknown platform, and cascades with the device (0008)', async () => {
+    const aci = '6c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x03')`, [aci])
+    await pool.query(`INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 1, 'h', 1)`, [aci])
+    await pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'fcm', 'a')`, [aci])
+    await expect(
+      pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'apns', 'b')`, [aci]),
+    ).rejects.toThrow(/push_tokens_pkey/)
+    await expect(
+      pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'gcm', 'c')`, [aci]),
+    ).rejects.toThrow(/push_tokens_platform_check/)
+    await pool.query('DELETE FROM devices WHERE aci = $1', [aci])
+    const { rows } = await pool.query('SELECT 1 FROM push_tokens WHERE aci = $1', [aci])
+    expect(rows).toEqual([])
   })
 
   it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {
