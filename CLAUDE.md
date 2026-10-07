@@ -10,6 +10,7 @@ subprojects/repos/msgr-server/
   src/server/app.ts     buildApp(config, opts): redacting pino logger with reqId, strict ajv, {error:{code,message,requestId}} envelope, GET /healthz
   src/registration/     MSGR-1.3 registration sessions: e164 normaliser, RegistrationSessionStore (pg, FOR UPDATE), log/twilio senders, /v1 routes, expiry sweep
   src/accounts/         MSGR-1.4 AccountStore (register/re-register in one tx with the session claim, registration lock, verifyDevice with dummy-hash timing, touchLastSeen) + PUT/DELETE /v1/accounts/registration-lock
+  src/keys/             MSGR-1.5 KeyStore (PUT /v1/keys upload with identity/length/pool-cap checks, GET /v1/keys/count, GET /v1/keys/:aci/:deviceId popping one-time keys via DELETE…RETURNING + FOR UPDATE SKIP LOCKED) + its per-caller BUNDLE_FETCH_PER_MIN limiter
   src/auth/             device-auth preHandler (Basic <aci>.<deviceId>:<password>, one fixed 401) and in-process token-bucket rate limiter (per IP onRequest, per account after auth)
   src/server/http.ts    shared reply helpers/schemas (error envelope, 429 body, clientIp, API_PREFIX)
   src/crypto/           number-hash (HMAC), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)

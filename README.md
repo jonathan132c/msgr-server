@@ -20,6 +20,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/server/http.ts   shared reply helpers and schemas: error envelope, 429 body, clientIp
     src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
     src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes
+    src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
     src/crypto/          number_hash (HMAC), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
@@ -43,12 +44,13 @@ the database suites execute instead of skipping. `npm run build` emits `dist/`, 
 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
-`twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `NUMBER_HASH_PEPPER`
-(secret), and optional `MSGR_BUILD_SHA`. With `VERIFICATION_SENDER=twilio`,
+`twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `BUNDLE_FETCH_PER_MIN`
+(default 60), `NUMBER_HASH_PEPPER` (secret), and optional `MSGR_BUILD_SHA`. With `VERIFICATION_SENDER=twilio`,
 `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (secret) and `TWILIO_FROM` are
 required too; with `log` they are ignored. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
-binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
+binds a port; no required key is ever defaulted (only the tuning keys `PORT` and
+`BUNDLE_FETCH_PER_MIN` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
 `NUMBER_HASH_PEPPER`, `TWILIO_AUTH_TOKEN`) are never echoed in an error and never feed
 `configDigest`.
 
@@ -140,6 +142,30 @@ binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
   - `PUT /v1/accounts/registration-lock` `{pin}` → 204 sets (or replaces)
     the lock, Argon2id-hashed, and starts its 7-day clock;
     `DELETE /v1/accounts/registration-lock` → 204 clears it.
+  - `PUT /v1/keys` `{identityKey, signedPreKey: {keyId, publicKey, signature},
+    pqLastResortPreKey: {keyId, publicKey, signature}, oneTimePreKeys:
+    [{keyId, publicKey}], pqOneTimePreKeys: [{keyId, publicKey, signature}]}`
+    → 204 (MSGR-1.5). Every key is base64 of libsignal's serialised public key:
+    33 bytes for Curve25519 (identity, signed, one-time), 1568 for Kyber-1024
+    (PQ); a wrong length or empty signature is 400 naming the field and index
+    (e.g. `oneTimePreKeys[3].publicKey`). Signatures are stored, never verified
+    (clients verify). An identity key that differs from the registered one is
+    409 `IDENTITY_KEY_MISMATCH`; a batch that would leave more than 100 one-time
+    keys of either kind for the device is 409 `PREKEY_POOL_FULL`. Either refusal
+    stores nothing. The signed and last-resort PQ prekeys are replaced (one of
+    each per device); one-time keys are appended (a re-sent keyId replaces its row).
+  - `GET /v1/keys/count` → `{oneTime, pqOneTime}`: the calling device's
+    remaining one-time keys per pool.
+  - `GET /v1/keys/{aci}/{deviceId or *}` → `{identityKey, devices: [{deviceId,
+    registrationId, signedPreKey, preKey?, pqPreKey}]}`: per requested device
+    that has uploaded keys, its signed prekey, a one-time `preKey` while any is
+    left (omitted after), and a PQ one-time key while any is left, else the
+    last-resort PQ key. Served one-time keys are deleted in the same
+    transaction (`DELETE … RETURNING` over a `FOR UPDATE SKIP LOCKED` pick), so
+    two senders never receive the same key. 404 `NOT_FOUND` for an unknown
+    account, an unknown device or a device without keys. On top of the scope's
+    limits, fetches are limited per calling account to `BUNDLE_FETCH_PER_MIN`
+    (429 with `retryAfter`), to blunt one-time-key exhaustion.
 - Every route schema sets `additionalProperties: false`; ajv runs with
   `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
   wrongly typed field is a 400.

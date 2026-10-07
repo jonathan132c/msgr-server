@@ -31,6 +31,8 @@ export interface Config {
   readonly argon2MemoryKib: number
   /** RATE_LIMIT_PER_MIN: per-client request budget per minute. */
   readonly rateLimitPerMin: number
+  /** BUNDLE_FETCH_PER_MIN: per-caller prekey-bundle fetch budget per minute; DEFAULT_BUNDLE_FETCH_PER_MIN when unset. */
+  readonly bundleFetchPerMin: number
   /** NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET — never logged or digested. */
   readonly numberHashPepper: string
   /** TWILIO_*: required when verificationSender is 'twilio', absent (and ignored) otherwise. */
@@ -38,6 +40,9 @@ export interface Config {
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
+
+/** BUNDLE_FETCH_PER_MIN when unset (ticket MSGR-1.5: "configurable, default 60/min"). */
+export const DEFAULT_BUNDLE_FETCH_PER_MIN = 60
 
 /** Every MSGR_* env key the server knows; any other MSGR_* key is a typo or a stale deploy and fails boot. */
 export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_TEST_DATABASE_URL']
@@ -121,7 +126,9 @@ function twilioConfig(env: NodeJS.ProcessEnv): TwilioConfig {
 /**
  * Parse the whole config from an env object, failing closed: the first missing,
  * malformed or unknown key throws a ConfigError naming it. No required key is
- * ever defaulted; only PORT falls back (to 8080).
+ * ever defaulted; only two tuning keys fall back when UNSET: PORT (8080) and
+ * BUNDLE_FETCH_PER_MIN (60, the ticket's stated default). A malformed value
+ * for either still fails boot.
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // Unknown MSGR_* keys first, so a typo'd key is reported even when other keys are fine.
@@ -136,6 +143,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const port = rawPort === undefined || rawPort === '' ? 8080 : positiveInt('PORT', rawPort)
   if (port > 65535) throw new ConfigError('PORT', 'must be at most 65535')
 
+  const rawBundle = env['BUNDLE_FETCH_PER_MIN']
+  const bundleFetchPerMin = rawBundle === undefined || rawBundle === ''
+    ? DEFAULT_BUNDLE_FETCH_PER_MIN
+    : positiveInt('BUNDLE_FETCH_PER_MIN', rawBundle)
+
   const verificationSender = sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER'))
 
   return {
@@ -145,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     verificationSender,
     argon2MemoryKib: positiveInt('ARGON2_MEMORY_KIB', required(env, 'ARGON2_MEMORY_KIB')),
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
+    bundleFetchPerMin,
     // Secret: required() never echoes a value, and configDigest never reads this field.
     numberHashPepper: required(env, 'NUMBER_HASH_PEPPER'),
     // Fail closed only for the sender that needs them: a 'log' deploy must not be
@@ -180,6 +193,7 @@ export function loadConfigOrReport(
 export function configDigest(config: Config): string {
   const publicView = {
     ARGON2_MEMORY_KIB: config.argon2MemoryKib,
+    BUNDLE_FETCH_PER_MIN: config.bundleFetchPerMin,
     MSGR_BUILD_SHA: config.buildSha,
     PORT: config.port,
     PUBLIC_BASE_URL: config.publicBaseUrl,
