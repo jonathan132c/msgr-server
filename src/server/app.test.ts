@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 import { configDigest, loadConfig } from '../config.js'
+import { MetricsRegistry } from '../metrics/registry.js'
 import { LogCapture } from '../testing/log-capture.js'
+import { testConfig } from '../testing/fixtures.js'
 import { buildApp } from './app.js'
 
 const config = loadConfig({
@@ -169,5 +171,65 @@ describe('structured logging', () => {
     const requestLines = capture.lines().filter((l) => l['reqId'] !== undefined)
     expect(requestLines.length).toBeGreaterThanOrEqual(4)
     for (const line of requestLines) expect(line['reqId']).toBe(reqId)
+  })
+})
+
+describe('GET /metrics (ticket MSGR-1.7): counters behind a config CIDR', () => {
+  // app.inject's socket peer is 127.0.0.1; with one trusted hop the rightmost
+  // X-Forwarded-For entry (what the edge proxy appends) is the caller.
+  function withCidrs(cidrs: string | undefined, metrics = new MetricsRegistry()): FastifyInstance {
+    const env = cidrs === undefined ? {} : { MSGR_METRICS_ALLOW_CIDRS: cidrs }
+    return buildApp(testConfig(env), { logStream: new LogCapture(), metrics })
+  }
+
+  it('serves the delivery counters in Prometheus text to a caller inside the allowed CIDR', async () => {
+    app = withCidrs('127.0.0.0/8')
+    const res = await app.inject({ method: 'GET', url: '/metrics' })
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toContain('text/plain')
+    for (const name of ['msgr_envelopes_pushed_total', 'msgr_envelopes_acked_total', 'msgr_envelopes_redelivered_total']) {
+      expect(res.body).toContain(`# TYPE ${name} counter`)
+      expect(res.body).toMatch(new RegExp(`^${name} 0$`, 'm'))
+    }
+  })
+
+  it('reports the current values of the registry it was given', async () => {
+    const metrics = new MetricsRegistry()
+    app = withCidrs('127.0.0.1/32', metrics)
+    metrics.counter('msgr_envelopes_pushed_total', 'ignored: already registered').inc(3)
+    const res = await app.inject({ method: 'GET', url: '/metrics' })
+    expect(res.body).toMatch(/^msgr_envelopes_pushed_total 3$/m)
+  })
+
+  it('refuses everyone with 403 when no CIDR is configured (closed by default)', async () => {
+    app = withCidrs(undefined)
+    const res = await app.inject({ method: 'GET', url: '/metrics' })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toMatchObject({ error: { code: 'FORBIDDEN' } })
+    expect(res.body).not.toContain('msgr_envelopes')
+  })
+
+  it('refuses a caller outside the allowed CIDR with 403', async () => {
+    app = withCidrs('10.0.0.0/8, fd00::/8')
+    expect((await app.inject({ method: 'GET', url: '/metrics' })).statusCode).toBe(403)
+  })
+
+  it('judges the proxy-appended X-Forwarded-For hop, not a client-written leftmost one', async () => {
+    app = withCidrs('10.0.0.0/8')
+    const inside = await app.inject({ method: 'GET', url: '/metrics', headers: { 'x-forwarded-for': '10.1.2.3' } })
+    expect(inside.statusCode).toBe(200)
+    const forged = await app.inject({ method: 'GET', url: '/metrics', headers: { 'x-forwarded-for': '10.1.2.3, 203.0.113.9' } })
+    expect(forged.statusCode).toBe(403)
+  })
+
+  it('checks an IPv4-mapped IPv6 caller as its IPv4 address', async () => {
+    app = withCidrs('10.0.0.0/8')
+    const res = await app.inject({ method: 'GET', url: '/metrics', headers: { 'x-forwarded-for': '::ffff:10.9.8.7' } })
+    expect(res.statusCode).toBe(200)
+  })
+
+  it('rejects any query string with 400', async () => {
+    app = withCidrs('127.0.0.0/8')
+    expect((await app.inject({ method: 'GET', url: '/metrics?x=1' })).statusCode).toBe(400)
   })
 })

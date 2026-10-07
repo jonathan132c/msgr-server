@@ -23,7 +23,9 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          UsernameStore, the reserved-nickname list and the /v1/accounts/username routes
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
-                         the post-commit MailboxNotifier and the expiry sweep
+                         GET /v1/messages, DELETE /v1/messages/:guid, the post-commit MailboxNotifier and the sweep
+    src/delivery/        WebSocket delivery (MSGR-1.7): upgrade auth, one socket per device, drain/ack loop, heartbeat
+    src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
     src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
     src/crypto/          number_hash (HMAC), username_hash (SHA-256), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
@@ -48,7 +50,10 @@ the database suites execute instead of skipping. `npm run build` emits `dist/`, 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
 `twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `BUNDLE_FETCH_PER_MIN`
-(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `NUMBER_HASH_PEPPER` (secret), and optional `MSGR_BUILD_SHA`. With `VERIFICATION_SENDER=twilio`,
+(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `NUMBER_HASH_PEPPER` (secret),
+optional `MSGR_BUILD_SHA`, and
+optional `MSGR_METRICS_ALLOW_CIDRS` (comma-separated `address/prefix` list that
+may read `GET /metrics`; unset means nobody may, and a malformed entry fails boot). With `VERIFICATION_SENDER=twilio`,
 `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (secret) and `TWILIO_FROM` are
 required too; with `log` they are ignored. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
@@ -199,6 +204,14 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     in-process mailbox notification fires after the commit, never before.
     The route's body limit is ~17.6 MB so a full batch of maximum envelopes
     reaches validation instead of a 413.
+  - `GET /v1/messages` → `{messages: [{guid, type, sourceAci, sourceDeviceId,
+    timestamp, content}], more}` (MSGR-1.7): the calling device's pending
+    envelopes, oldest server timestamp first (guid breaks ties), at most 100;
+    `more` is true when older-than-the-rest envelopes remain. `timestamp` is the
+    sender's, `content` the stored base64. Expired rows are never served.
+  - `DELETE /v1/messages/{guid}` → 200 `{}` acks (deletes) one envelope in the
+    caller's own mailbox; an unknown, already acked or another device's guid is
+    404 `NOT_FOUND`.
   - Usernames (MSGR-2.1). `PUT /v1/accounts/username/reserve` `{nickname}` →
     200 `{username, reservationToken}`: the nickname is case-folded, then must
     match `[a-z_][a-z0-9_]{2,31}` (else 422 `INVALID_NICKNAME`) and not be on
@@ -219,6 +232,24 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     the server; 404 `NOT_FOUND` for any hash no account holds. On top of the
     scope's limits, lookups are limited per calling account to
     `USERNAME_LOOKUP_PER_MIN` (default 30; 429 with `retryAfter`).
+- `WS /v1/websocket` (also `/websocket`, the edge-proxy path) delivers the same
+  envelopes live (MSGR-1.7). The upgrade carries the same Basic credential and
+  is throttled per IP; any auth failure is the same detail-free 401 written
+  before upgrading. One socket per device: a newer one closes the older with
+  code 4409. On connect the server drains pending envelopes oldest first as
+  JSON frames `{guid, type, sourceAci, sourceDeviceId, timestamp, content}` and
+  pushes new ones on each mailbox notification. The client replies
+  `{"ack": "<guid>"}`; only that (or `DELETE`) deletes an envelope, so an
+  unacked one is sent again on the next connect. At most 100 unacked frames are
+  in flight per socket; sending pauses until acks free slots. Malformed client
+  frames are ignored. The server pings every 30 s and terminates a socket after
+  2 missed pongs.
+- `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
+  `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
+  `msgr_envelopes_redelivered_total` to callers inside
+  `MSGR_METRICS_ALLOW_CIDRS` (judged on the proxy-appended client address);
+  everyone else gets 403. Re-deliveries are counted from process memory, so the
+  count restarts with the process.
 - Every route schema sets `additionalProperties: false`; ajv runs with
   `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
   wrongly typed field is a 400.

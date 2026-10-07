@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { withTransaction } from '../db/pool.js'
+import { ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, envelopeTypeOf } from './envelope-type.js'
+import type { EnvelopeType } from './envelope-type.js'
 
 /** How long an undelivered envelope is kept: expires_at = server timestamp + 30 days (ticket MSGR-1.6). */
 export const MESSAGE_TTL_DAYS = 30
@@ -49,6 +51,79 @@ export type StoreBatchResult =
   | { readonly kind: 'device-mismatch', readonly missingDevices: readonly number[], readonly extraDevices: readonly number[] }
   /** Every device is addressed, but these registration ids are out of date; nothing was stored. Ascending. */
   | { readonly kind: 'stale-devices', readonly staleDevices: readonly number[] }
+
+/**
+ * One pending envelope as every delivery path hands it out — WebSocket frame,
+ * GET /v1/messages item — in the MSGR wire contract's field names:
+ * {guid, type, sourceAci, sourceDeviceId, timestamp, content}.
+ */
+export interface DeliveredEnvelope {
+  readonly guid: string
+  readonly type: EnvelopeType
+  /** The sending account; null only for a row stored without a sender (none are written today). */
+  readonly sourceAci: string | null
+  readonly sourceDeviceId: number | null
+  /** The sender's millisecond-epoch timestamp from PUT /messages. */
+  readonly timestamp: number
+  /** The client-encrypted bytes, base64; never interpreted. */
+  readonly content: string
+}
+
+/** A page of one device's pending envelopes, oldest first; more says older-than-the-rest ones remain. */
+export interface PendingPage {
+  readonly messages: readonly DeliveredEnvelope[]
+  readonly more: boolean
+}
+
+export type DeleteResult =
+  /** The envelope existed in the caller's own mailbox and is gone. */
+  | { readonly kind: 'deleted' }
+  /** No such envelope for this device: never existed, already acked, swept, or another device's. */
+  | { readonly kind: 'not-found' }
+
+/** The JSON schema of one DeliveredEnvelope, shared by GET /v1/messages so the wire shape is pinned in one place. */
+export const deliveredEnvelopeSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['guid', 'type', 'sourceAci', 'sourceDeviceId', 'timestamp', 'content'],
+  properties: {
+    guid: { type: 'string' },
+    type: { type: 'string', enum: [...ENVELOPE_TYPES] },
+    sourceAci: { type: ['string', 'null'] },
+    sourceDeviceId: { type: ['integer', 'null'] },
+    timestamp: { type: 'integer' },
+    content: { type: 'string' },
+  },
+} as const
+
+interface PendingRow {
+  guid: string
+  type: number
+  source_aci: string | null
+  source_device_id: number | null
+  client_timestamp: string
+  content: Buffer
+}
+
+// Only codes this build can name are handed out: a row written by a newer
+// build (after a rollback) stays queued for that build instead of wedging the
+// drain or going out under an invented type.
+const KNOWN_TYPE_CODES = ENVELOPE_TYPES.map((type) => ENVELOPE_TYPE_CODES[type])
+
+function toDelivered(row: PendingRow): DeliveredEnvelope {
+  const type = envelopeTypeOf(row.type)
+  // Unreachable: listPending filters on KNOWN_TYPE_CODES.
+  if (type === undefined) throw new Error('pending row carries an unknown envelope type code')
+  return {
+    guid: row.guid,
+    type,
+    sourceAci: row.source_aci,
+    sourceDeviceId: row.source_device_id,
+    // bigint arrives as a string; every stored value is a safe integer (the PUT schema caps it).
+    timestamp: Number(row.client_timestamp),
+    content: row.content.toString('base64'),
+  }
+}
 
 interface DeviceRow {
   device_id: number
@@ -145,5 +220,39 @@ export class MessageStore {
       const dropped = trimmed.map((row) => ({ destinationDeviceId: row.destination_device_id, dropped: row.dropped }))
       return { kind: 'stored', guids, dropped }
     })
+  }
+
+  /**
+   * GET /v1/messages and WebSocket drain (MSGR-1.7): up to limit of one
+   * device's pending envelopes, oldest first by server timestamp with guid as
+   * the tiebreak (the trim query's order, served by messages_destination_idx).
+   * Rows already expired are not handed out even before the sweep removes
+   * them. exclude skips guids the caller already has in flight on a socket.
+   */
+  async listPending(aci: string, deviceId: number, limit: number, exclude: readonly string[] = []): Promise<PendingPage> {
+    const { rows } = await this.pool.query<PendingRow>(
+      `SELECT guid, type, source_aci, source_device_id, client_timestamp, content
+       FROM messages
+       WHERE destination_aci = $1 AND destination_device_id = $2 AND expires_at > now()
+         AND type = ANY ($3::smallint[]) AND NOT (guid = ANY ($4::uuid[]))
+       ORDER BY server_timestamp, guid
+       LIMIT $5`,
+      [aci, deviceId, KNOWN_TYPE_CODES, exclude, limit + 1],
+    )
+    return { messages: rows.slice(0, limit).map(toDelivered), more: rows.length > limit }
+  }
+
+  /**
+   * Ack one envelope (WebSocket {ack} or DELETE /v1/messages/:guid). Scoped to
+   * the authenticated device's own mailbox, so one device can never delete
+   * another's envelope; a guid that is unknown, already acked or swept is
+   * not-found.
+   */
+  async deleteByGuid(guid: string, aci: string, deviceId: number): Promise<DeleteResult> {
+    const { rowCount } = await this.pool.query(
+      'DELETE FROM messages WHERE guid = $1 AND destination_aci = $2 AND destination_device_id = $3',
+      [guid, aci, deviceId],
+    )
+    return rowCount === 1 ? { kind: 'deleted' } : { kind: 'not-found' }
   }
 }

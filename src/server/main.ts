@@ -1,7 +1,9 @@
 import { loadConfigOrReport } from '../config.js'
 import { createPool } from '../db/pool.js'
+import { ConnectionRegistry } from '../delivery/websocket.js'
 import { MESSAGE_SWEEP_INTERVAL_MS, startMessageSweep } from '../messages/sweep.js'
 import { MailboxNotifier } from '../messages/notifier.js'
+import { MetricsRegistry } from '../metrics/registry.js'
 import { SESSION_SWEEP_INTERVAL_MS, startSessionSweep } from '../registration/sweep.js'
 import { buildApp } from './app.js'
 
@@ -17,7 +19,10 @@ if (config === undefined) {
   // Always wire registration and accounts in production; only unit tests build the healthz-only app.
   // One notifier for the process: delivery (MSGR-1.7) and push (MSGR-1.8) subscribe to this instance.
   const mailbox = new MailboxNotifier()
-  const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox })
+  // Held here, like the mailbox, so push wake (MSGR-1.8) can ask about live sockets and add its counters.
+  const connections = new ConnectionRegistry()
+  const metrics = new MetricsRegistry()
+  const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
   const messageSweep = startMessageSweep(pool, MESSAGE_SWEEP_INTERVAL_MS, app.log)
   app.addHook('onClose', async () => {
