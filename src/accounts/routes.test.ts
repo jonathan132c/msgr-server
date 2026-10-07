@@ -1,0 +1,228 @@
+import pg from 'pg'
+import type { Pool } from 'pg'
+import type { FastifyInstance, InjectOptions } from 'fastify'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE } from '../auth/device-auth.js'
+import { runMigrations } from '../db/migrate.js'
+import { buildApp } from '../server/app.js'
+import { LogCapture } from '../testing/log-capture.js'
+import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { AccountStore } from './account-store.js'
+
+const DB_SUITE = 'account routes and device auth (database: MSGR_TEST_DATABASE_URL)'
+announceDbSkip(DB_SUITE)
+
+const LOCK = '/v1/accounts/registration-lock'
+const PASSWORD = 'device-password-0123456789abcdef'
+const UNKNOWN_ACI = '0b9e1c2d-3f4a-4b5c-8d6e-7f8091a2b3c4'
+
+interface ErrorBody {
+  error: { code: string, message: string, requestId: string }
+  retryAfter?: number
+}
+
+/** Every authenticated route this ticket adds; AC4 runs against each one. */
+const AUTHENTICATED_ROUTES: ReadonlyArray<Pick<InjectOptions, 'method' | 'url' | 'payload'>> = [
+  { method: 'PUT', url: LOCK, payload: { pin: '1234' } },
+  { method: 'DELETE', url: LOCK },
+]
+
+function basic(aci: string, deviceId: number, password: string): string {
+  return `Basic ${Buffer.from(`${aci}.${deviceId}:${password}`).toString('base64')}`
+}
+
+/** A clock the test moves by hand, so a burst is "inside a minute" by construction rather than by luck. */
+function frozenClock(): () => number {
+  const t = Date.now()
+  return () => t
+}
+
+let app: FastifyInstance | undefined
+
+afterEach(async () => {
+  await app?.close()
+  app = undefined
+})
+
+describe('authenticated routes: wiring, auth and rate limit before any database work (no database)', () => {
+  // Never connects: every request below is refused before a store call.
+  let idlePool: Pool
+
+  beforeAll(() => {
+    idlePool = new pg.Pool({ connectionString: 'postgres://nobody@127.0.0.1:1/none' })
+  })
+
+  afterAll(async () => {
+    await idlePool.end()
+  })
+
+  it('registers the lock routes behind device auth when accounts deps are given (signal pin)', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    for (const route of AUTHENTICATED_ROUTES) {
+      const res = await app.inject(route)
+      expect(res.statusCode, `${route.method} ${route.url}`).toBe(401)
+    }
+  })
+
+  it('does not register them on the healthz-only app', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture() })
+    expect((await app.inject({ method: 'DELETE', url: LOCK })).statusCode).toBe(404)
+  })
+
+  it('answers a malformed credential with the fixed 401 envelope', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    const res = await app.inject({ method: 'DELETE', url: LOCK, headers: { authorization: 'Basic bm9wZQ==' } })
+    expect(res.statusCode).toBe(401)
+    const body = res.json() as ErrorBody
+    expect(body.error.code).toBe(UNAUTHORIZED_CODE)
+    expect(body.error.message).toBe(UNAUTHORIZED_MESSAGE)
+  })
+
+  it('limits per IP before auth: with RATE_LIMIT_PER_MIN=3 the 4th request from one IP is 429, another IP is not', async () => {
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '3' }), {
+      logStream: new LogCapture(),
+      accounts: { pool: idlePool, now: frozenClock() },
+    })
+    const from = (ip: string) => app?.inject({ method: 'DELETE', url: LOCK, headers: { 'x-forwarded-for': ip } })
+    for (let i = 0; i < 3; i += 1) expect((await from('203.0.113.9'))?.statusCode).toBe(401)
+    const limited = await from('203.0.113.9')
+    expect(limited?.statusCode).toBe(429)
+    const body = limited?.json() as ErrorBody
+    expect(body.error.code).toBe('RATE_LIMITED')
+    expect(body.retryAfter).toBe(20)
+    expect(limited?.headers['retry-after']).toBe('20')
+    expect((await from('203.0.113.10'))?.statusCode).toBe(401)
+  })
+
+  it('rejects an unknown body key on PUT with 400', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    const res = await app.inject({ method: 'PUT', url: LOCK, payload: { pin: '1234', extra: true } })
+    expect(res.statusCode).toBe(400)
+  })
+})
+
+describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
+  const schema = 'msgr_test_account_routes'
+  let pool: Pool
+  let store: AccountStore
+
+  beforeAll(async () => {
+    await resetSchema(schema)
+    pool = scratchPool(schema)
+    await runMigrations(pool)
+    store = new AccountStore(pool, testConfig())
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+  })
+
+  async function account(e164: string): Promise<string> {
+    const result = await store.register({
+      sessionId: await insertVerifiedSession(pool, e164),
+      identityKey: Buffer.from([5, 1, 2, 3]),
+      registrationId: 1,
+      deviceName: 'test',
+      devicePassword: PASSWORD,
+    })
+    if (result.kind !== 'registered') throw new Error(`expected registered, got ${result.kind}`)
+    return result.aci
+  }
+
+  async function lockState(aci: string): Promise<{ locked: boolean, stamped: boolean }> {
+    const { rows } = await pool.query<{ locked: boolean, stamped: boolean }>(
+      `SELECT registration_lock_hash IS NOT NULL AS locked, registration_lock_at IS NOT NULL AS stamped
+       FROM accounts WHERE aci = $1`,
+      [aci],
+    )
+    const row = rows[0]
+    if (row === undefined) throw new Error(`no account ${aci}`)
+    return row
+  }
+
+  it('PUT sets an Argon2id-hashed lock with its timestamp and DELETE clears both', async () => {
+    const aci = await account('+15550600001')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    const authorization = basic(aci, 1, PASSWORD)
+
+    const put = await app.inject({ method: 'PUT', url: LOCK, payload: { pin: '2468' }, headers: { authorization } })
+    expect(put.statusCode).toBe(204)
+    expect(put.body).toBe('')
+    expect(await lockState(aci)).toEqual({ locked: true, stamped: true })
+    const { rows } = await pool.query<{ h: string }>('SELECT registration_lock_hash AS h FROM accounts WHERE aci = $1', [aci])
+    expect(rows[0]?.h.startsWith('$argon2id$')).toBe(true)
+    expect(rows[0]?.h).not.toContain('2468')
+
+    const del = await app.inject({ method: 'DELETE', url: LOCK, headers: { authorization } })
+    expect(del.statusCode).toBe(204)
+    expect(await lockState(aci)).toEqual({ locked: false, stamped: false })
+  })
+
+  it('AC4: a wrong password answers every authenticated route with a body identical to the unknown-account case', async () => {
+    const aci = await account('+15550600002')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    for (const route of AUTHENTICATED_ROUTES) {
+      const wrong = await app.inject({ ...route, headers: { authorization: basic(aci, 1, 'not-the-password-000') } })
+      const unknownAccount = await app.inject({ ...route, headers: { authorization: basic(UNKNOWN_ACI, 1, PASSWORD) } })
+      const unknownDevice = await app.inject({ ...route, headers: { authorization: basic(aci, 3, PASSWORD) } })
+      const label = `${route.method} ${route.url}`
+      for (const res of [wrong, unknownAccount, unknownDevice]) expect(res.statusCode, label).toBe(401)
+
+      const bodies = [wrong, unknownAccount, unknownDevice].map((res) => res.json() as ErrorBody)
+      // requestId is the only field allowed to differ, and it must differ (it is per request).
+      expect(new Set(bodies.map((b) => b.error.requestId)).size, label).toBe(3)
+      const stripped = bodies.map((b) => ({ ...b, error: { ...b.error, requestId: '' } }))
+      expect(stripped[0], label).toEqual(stripped[1])
+      expect(stripped[0], label).toEqual(stripped[2])
+      // Headers carry no hint either.
+      expect(wrong.headers['www-authenticate'], label).toBe(unknownAccount.headers['www-authenticate'])
+      expect(wrong.headers['content-length'], label).toBe(unknownAccount.headers['content-length'])
+    }
+    // Nothing was changed by the refused requests.
+    expect(await lockState(aci)).toEqual({ locked: false, stamped: false })
+  })
+
+  it('AC5: with RATE_LIMIT_PER_MIN=600, the 601st authenticated request from one device inside a minute is 429', async () => {
+    const aci = await account('+15550600003')
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '600' }), {
+      logStream: new LogCapture(),
+      logLevel: 'warn',
+      accounts: { pool, now: frozenClock() },
+    })
+    const authorization = basic(aci, 1, PASSWORD)
+    // A distinct IP per request, so this pins the PER-ACCOUNT bucket, not the per-IP one.
+    const send = (i: number) =>
+      app?.inject({ method: 'DELETE', url: LOCK, headers: { authorization, 'x-forwarded-for': `10.0.${Math.floor(i / 250)}.${i % 250}` } })
+    for (let i = 0; i < 600; i += 1) {
+      const res = await send(i)
+      if (res?.statusCode !== 204) throw new Error(`request ${i + 1} answered ${res?.statusCode}`)
+    }
+    const res601 = await send(600)
+    expect(res601?.statusCode).toBe(429)
+    const body = res601?.json() as ErrorBody
+    expect(body.error.code).toBe('RATE_LIMITED')
+    expect(body.retryAfter).toBeGreaterThanOrEqual(1)
+    expect(res601?.headers['retry-after']).toBe(String(body.retryAfter))
+
+    // Another account is unaffected: the bucket is per account.
+    const other = await account('+15550600004')
+    const res = await app.inject({ method: 'DELETE', url: LOCK, headers: { authorization: basic(other, 1, PASSWORD), 'x-forwarded-for': '10.9.9.9' } })
+    expect(res.statusCode).toBe(204)
+  })
+
+  it('touches last_seen_at on an authenticated request once the minute has passed', async () => {
+    const aci = await account('+15550600005')
+    await pool.query(`UPDATE devices SET last_seen_at = now() - interval '10 minutes' WHERE aci = $1`, [aci])
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    expect((await app.inject({ method: 'DELETE', url: LOCK, headers: { authorization: basic(aci, 1, PASSWORD) } })).statusCode).toBe(204)
+    const { rows } = await pool.query<{ fresh: boolean }>(
+      `SELECT last_seen_at > now() - interval '1 minute' AS fresh FROM devices WHERE aci = $1`,
+      [aci],
+    )
+    expect(rows[0]?.fresh).toBe(true)
+  })
+})

@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto'
 import Fastify from 'fastify'
 import type { FastifyError, FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
+import { AccountStore } from '../accounts/account-store.js'
+import { registerAccountRoutes } from '../accounts/routes.js'
+import { installDeviceAuth } from '../auth/device-auth.js'
+import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
@@ -38,6 +42,14 @@ export interface RegistrationDeps {
   readonly sender?: VerificationSenderPort
 }
 
+/** What the account routes need; main.ts always passes it, unit tests may omit it. */
+export interface AccountDeps {
+  /** The Postgres pool accounts, devices and registration sessions live in. */
+  readonly pool: Pool
+  /** Milliseconds clock for the rate limiter; Date.now when absent. Tests inject a fake. */
+  readonly now?: () => number
+}
+
 /** Options a caller (main.ts or a test) may pass to buildApp. */
 export interface BuildAppOptions {
   /** Where JSON log lines go; stdout (pino's default) when absent. Tests inject a capture stream. */
@@ -46,6 +58,12 @@ export interface BuildAppOptions {
   readonly logLevel?: string
   /** Registration session routes (MSGR-1.3) are registered only when given. */
   readonly registration?: RegistrationDeps
+  /**
+   * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
+   * opts.registration) and the authenticated scope behind device auth and the
+   * rate limiter.
+   */
+  readonly accounts?: AccountDeps
 }
 
 interface ErrorEnvelope {
@@ -75,7 +93,9 @@ export const errorEnvelopeSchema = {
  * Build the fastify app without listening, so tests can app.inject() against
  * the exact production wiring: redacting JSON logger with a per-request id,
  * strict schema validation, the global error envelope, GET /healthz, and —
- * when opts.registration is given — the /v1/registration/session routes.
+ * when opts.registration is given — the /v1/registration/session routes;
+ * when opts.accounts is given, POST /v1/registration and every authenticated
+ * route.
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -152,10 +172,35 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     }),
   )
 
+  const accounts = opts.accounts === undefined ? undefined : new AccountStore(opts.accounts.pool, config)
+  // One limiter for the whole app, so an IP has a single budget across
+  // POST /v1/registration and the authenticated scope.
+  const now = opts.accounts?.now
+  const limits = accounts === undefined
+    ? undefined
+    : rateLimitHooks({ perMin: config.rateLimitPerMin, ...(now === undefined ? {} : { now }) })
+
   if (opts.registration !== undefined) {
     registerRegistrationRoutes(app, {
       store: new RegistrationSessionStore(opts.registration.pool, config),
       sender: opts.registration.sender ?? createVerificationSender(config, app.log),
+      // POST /v1/registration sits on the root instance, outside the scope below,
+      // so it takes the per-IP hook explicitly: an anonymous caller must not be
+      // able to buy unlimited Argon2id hashes with schema-valid bodies.
+      ...(accounts === undefined || limits === undefined ? {} : { accounts, registrationRateLimit: limits.perIp }),
+    })
+  }
+
+  if (accounts !== undefined && limits !== undefined) {
+    // One encapsulated scope holds every device-authenticated route, so a route a
+    // later ticket registers in it inherits the same hooks in the same order:
+    // per-IP limit (onRequest: before any Argon2id work, so password guessing is
+    // throttled too) -> device auth -> per-account limit (needs request.device).
+    void app.register(async (scope) => {
+      scope.addHook('onRequest', limits.perIp)
+      installDeviceAuth(scope, accounts)
+      scope.addHook('preHandler', limits.perAccount)
+      registerAccountRoutes(scope, { accounts })
     })
   }
 

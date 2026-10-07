@@ -12,8 +12,8 @@ if (config === undefined) {
   process.exitCode = 1
 } else {
   const pool = createPool(config)
-  // Always wire registration in production; only unit tests build the healthz-only app.
-  const app = buildApp(config, { registration: { pool } })
+  // Always wire registration and accounts in production; only unit tests build the healthz-only app.
+  const app = buildApp(config, { registration: { pool }, accounts: { pool } })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
   app.addHook('onClose', async () => {
     sweep.stop()

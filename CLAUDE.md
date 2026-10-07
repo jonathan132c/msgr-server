@@ -9,9 +9,12 @@ subprojects/repos/msgr-server/
   src/server/main.ts    entrypoint (top-level await): loadConfigOrReport (stderr + exit 1 on a bad config), then buildApp + listen on PORT (default 8080, host 0.0.0.0)
   src/server/app.ts     buildApp(config, opts): redacting pino logger with reqId, strict ajv, {error:{code,message,requestId}} envelope, GET /healthz
   src/registration/     MSGR-1.3 registration sessions: e164 normaliser, RegistrationSessionStore (pg, FOR UPDATE), log/twilio senders, /v1 routes, expiry sweep
+  src/accounts/         MSGR-1.4 AccountStore (register/re-register in one tx with the session claim, registration lock, verifyDevice with dummy-hash timing, touchLastSeen) + PUT/DELETE /v1/accounts/registration-lock
+  src/auth/             device-auth preHandler (Basic <aci>.<deviceId>:<password>, one fixed 401) and in-process token-bucket rate limiter (per IP onRequest, per account after auth)
+  src/server/http.ts    shared reply helpers/schemas (error envelope, 429 body, clientIp, API_PREFIX)
   src/crypto/           number-hash (HMAC), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)
   src/testing/          test-only helpers (LogCapture, testConfig, scratch-DB pools); no *.test.ts suffix so vitest never collects them
-  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions)
+  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling

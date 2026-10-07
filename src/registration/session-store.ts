@@ -48,6 +48,22 @@ export type VerifyResult =
   | { readonly kind: 'already-verified' }
   | { readonly kind: 'no-code' }
 
+/**
+ * A session row locked for POST /registration (MSGR-1.4). Only 'claimable'
+ * may proceed; it carries the number_hash the account is keyed by (the raw
+ * number is long gone — the sealed destination is cleared on verify).
+ */
+export type ClaimResult =
+  | { readonly kind: 'claimable', readonly numberHash: Buffer }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'burned' }
+  | { readonly kind: 'not-verified' }
+  | { readonly kind: 'already-consumed' }
+
+export type ConsumeResult =
+  | { readonly kind: 'consumed', readonly numberHash: Buffer }
+  | Exclude<ClaimResult, { readonly kind: 'claimable' }>
+
 /** The config the store needs: Argon2id cost for code hashes, and the pepper for number_hash and the seal. */
 export interface SessionStoreOptions {
   readonly argon2MemoryKib: number
@@ -187,6 +203,21 @@ export class RegistrationSessionStore {
     })
   }
 
+  /**
+   * Spend a verified session: the single-use step of POST /registration.
+   * The account work itself goes through claimVerifiedSession and
+   * markSessionConsumed inside AccountStore's own transaction, so a refused
+   * registration (423) leaves the session usable for the retry with a PIN.
+   */
+  async consume(sessionId: string): Promise<ConsumeResult> {
+    return withTransaction(this.pool, async (tx) => {
+      const claim = await claimVerifiedSession(tx, sessionId)
+      if (claim.kind !== 'claimable') return claim
+      await markSessionConsumed(tx, sessionId)
+      return { kind: 'consumed', numberHash: claim.numberHash }
+    })
+  }
+
   private async windowCount(tx: PoolClient, where: string, value: unknown): Promise<{ n: number, retry: number | null }> {
     const { rows } = await tx.query<{ n: number, retry: number | null }>(
       `SELECT count(*)::int AS n,
@@ -211,4 +242,54 @@ export class RegistrationSessionStore {
     )
     return rows[0]
   }
+}
+
+interface ClaimRow {
+  number_hash: Buffer
+  attempts: number
+  verified_at: Date | null
+  consumed_at: Date | null
+  expired: boolean
+}
+
+/**
+ * Lock a session row FOR UPDATE inside the caller's transaction and say
+ * whether it may be spent by POST /registration. Writes nothing. A consumed
+ * session reads as 'already-consumed' (409) even past its expiry, until the
+ * sweep deletes it, so a replay is told exactly why it failed.
+ */
+export async function claimVerifiedSession(tx: PoolClient, sessionId: string): Promise<ClaimResult> {
+  const { rows } = await tx.query<ClaimRow>(
+    `SELECT number_hash, attempts, verified_at, consumed_at, expires_at <= now() AS expired
+     FROM registration_sessions
+     WHERE id = $1
+     FOR UPDATE`,
+    [sessionId],
+  )
+  const row = rows[0]
+  if (row === undefined) return { kind: 'not-found' }
+  if (row.consumed_at !== null) return { kind: 'already-consumed' }
+  if (row.expired) return { kind: 'not-found' }
+  if (row.attempts >= MAX_VERIFY_ATTEMPTS) return { kind: 'burned' }
+  if (row.verified_at === null) return { kind: 'not-verified' }
+  return { kind: 'claimable', numberHash: row.number_hash }
+}
+
+/** Mark a claimed session spent (consumed_at = now()); call only after claimVerifiedSession in the same transaction. */
+export async function markSessionConsumed(tx: PoolClient, sessionId: string): Promise<void> {
+  await tx.query('UPDATE registration_sessions SET consumed_at = now() WHERE id = $1', [sessionId])
+}
+
+/**
+ * Spend one attempt of a claimed session on a wrong registration-lock PIN.
+ * PIN guesses share the session's MAX_VERIFY_ATTEMPTS budget with code
+ * guesses, so one verified session cannot brute-force a PIN; returns whether
+ * the session is now burned.
+ */
+export async function spendSessionAttempt(tx: PoolClient, sessionId: string): Promise<boolean> {
+  const { rows } = await tx.query<{ attempts: number }>(
+    'UPDATE registration_sessions SET attempts = attempts + 1 WHERE id = $1 RETURNING attempts',
+    [sessionId],
+  )
+  return (rows[0]?.attempts ?? MAX_VERIFY_ATTEMPTS) >= MAX_VERIFY_ATTEMPTS
 }
