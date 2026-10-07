@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ConfigError, configDigest, loadConfig, loadConfigOrReport } from './config.js'
+import { ConfigError, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
 import { buildSha } from './version.js'
 
 // loadConfig takes env as an argument, so cases pass crafted objects instead of
@@ -11,6 +11,7 @@ const valid: NodeJS.ProcessEnv = {
   VERIFICATION_SENDER: 'log',
   ARGON2_MEMORY_KIB: '65536',
   RATE_LIMIT_PER_MIN: '60',
+  NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 }
 
 function without(key: string): NodeJS.ProcessEnv {
@@ -38,6 +39,7 @@ describe('loadConfig', () => {
       verificationSender: 'log',
       argon2MemoryKib: 65536,
       rateLimitPerMin: 60,
+      numberHashPepper: 'test-pepper-not-a-real-secret',
       buildSha,
     })
   })
@@ -50,7 +52,14 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...valid, MSGR_BUILD_SHA: 'abc1234' })).not.toThrow()
   })
 
-  it.each(['DATABASE_URL', 'PUBLIC_BASE_URL', 'VERIFICATION_SENDER', 'ARGON2_MEMORY_KIB', 'RATE_LIMIT_PER_MIN'])(
+  it.each([
+    'DATABASE_URL',
+    'PUBLIC_BASE_URL',
+    'VERIFICATION_SENDER',
+    'ARGON2_MEMORY_KIB',
+    'RATE_LIMIT_PER_MIN',
+    'NUMBER_HASH_PEPPER',
+  ])(
     'fails closed naming %s when it is missing — never a default',
     (key) => {
       const err = errorOf(without(key))
@@ -61,6 +70,14 @@ describe('loadConfig', () => {
 
   it('treats an empty required key as missing', () => {
     expect(errorOf({ ...valid, DATABASE_URL: '' }).message).toContain('DATABASE_URL')
+  })
+
+  it('treats an empty NUMBER_HASH_PEPPER as missing', () => {
+    expect(errorOf({ ...valid, NUMBER_HASH_PEPPER: '  ' }).key).toBe('NUMBER_HASH_PEPPER')
+  })
+
+  it('accepts the known MSGR_TEST_DATABASE_URL key (the DB test suites read it)', () => {
+    expect(() => loadConfig({ ...valid, MSGR_TEST_DATABASE_URL: 'postgres://t@h/scratch' })).not.toThrow()
   })
 
   it('rejects an unknown MSGR_* key by name', () => {
@@ -112,6 +129,15 @@ describe('configDigest', () => {
   it('excludes the secret DATABASE_URL', () => {
     const other = { ...valid, DATABASE_URL: 'postgres://other:creds@elsewhere/msgr' }
     expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('excludes the secret NUMBER_HASH_PEPPER', () => {
+    const other = { ...valid, NUMBER_HASH_PEPPER: 'a-different-pepper' }
+    expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('lists NUMBER_HASH_PEPPER among the SECRET_KEYS', () => {
+    expect(SECRET_KEYS).toEqual(['DATABASE_URL', 'NUMBER_HASH_PEPPER'])
   })
 
   it('changes when a non-secret key changes', () => {

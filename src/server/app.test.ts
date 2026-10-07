@@ -10,6 +10,7 @@ const config = loadConfig({
   VERIFICATION_SENDER: 'log',
   ARGON2_MEMORY_KIB: '65536',
   RATE_LIMIT_PER_MIN: '60',
+  NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 })
 
 type LogLine = Record<string, unknown>

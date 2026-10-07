@@ -21,15 +21,17 @@ export interface Config {
   readonly argon2MemoryKib: number
   /** RATE_LIMIT_PER_MIN: per-client request budget per minute. */
   readonly rateLimitPerMin: number
+  /** NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET — never logged or digested. */
+  readonly numberHashPepper: string
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
 
 /** Every MSGR_* env key the server knows; any other MSGR_* key is a typo or a stale deploy and fails boot. */
-export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA']
+export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_TEST_DATABASE_URL']
 
 /** Config keys whose values are secret: excluded from configDigest and never echoed in an error. */
-export const SECRET_KEYS: readonly string[] = ['DATABASE_URL']
+export const SECRET_KEYS: readonly string[] = ['DATABASE_URL', 'NUMBER_HASH_PEPPER']
 
 /** Thrown for any missing, malformed or unknown config key; the message always names the key. */
 export class ConfigError extends Error {
@@ -120,6 +122,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     verificationSender: sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER')),
     argon2MemoryKib: positiveInt('ARGON2_MEMORY_KIB', required(env, 'ARGON2_MEMORY_KIB')),
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
+    // Secret: required() never echoes a value, and configDigest never reads this field.
+    numberHashPepper: required(env, 'NUMBER_HASH_PEPPER'),
     buildSha,
   }
 }
@@ -144,7 +148,8 @@ export function loadConfigOrReport(
 
 /**
  * SHA-256 (hex) over a canonical JSON of the NON-secret config keys. Served by
- * the unauthenticated GET /healthz, so DATABASE_URL must never feed it.
+ * the unauthenticated GET /healthz, so no SECRET_KEYS entry (DATABASE_URL,
+ * NUMBER_HASH_PEPPER) may ever feed it.
  */
 export function configDigest(config: Config): string {
   const publicView = {

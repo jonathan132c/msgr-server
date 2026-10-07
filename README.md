@@ -32,10 +32,31 @@ locally. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
-`twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, and optional
-`MSGR_BUILD_SHA`. A missing or malformed required key, or any `MSGR_*` key not
+`twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `NUMBER_HASH_PEPPER`
+(secret), and optional `MSGR_BUILD_SHA`. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
-binds a port; no required key is ever defaulted.
+binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
+`NUMBER_HASH_PEPPER`) are never echoed in an error and never feed
+`configDigest`.
+
+## Database
+
+- `npm run migrate` builds, then applies `migrations/NNNN_name.sql` in id
+  order against `DATABASE_URL`, each file in its own transaction together with
+  its `schema_migrations` row (id, name, SHA-256 checksum). It prints
+  `N applied, M already applied`; a rerun with nothing pending applies zero.
+- Migrations are forward-only. The runner refuses, naming the file or id and
+  applying nothing: a gap in the ids, a duplicate id, a file not named
+  `NNNN_name.sql`, and an already-applied file that was edited, renamed or
+  removed. Fix forward with a new migration instead.
+- Phone numbers are never stored: `accounts.number_hash` holds
+  HMAC-SHA256(E.164, `NUMBER_HASH_PEPPER`) (`src/crypto/number-hash.ts`).
+  `src/db/schema.test.ts` fails if any column name contains `number` other
+  than `number_hash` (bytea) and the boolean `discoverable_by_number`.
+- The database suites run against the scratch Postgres named by
+  `MSGR_TEST_DATABASE_URL` (each in its own schema, dropped and recreated).
+  When it is unset they are skipped and named on stderr as `SKIPPED: ...`,
+  never reported as passing; CI provisions no Postgres, so run them locally.
 
 ## HTTP conventions
 
