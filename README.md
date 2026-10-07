@@ -13,7 +13,9 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 
 ## Layout
 
-    src/server/main.ts   fastify entrypoint; listens on PORT (default 8080), GET /healthz
+    src/server/main.ts   entrypoint; loads config fail-closed, then listens on PORT (default 8080)
+    src/server/app.ts    buildApp(config): redacting JSON logger, strict schemas, error envelope, GET /healthz
+    src/config.ts        the typed config contract, parsed once from env; configDigest
     src/version.ts       buildSha from MSGR_BUILD_SHA ("dev" fallback)
     src/**/*.test.ts     vitest tests, colocated with the code they cover
     dist/                tsc output (gitignored)
@@ -25,6 +27,28 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 
 That is the whole gate: CI runs it, and a change is not done until it exits 0
 locally. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
+
+## Configuration
+
+`src/config.ts` parses the env once at boot: `PORT` (default 8080),
+`DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
+`twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, and optional
+`MSGR_BUILD_SHA`. A missing or malformed required key, or any `MSGR_*` key not
+in that list, makes the process print the key to stderr and exit 1 before it
+binds a port; no required key is ever defaulted.
+
+## HTTP conventions
+
+- `GET /healthz` returns `{buildSha, configDigest, uptimeSeconds}`;
+  `configDigest` is a SHA-256 over the non-secret config keys (never
+  `DATABASE_URL`).
+- Every route schema sets `additionalProperties: false`; ajv runs with
+  `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
+  wrongly typed field is a 400.
+- Every error, including 404 and validation failures, is
+  `{error: {code, message, requestId}}`; 5xx messages are a fixed string.
+- Logs are pino JSON lines carrying the server-minted `reqId`; `number`,
+  `password`, `pin`, `code` and `authorization` are logged as `[Redacted]`.
 
 ## Security posture
 

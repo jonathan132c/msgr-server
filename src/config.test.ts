@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest'
+import { ConfigError, configDigest, loadConfig, loadConfigOrReport } from './config.js'
+import { buildSha } from './version.js'
+
+// loadConfig takes env as an argument, so cases pass crafted objects instead of
+// stubbing process.env — no module-level env read to reset.
+const valid: NodeJS.ProcessEnv = {
+  PORT: '9090',
+  DATABASE_URL: 'postgres://user:secret@db:5432/msgr',
+  PUBLIC_BASE_URL: 'https://msgr.example.test',
+  VERIFICATION_SENDER: 'log',
+  ARGON2_MEMORY_KIB: '65536',
+  RATE_LIMIT_PER_MIN: '60',
+}
+
+function without(key: string): NodeJS.ProcessEnv {
+  const env = { ...valid }
+  delete env[key]
+  return env
+}
+
+function errorOf(env: NodeJS.ProcessEnv): ConfigError {
+  try {
+    loadConfig(env)
+  } catch (err) {
+    if (err instanceof ConfigError) return err
+    throw err
+  }
+  throw new Error('expected loadConfig to throw a ConfigError')
+}
+
+describe('loadConfig', () => {
+  it('parses a valid env into the typed config', () => {
+    expect(loadConfig(valid)).toEqual({
+      port: 9090,
+      databaseUrl: 'postgres://user:secret@db:5432/msgr',
+      publicBaseUrl: 'https://msgr.example.test',
+      verificationSender: 'log',
+      argon2MemoryKib: 65536,
+      rateLimitPerMin: 60,
+      buildSha,
+    })
+  })
+
+  it('defaults only PORT, to 8080', () => {
+    expect(loadConfig(without('PORT')).port).toBe(8080)
+  })
+
+  it('accepts the known MSGR_BUILD_SHA key', () => {
+    expect(() => loadConfig({ ...valid, MSGR_BUILD_SHA: 'abc1234' })).not.toThrow()
+  })
+
+  it.each(['DATABASE_URL', 'PUBLIC_BASE_URL', 'VERIFICATION_SENDER', 'ARGON2_MEMORY_KIB', 'RATE_LIMIT_PER_MIN'])(
+    'fails closed naming %s when it is missing — never a default',
+    (key) => {
+      const err = errorOf(without(key))
+      expect(err.key).toBe(key)
+      expect(err.message).toContain(key)
+    },
+  )
+
+  it('treats an empty required key as missing', () => {
+    expect(errorOf({ ...valid, DATABASE_URL: '' }).message).toContain('DATABASE_URL')
+  })
+
+  it('rejects an unknown MSGR_* key by name', () => {
+    const err = errorOf({ ...valid, MSGR_UNKNOWN: '1' })
+    expect(err.message).toContain('MSGR_UNKNOWN')
+  })
+
+  it.each([
+    ['PORT', 'eighty'],
+    ['PORT', '70000'],
+    ['PUBLIC_BASE_URL', 'not a url'],
+    ['PUBLIC_BASE_URL', 'ftp://msgr.example.test'],
+    ['VERIFICATION_SENDER', 'sms'],
+    ['ARGON2_MEMORY_KIB', '-1'],
+    ['ARGON2_MEMORY_KIB', '64k'],
+    ['RATE_LIMIT_PER_MIN', '0'],
+    ['DATABASE_URL', 'mysql://u:p@h/db'],
+  ])('rejects a malformed %s (%s) by name', (key, value) => {
+    expect(errorOf({ ...valid, [key]: value }).message).toContain(key)
+  })
+
+  it('never echoes the secret DATABASE_URL value in its error', () => {
+    const err = errorOf({ ...valid, DATABASE_URL: 'mysql://user:hunter2@h/db' })
+    expect(err.message).not.toContain('hunter2')
+  })
+})
+
+describe('loadConfigOrReport', () => {
+  it('writes the offending key to stderr and returns undefined on a bad config', () => {
+    const lines: string[] = []
+    expect(loadConfigOrReport(without('DATABASE_URL'), (line) => lines.push(line))).toBeUndefined()
+    expect(lines.join('')).toContain('DATABASE_URL')
+  })
+
+  it('returns the config and writes nothing on a valid env', () => {
+    const lines: string[] = []
+    expect(loadConfigOrReport(valid, (line) => lines.push(line))?.port).toBe(9090)
+    expect(lines).toEqual([])
+  })
+})
+
+describe('configDigest', () => {
+  it('is a stable non-empty SHA-256 hex string', () => {
+    const digest = configDigest(loadConfig(valid))
+    expect(digest).toMatch(/^[0-9a-f]{64}$/)
+    expect(configDigest(loadConfig(valid))).toBe(digest)
+  })
+
+  it('excludes the secret DATABASE_URL', () => {
+    const other = { ...valid, DATABASE_URL: 'postgres://other:creds@elsewhere/msgr' }
+    expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('changes when a non-secret key changes', () => {
+    const other = { ...valid, RATE_LIMIT_PER_MIN: '61' }
+    expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
+  })
+})
