@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "head_sha": "3e7187ba17a7119ed9505a07bd04716ab84828e0",
+  "exploration": {
+    "project_name": "msgr-server",
+    "description": "Relay backend for msgr, a Signal-style end-to-end-encrypted messenger: a Node 22 / TypeScript / fastify service that handles phone registration, device auth, prekey distribution, a ciphertext mailbox with WebSocket delivery and push wake, relaying ciphertext without ever holding a key that could open it (currently at the M0 skeleton: one /healthz route plus a build-sha module).",
+    "primary_language": "TypeScript",
+    "tech_stack": [
+      "Node.js 22 (.nvmrc, engines >=22)",
+      "TypeScript 5 (strict, ESM, NodeNext modules, verbatimModuleSyntax)",
+      "fastify 5 (HTTP, JSON-schema route validation)",
+      "ws 8 (WebSockets)",
+      "pg 8 (Postgres)",
+      "vitest 5 (tests)",
+      "npm (package-lock.json)"
+    ],
+    "quality_gate": {
+      "commands": [
+        "npm ci --ignore-scripts",
+        "npm run typecheck",
+        "npm test",
+        "npm run build"
+      ],
+      "test_runner": "vitest (npm test -> vitest run)",
+      "type_checker": "tsc -p tsconfig.json --noEmit (npm run typecheck)",
+      "linter": "none dedicated; npm run lint is an alias for tsc --noEmit"
+    },
+    "source_layout": "subprojects/repos/msgr-server/\n  src/                  all TypeScript source (tsconfig rootDir); tests colocated as *.test.ts\n  src/server/main.ts    fastify entrypoint (top-level await); listens on PORT (default 8080, host 0.0.0.0), GET /healthz\n  src/version.ts        buildSha from MSGR_BUILD_SHA, \"dev\" fallback\n  src/version.test.ts   vitest coverage of buildSha env handling\n  docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)\n  dist/                 tsc output (gitignored); npm start runs dist/server/main.js\n  vitest.config.ts      pinned worker pool (max 4) and 20s test/hook timeouts\n  tsconfig.json         strict compiler settings (noUncheckedIndexedAccess, exactOptionalPropertyTypes, ...)\n  package.json          scripts: build, typecheck, lint, test, start\n  .env.example          env keys the server reads (keys only, never real values)\n  .nvmrc                Node 22 pin\n  .audit/               architecture-recovery scan artifacts (inventory, draft module model)",
+    "domains": [
+      {
+        "name": "relay-server",
+        "description": "The fastify relay service runtime: HTTP/WS entrypoint, routes, env-driven configuration and build identity. Owns the security posture: ciphertext-only storage/forwarding (no decrypt path ever), JSON schema on every route's body/params/query, secrets only from env, plain HTTP/WS behind a TLS-terminating proxy. HOTSPOTS: src/server/main.ts (entrypoint and de-facto shared kernel; every future route registers here - review route additions for a declared schema) and src/version.ts (buildSha from MSGR_BUILD_SHA). .env.example is in scope because it must list keys, never values. Future registration, device auth, prekey, mailbox and push modules land under src/ and belong here until split out.",
+        "paths": [
+          "src/",
+          ".env.example",
+          ".gitignore"
+        ]
+      },
+      {
+        "name": "toolchain-gate",
+        "description": "Build, typecheck and test configuration that defines the repo's single gate (npm ci --ignore-scripts && npm run typecheck && npm test). HOTSPOT: vitest.config.ts (highest churn x size; pins maxWorkers 4 and 20s test/hook timeouts so shared-host CPU starvation across concurrent delivery lanes does not produce false timeouts - do not unpin). tsconfig.json enforces strict TypeScript (strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, verbatimModuleSyntax, NodeNext) and must not be weakened. package.json/.nvmrc pin Node 22 and the scripts the gate calls; package-lock.json pins dependencies for npm ci.",
+        "paths": [
+          "vitest.config.ts",
+          "tsconfig.json",
+          "package.json",
+          "package-lock.json",
+          ".nvmrc"
+        ]
+      },
+      {
+        "name": "protocol-reference",
+        "description": "The Signal blueprint build reference that tickets cite for protocol behavior (XEdDSA, X3DH/PQXDH, Double Ratchet, Sesame session housekeeping, ML-KEM Braid, server components and build order). Changes here alter what implementers treat as the spec; flag anything that contradicts the README security posture or the published Signal specs, and note the doc's own confidence levels (core crypto high; groups/sealed sender/calls medium, verify before building).",
+        "paths": [
+          "docs/"
+        ]
+      }
+    ],
+    "key_invariants": [
+      "No plaintext message ever reaches the server: clients encrypt end to end; the server stores and forwards ciphertext and metadata only and must have no code path that could decrypt (README Security posture).",
+      "Secrets only from env: database URLs, push credentials and signing keys come from the deployment environment; nothing secret is committed; .env/.env.local stay gitignored; .env.example lists keys, never real values.",
+      "Every fastify route declares a JSON schema for its body, params and query; unvalidated input is rejected before any handler runs.",
+      "TLS terminates at the edge: the server speaks plain HTTP/WS behind a TLS-terminating proxy and is never exposed to the internet directly.",
+      "The gate is exactly `npm ci --ignore-scripts && npm run typecheck && npm test`; a change is not done until it exits 0 locally (CI runs the same).",
+      "tsconfig strictness (strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, noImplicitOverride, verbatimModuleSyntax, isolatedModules) must not be relaxed.",
+      "vitest.config.ts keeps the worker pool pinned (maxWorkers 4) and 20000ms test/hook timeouts; unpinning reintroduces false timeouts when several delivery lanes gate concurrently on a shared host.",
+      "buildSha comes from MSGR_BUILD_SHA and falls back to \"dev\" when unset or empty (pinned by src/version.test.ts).",
+      "Do not copy or link Signal's AGPL code or use Signal trademarks; implement from the published specs (docs/signal-blueprint.md licensing cautions).",
+      "Divergence to watch: README describes a CI gate but the repo has no .github/workflows yet, and `npm run lint` is only an alias for tsc --noEmit (no ESLint/formatter configured)."
+    ],
+    "conventions": [
+      "ESM throughout (\"type\": \"module\"); relative imports use the .js extension (e.g. import('./version.js')) per NodeNext resolution.",
+      "Access env vars with bracket notation (process.env['PORT']) as required by noPropertyAccessFromIndexSignature-style strictness and noUncheckedIndexedAccess.",
+      "Tests are colocated next to the code they cover as src/**/*.test.ts and use vitest (describe/it/expect, vi.stubEnv + vi.unstubAllEnvs, vi.resetModules for fresh module-level env reads).",
+      "Single quotes, no semicolons, 2-space indentation in TypeScript sources.",
+      "Module-level exported constants carry a one-line JSDoc stating their source and fallback.",
+      "Entrypoint uses top-level await for app.listen; host 0.0.0.0, PORT default 8080.",
+      "Comments explain why (e.g. the vitest pool pinning rationale) rather than what."
+    ],
+    "entry_points": [
+      "src/server/main.ts - fastify server (npm start runs dist/server/main.js after npm run build)",
+      "GET /healthz - liveness route returning { ok: true }",
+      "npm run build | typecheck | lint | test | test:watch | start"
+    ],
+    "has_first_class_js": true
+  }
+}

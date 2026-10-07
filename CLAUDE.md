@@ -1,0 +1,75 @@
+# msgr-server
+
+Relay backend for msgr, a Signal-style end-to-end-encrypted messenger: a Node 22 / TypeScript / fastify service that handles phone registration, device auth, prekey distribution, a ciphertext mailbox with WebSocket delivery and push wake, relaying ciphertext without ever holding a key that could open it (currently at the M0 skeleton: one /healthz route plus a build-sha module).
+
+## Project Layout
+```
+subprojects/repos/msgr-server/
+  src/                  all TypeScript source (tsconfig rootDir); tests colocated as *.test.ts
+  src/server/main.ts    fastify entrypoint (top-level await); listens on PORT (default 8080, host 0.0.0.0), GET /healthz
+  src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
+  src/version.test.ts   vitest coverage of buildSha env handling
+  docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)
+  dist/                 tsc output (gitignored); npm start runs dist/server/main.js
+  vitest.config.ts      pinned worker pool (max 4) and 20s test/hook timeouts
+  tsconfig.json         strict compiler settings (noUncheckedIndexedAccess, exactOptionalPropertyTypes, ...)
+  package.json          scripts: build, typecheck, lint, test, start
+  .env.example          env keys the server reads (keys only, never real values)
+  .nvmrc                Node 22 pin
+  .audit/               architecture-recovery scan artifacts (inventory, draft module model)
+```
+
+## Code Conventions
+- ESM throughout ("type": "module"); relative imports use the .js extension (e.g. import('./version.js')) per NodeNext resolution.
+- Access env vars with bracket notation (process.env['PORT']) as required by noPropertyAccessFromIndexSignature-style strictness and noUncheckedIndexedAccess.
+- Tests are colocated next to the code they cover as src/**/*.test.ts and use vitest (describe/it/expect, vi.stubEnv + vi.unstubAllEnvs, vi.resetModules for fresh module-level env reads).
+- Single quotes, no semicolons, 2-space indentation in TypeScript sources.
+- Module-level exported constants carry a one-line JSDoc stating their source and fallback.
+- Entrypoint uses top-level await for app.listen; host 0.0.0.0, PORT default 8080.
+- Comments explain why (e.g. the vitest pool pinning rationale) rather than what.
+
+## Key Invariants — Never Break These
+- No plaintext message ever reaches the server: clients encrypt end to end; the server stores and forwards ciphertext and metadata only and must have no code path that could decrypt (README Security posture).
+- Secrets only from env: database URLs, push credentials and signing keys come from the deployment environment; nothing secret is committed; .env/.env.local stay gitignored; .env.example lists keys, never real values.
+- Every fastify route declares a JSON schema for its body, params and query; unvalidated input is rejected before any handler runs.
+- TLS terminates at the edge: the server speaks plain HTTP/WS behind a TLS-terminating proxy and is never exposed to the internet directly.
+- The gate is exactly `npm ci --ignore-scripts && npm run typecheck && npm test`; a change is not done until it exits 0 locally (CI runs the same).
+- tsconfig strictness (strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, noImplicitOverride, verbatimModuleSyntax, isolatedModules) must not be relaxed.
+- vitest.config.ts keeps the worker pool pinned (maxWorkers 4) and 20000ms test/hook timeouts; unpinning reintroduces false timeouts when several delivery lanes gate concurrently on a shared host.
+- buildSha comes from MSGR_BUILD_SHA and falls back to "dev" when unset or empty (pinned by src/version.test.ts).
+- Do not copy or link Signal's AGPL code or use Signal trademarks; implement from the published specs (docs/signal-blueprint.md licensing cautions).
+- Divergence to watch: README describes a CI gate but the repo has no .github/workflows yet, and `npm run lint` is only an alias for tsc --noEmit (no ESLint/formatter configured).
+
+<!-- BEGIN gantry (generated inventory — kept in sync by /scaffold-bootstrap & /scaffold-update; do not hand-edit between these markers) -->
+
+## Quality Gate
+```bash
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+npm run build
+```
+Run `/quality-gate` to run the full gate automatically.
+
+## Custom Skills
+- `/quality-gate` — Use when checking a change is done - runs msgr-server's exact gate (npm ci --ignore-scripts, typecheck, test, build) and reports pass/fail.
+- `/run-relay-server` — Use when starting the msgr relay server locally to see a change working end to end - builds, starts it on PORT, and probes GET /healthz.
+
+## Custom Agents
+- the `relay-server-engineer` agent — Use when adding or changing relay server code under src/ - a new fastify route, registration/device-auth/prekey/mailbox/push module, WebSocket delivery, env-driven config, or the build-sha module - or when someone asks to implement a MSGR SERVER ticket's server-side behavior.
+- the `relay-security-reviewer` agent — Use when reviewing a diff under src/ or .env.example for the relay's security posture - "is this route safe", "does this leak plaintext or secrets", "review the mailbox/prekey/auth change" - before it ships.
+- the `toolchain-config-reviewer` agent — Use when a change touches vitest.config.ts, tsconfig.json, package.json, package-lock.json or .nvmrc - "bump a dependency", "why are tests timing out", "loosen this compiler flag", "add a lint step" - and needs a check that the gate is not weakened.
+- the `signal-spec-reviewer` agent — Use when docs/signal-blueprint.md changes, or when someone asks whether server behavior (prekeys, sessions, mailbox, sealed sender, groups) matches the Signal protocol reference that tickets cite.
+
+## Custom Workflows
+- `/domain-review` — review the current diff across this project's domains, adversarially verify each finding, then run the quality gate.
+
+## Flake Hunt
+```bash
+bash test/flake_hunt.sh '<gate command>' [N] [K]
+```
+Report-only: runs the gate N times (default 8) with K busy-loop CPU hogs alive (default: the core count), names every test row that was red in one run and green in another, and exits 0 either way.
+
+Never assert on an asynchronous effect after a fixed sleep or right after the call that triggers it; wait on the effect's own signal (a promise the fake resolves, a pid exiting, a file appearing), bounded and named.
+
+<!-- END gantry -->

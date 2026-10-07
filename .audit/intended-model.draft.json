@@ -1,0 +1,11 @@
+{
+  "allowed": {
+    "src": []
+  },
+  "modules": {
+    "src": [
+      "src/"
+    ]
+  },
+  "note": "Draft seeded from OBSERVED static dependencies \u2014 they include today's illegal edges; prune what should NOT be allowed. Co-change was deliberately not used."
+}
