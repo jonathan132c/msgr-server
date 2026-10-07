@@ -1,12 +1,14 @@
 # msgr-server
 
-Relay backend for msgr, a Signal-style end-to-end-encrypted messenger: a Node 22 / TypeScript / fastify service that handles phone registration, device auth, prekey distribution, a ciphertext mailbox with WebSocket delivery and push wake, relaying ciphertext without ever holding a key that could open it (currently at the M0 skeleton: one /healthz route plus a build-sha module).
+Relay backend for msgr, a Signal-style end-to-end-encrypted messenger: a Node 22 / TypeScript / fastify service that handles phone registration, device auth, prekey distribution, a ciphertext mailbox with WebSocket delivery and push wake, relaying ciphertext without ever holding a key that could open it (currently at the service skeleton: fail-closed config, /healthz, redacting structured logs, strict validation and the error envelope).
 
 ## Project Layout
 ```
 subprojects/repos/msgr-server/
   src/                  all TypeScript source (tsconfig rootDir); tests colocated as *.test.ts
-  src/server/main.ts    fastify entrypoint (top-level await); listens on PORT (default 8080, host 0.0.0.0), GET /healthz
+  src/server/main.ts    entrypoint (top-level await): loadConfigOrReport (stderr + exit 1 on a bad config), then buildApp + listen on PORT (default 8080, host 0.0.0.0)
+  src/server/app.ts     buildApp(config, opts): redacting pino logger with reqId, strict ajv, {error:{code,message,requestId}} envelope, GET /healthz
+  src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling
   docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)
@@ -38,7 +40,7 @@ subprojects/repos/msgr-server/
 - vitest.config.ts keeps the worker pool pinned (maxWorkers 4) and 20000ms test/hook timeouts; unpinning reintroduces false timeouts when several delivery lanes gate concurrently on a shared host.
 - buildSha comes from MSGR_BUILD_SHA and falls back to "dev" when unset or empty (pinned by src/version.test.ts).
 - Do not copy or link Signal's AGPL code or use Signal trademarks; implement from the published specs (docs/signal-blueprint.md licensing cautions).
-- Divergence to watch: README describes a CI gate but the repo has no .github/workflows yet, and `npm run lint` is only an alias for tsc --noEmit (no ESLint/formatter configured).
+- Divergence to watch: `npm run lint` is only an alias for tsc --noEmit (no ESLint/formatter configured).
 
 <!-- BEGIN gantry (generated inventory — kept in sync by /scaffold-bootstrap & /scaffold-update; do not hand-edit between these markers) -->
 

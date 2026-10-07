@@ -30,5 +30,7 @@ jobs:
         # module with no prebuilt binary), run that ONE package's script explicitly instead of
         # dropping this flag repo-wide.
         run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npm run typecheck
       - name: Test
         run: npm test

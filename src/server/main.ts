@@ -1,9 +1,14 @@
-import Fastify from 'fastify'
+import { loadConfigOrReport } from '../config.js'
+import { buildApp } from './app.js'
 
-// M0 skeleton: one liveness route. Real health/config/logging land in the next ticket.
-const app = Fastify()
+// Fail closed: a bad config is reported on stderr (naming the key) and the
+// process ends non-zero before any app is built or port is bound. exitCode
+// rather than process.exit() so the stderr line is flushed, not truncated.
+const config = loadConfigOrReport(process.env, (line) => process.stderr.write(line))
 
-app.get('/healthz', async () => ({ ok: true }))
-
-const port = Number(process.env['PORT'] ?? 8080)
-await app.listen({ port, host: '0.0.0.0' })
+if (config === undefined) {
+  process.exitCode = 1
+} else {
+  const app = buildApp(config)
+  await app.listen({ port: config.port, host: '0.0.0.0' })
+}
