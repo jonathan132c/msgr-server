@@ -1,0 +1,51 @@
+import pg from 'pg'
+import type { Pool } from 'pg'
+import { loadConfig } from '../config.js'
+import type { Config } from '../config.js'
+
+// Test support only (no *.test.ts suffix, so vitest never collects it as a suite).
+
+/** A valid env for loadConfig; ARGON2_MEMORY_KIB is small so hashing stays fast in tests. */
+export const TEST_ENV: NodeJS.ProcessEnv = {
+  DATABASE_URL: 'postgres://user:secret@db:5432/msgr',
+  PUBLIC_BASE_URL: 'https://msgr.example.test',
+  VERIFICATION_SENDER: 'log',
+  ARGON2_MEMORY_KIB: '1024',
+  RATE_LIMIT_PER_MIN: '60',
+  NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
+}
+
+/** A parsed test config, optionally overriding env keys. */
+export function testConfig(overrides: NodeJS.ProcessEnv = {}): Config {
+  return loadConfig({ ...TEST_ENV, ...overrides })
+}
+
+/** MSGR_TEST_DATABASE_URL, or undefined when the DB suites must skip. */
+export const testDbUrl: string | undefined =
+  process.env['MSGR_TEST_DATABASE_URL'] === '' ? undefined : process.env['MSGR_TEST_DATABASE_URL']
+
+/**
+ * Loud skip: the default reporter only counts skipped tests, so name the
+ * suite on stderr too — an unset URL must never read as a green DB run.
+ */
+export function announceDbSkip(suite: string): void {
+  if (testDbUrl === undefined) {
+    process.stderr.write(`SKIPPED: ${suite} — MSGR_TEST_DATABASE_URL is unset; set it to a scratch database to run it\n`)
+  }
+}
+
+/** Drop and recreate a Postgres schema so each suite owns an isolated namespace. */
+export async function resetSchema(schema: string): Promise<void> {
+  const admin = new pg.Pool({ connectionString: testDbUrl, max: 1 })
+  try {
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    await admin.query(`CREATE SCHEMA ${schema}`)
+  } finally {
+    await admin.end()
+  }
+}
+
+/** A pool whose search_path is the given schema. */
+export function scratchPool(schema: string): Pool {
+  return new pg.Pool({ connectionString: testDbUrl, options: `-c search_path=${schema}`, max: 4 })
+}

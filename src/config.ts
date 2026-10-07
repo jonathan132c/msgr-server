@@ -7,6 +7,16 @@ export const VERIFICATION_SENDERS = ['log', 'twilio'] as const
 /** A verification sender name. */
 export type VerificationSender = (typeof VERIFICATION_SENDERS)[number]
 
+/** Twilio Messages API credentials; present only when VERIFICATION_SENDER=twilio. */
+export interface TwilioConfig {
+  /** TWILIO_ACCOUNT_SID: the account the Messages API call is billed to (also the Basic-auth user). */
+  readonly accountSid: string
+  /** TWILIO_AUTH_TOKEN: Basic-auth password for the Messages API. SECRET — never logged or digested. */
+  readonly authToken: string
+  /** TWILIO_FROM: the sending number or messaging service the SMS comes from. */
+  readonly from: string
+}
+
 /** The typed configuration contract, parsed once at boot. */
 export interface Config {
   /** PORT: listen port; 8080 when unset (the only defaulted key). */
@@ -23,6 +33,8 @@ export interface Config {
   readonly rateLimitPerMin: number
   /** NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET — never logged or digested. */
   readonly numberHashPepper: string
+  /** TWILIO_*: required when verificationSender is 'twilio', absent (and ignored) otherwise. */
+  readonly twilio?: TwilioConfig
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -31,7 +43,7 @@ export interface Config {
 export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_TEST_DATABASE_URL']
 
 /** Config keys whose values are secret: excluded from configDigest and never echoed in an error. */
-export const SECRET_KEYS: readonly string[] = ['DATABASE_URL', 'NUMBER_HASH_PEPPER']
+export const SECRET_KEYS: readonly string[] = ['DATABASE_URL', 'NUMBER_HASH_PEPPER', 'TWILIO_AUTH_TOKEN']
 
 /** Thrown for any missing, malformed or unknown config key; the message always names the key. */
 export class ConfigError extends Error {
@@ -97,6 +109,15 @@ function sender(key: string, raw: string): VerificationSender {
   return match
 }
 
+function twilioConfig(env: NodeJS.ProcessEnv): TwilioConfig {
+  return {
+    accountSid: required(env, 'TWILIO_ACCOUNT_SID'),
+    // Secret: required() never echoes a value, and configDigest never reads this field.
+    authToken: required(env, 'TWILIO_AUTH_TOKEN'),
+    from: required(env, 'TWILIO_FROM'),
+  }
+}
+
 /**
  * Parse the whole config from an env object, failing closed: the first missing,
  * malformed or unknown key throws a ConfigError naming it. No required key is
@@ -115,15 +136,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const port = rawPort === undefined || rawPort === '' ? 8080 : positiveInt('PORT', rawPort)
   if (port > 65535) throw new ConfigError('PORT', 'must be at most 65535')
 
+  const verificationSender = sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER'))
+
   return {
     port,
     databaseUrl: postgresUrl('DATABASE_URL', required(env, 'DATABASE_URL')),
     publicBaseUrl: httpUrl('PUBLIC_BASE_URL', required(env, 'PUBLIC_BASE_URL')),
-    verificationSender: sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER')),
+    verificationSender,
     argon2MemoryKib: positiveInt('ARGON2_MEMORY_KIB', required(env, 'ARGON2_MEMORY_KIB')),
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
     // Secret: required() never echoes a value, and configDigest never reads this field.
     numberHashPepper: required(env, 'NUMBER_HASH_PEPPER'),
+    // Fail closed only for the sender that needs them: a 'log' deploy must not be
+    // forced to carry Twilio credentials, and a 'twilio' deploy must not boot without them.
+    ...(verificationSender === 'twilio' ? { twilio: twilioConfig(env) } : {}),
     buildSha,
   }
 }

@@ -1,4 +1,6 @@
 import { loadConfigOrReport } from '../config.js'
+import { createPool } from '../db/pool.js'
+import { SESSION_SWEEP_INTERVAL_MS, startSessionSweep } from '../registration/sweep.js'
 import { buildApp } from './app.js'
 
 // Fail closed: a bad config is reported on stderr (naming the key) and the
@@ -9,6 +11,13 @@ const config = loadConfigOrReport(process.env, (line) => process.stderr.write(li
 if (config === undefined) {
   process.exitCode = 1
 } else {
-  const app = buildApp(config)
+  const pool = createPool(config)
+  // Always wire registration in production; only unit tests build the healthz-only app.
+  const app = buildApp(config, { registration: { pool } })
+  const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
+  app.addHook('onClose', async () => {
+    sweep.stop()
+    await pool.end()
+  })
   await app.listen({ port: config.port, host: '0.0.0.0' })
 }
