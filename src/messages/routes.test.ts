@@ -257,19 +257,24 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       content: Buffer
       client_timestamp: string
       ttl_seconds: number
+      ttl_is_calendar_days: boolean
       server_age_seconds: number
     }>(
       `SELECT destination_device_id, source_aci, source_device_id, type, content, client_timestamp,
               extract(epoch FROM expires_at - server_timestamp)::float8 AS ttl_seconds,
+              expires_at = server_timestamp + make_interval(days => $2) AS ttl_is_calendar_days,
               extract(epoch FROM now() - server_timestamp)::float8 AS server_age_seconds
        FROM messages WHERE destination_aci = $1 ORDER BY destination_device_id`,
-      [recipient],
+      [recipient, MESSAGE_TTL_DAYS],
     )
     expect(rows).toHaveLength(2)
     for (const row of rows) {
       expect(row.source_aci).toBe(sender)
       expect(row.source_device_id).toBe(2)
-      expect(row.ttl_seconds).toBe(MESSAGE_TTL_DAYS * 24 * 60 * 60)
+      // "30 days out" is calendar days in the session TimeZone: across a DST change the elapsed time is
+      // 30 days +/- 1 hour, so pin the calendar arithmetic and bound the elapsed seconds instead.
+      expect(row.ttl_is_calendar_days).toBe(true)
+      expect(Math.abs(row.ttl_seconds - MESSAGE_TTL_DAYS * 24 * 60 * 60)).toBeLessThanOrEqual(60 * 60)
       expect(row.server_age_seconds).toBeLessThan(60)
       expect(row.client_timestamp).toBe('1700000000123')
     }
