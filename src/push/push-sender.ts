@@ -112,7 +112,7 @@ export type Http2Post = (origin: string, path: string, headers: Record<string, s
 /** The fetch signature the FCM sender depends on (global fetch satisfies it); injected so tests never reach Google. */
 export type PushFetch = (
   url: string,
-  init: { method: string, headers: Record<string, string>, body: string },
+  init: { method: string, headers: Record<string, string>, body: string, signal: AbortSignal },
 ) => Promise<{ status: number, text(): Promise<string> }>
 
 /** Abandon one provider request after this long; a hung provider must not pile up wakes. */
@@ -334,6 +334,7 @@ export class FcmPushSender implements PushSender {
         method: 'POST',
         headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
         body: JSON.stringify(fcmWakeMessage(token)),
+        signal: AbortSignal.timeout(PUSH_REQUEST_TIMEOUT_MS),
       })
       text = await res.text()
     } catch (err) {
@@ -361,6 +362,7 @@ export class FcmPushSender implements PushSender {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
+        signal: AbortSignal.timeout(PUSH_REQUEST_TIMEOUT_MS),
       })
       status = res.status
       text = await res.text()

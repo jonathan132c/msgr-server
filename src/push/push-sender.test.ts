@@ -69,7 +69,7 @@ function recordingHttp2(status: number, body = ''): { post: Http2Post, calls: Ht
 
 interface FetchCall {
   url: string
-  init: { method: string, headers: Record<string, string>, body: string }
+  init: { method: string, headers: Record<string, string>, body: string, signal: AbortSignal }
 }
 
 function fakeFetch(answers: Array<{ status: number, body: string }>): { fetch: PushFetch, calls: FetchCall[] } {
@@ -210,6 +210,26 @@ describe('FcmPushSender', () => {
     // Data-only: no notification block, and the data map is exactly FCM_WAKE_DATA.
     expect(Object.keys(body.message).sort()).toEqual(['android', 'data', 'token'])
     expect(body.message['data']).toEqual(FCM_WAKE_DATA)
+  })
+
+  it('bounds both the token exchange and the send with an abort signal, so a stalled Google endpoint cannot hold a wake open', async () => {
+    const fake = fakeFetch([OAUTH_OK, { status: 200, body: '{}' }])
+    await new FcmPushSender(fcmConfig(), fake.fetch).send(FCM_TOKEN)
+    expect(fake.calls).toHaveLength(2)
+    for (const call of fake.calls) {
+      expect(call.init.signal).toBeInstanceOf(AbortSignal)
+      expect(call.init.signal.aborted).toBe(false)
+    }
+  })
+
+  it('surfaces an aborted (timed-out) FCM request as a transport PushSendError', async () => {
+    const hung: PushFetch = async (_url, init) => {
+      throw init.signal.reason ?? new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    }
+    const err = await sendError(new FcmPushSender(fcmConfig(), hung).send(FCM_TOKEN))
+    expect(err).toBeInstanceOf(PushSendError)
+    expect(err.status).toBe(0)
+    expect(err.unregistered).toBe(false)
   })
 
   it('caches the access token until shortly before it expires', async () => {
