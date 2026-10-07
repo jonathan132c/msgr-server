@@ -115,7 +115,14 @@ describe('structured logging', () => {
             type: 'object',
             additionalProperties: false,
             required: ['password'],
-            properties: { password: { type: 'string' }, pin: { type: 'string' }, code: { type: 'string' }, number: { type: 'string' } },
+            properties: {
+              password: { type: 'string' },
+              pin: { type: 'string' },
+              code: { type: 'string' },
+              number: { type: 'string' },
+              nickname: { type: 'string' },
+              reservationToken: { type: 'string' },
+            },
           },
         },
       },
@@ -129,7 +136,14 @@ describe('structured logging', () => {
       method: 'POST',
       url: '/login',
       headers: { authorization: 'Bearer tok-abc123' },
-      payload: { password: 'hunter2-body', pin: '4321', code: '135790', number: '+15555550123' },
+      payload: {
+        password: 'hunter2-body',
+        pin: '4321',
+        code: '135790',
+        number: '+15555550123',
+        nickname: 'rowan-the-nick',
+        reservationToken: 'tok-reserve-xyz',
+      },
     })
     expect(res.statusCode).toBe(200)
 
@@ -142,11 +156,13 @@ describe('structured logging', () => {
       pin: '[Redacted]',
       code: '[Redacted]',
       number: '[Redacted]',
+      nickname: '[Redacted]',
+      reservationToken: '[Redacted]',
     })
     expect((handled['headers'] as Record<string, unknown>)['authorization']).toBe('[Redacted]')
 
     const all = capture.raw.join('\n')
-    for (const secret of ['hunter2-body', 'hunter2-top', '4321', '135790', '+15555550123', 'tok-abc123']) {
+    for (const secret of ['hunter2-body', 'hunter2-top', '4321', '135790', '+15555550123', 'tok-abc123', 'rowan-the-nick', 'tok-reserve-xyz']) {
       expect(all).not.toContain(secret)
     }
 

@@ -34,6 +34,8 @@ export interface Config {
   readonly rateLimitPerMin: number
   /** BUNDLE_FETCH_PER_MIN: per-caller prekey-bundle fetch budget per minute; DEFAULT_BUNDLE_FETCH_PER_MIN when unset. */
   readonly bundleFetchPerMin: number
+  /** USERNAME_LOOKUP_PER_MIN: per-caller username-hash lookup budget per minute; DEFAULT_USERNAME_LOOKUP_PER_MIN when unset. */
+  readonly usernameLookupPerMin: number
   /** NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET — never logged or digested. */
   readonly numberHashPepper: string
   /**
@@ -50,6 +52,9 @@ export interface Config {
 
 /** BUNDLE_FETCH_PER_MIN when unset (ticket MSGR-1.5: "configurable, default 60/min"). */
 export const DEFAULT_BUNDLE_FETCH_PER_MIN = 60
+
+/** USERNAME_LOOKUP_PER_MIN when unset (ticket MSGR-2.1-SERVER: "rate-limited at 30/min per caller"). */
+export const DEFAULT_USERNAME_LOOKUP_PER_MIN = 30
 
 /** Every MSGR_* env key the server knows; any other MSGR_* key is a typo or a stale deploy and fails boot. */
 export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_METRICS_ALLOW_CIDRS', 'MSGR_TEST_DATABASE_URL']
@@ -154,10 +159,11 @@ function twilioConfig(env: NodeJS.ProcessEnv): TwilioConfig {
 /**
  * Parse the whole config from an env object, failing closed: the first missing,
  * malformed or unknown key throws a ConfigError naming it. No required key is
- * ever defaulted; only two tuning keys fall back when UNSET: PORT (8080) and
- * BUNDLE_FETCH_PER_MIN (60, the ticket's stated default). A malformed value
- * for either still fails boot. The optional MSGR_METRICS_ALLOW_CIDRS is the
- * empty allow list when unset, which keeps /metrics closed.
+ * ever defaulted; only three tuning keys fall back when UNSET: PORT (8080),
+ * BUNDLE_FETCH_PER_MIN (60) and USERNAME_LOOKUP_PER_MIN (30), each its
+ * ticket's stated default. A malformed value for any of them still fails boot.
+ * The optional MSGR_METRICS_ALLOW_CIDRS is the empty allow list when unset,
+ * which keeps /metrics closed.
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // Unknown MSGR_* keys first, so a typo'd key is reported even when other keys are fine.
@@ -177,6 +183,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ? DEFAULT_BUNDLE_FETCH_PER_MIN
     : positiveInt('BUNDLE_FETCH_PER_MIN', rawBundle)
 
+  const rawLookup = env['USERNAME_LOOKUP_PER_MIN']
+  const usernameLookupPerMin = rawLookup === undefined || rawLookup === ''
+    ? DEFAULT_USERNAME_LOOKUP_PER_MIN
+    : positiveInt('USERNAME_LOOKUP_PER_MIN', rawLookup)
+
   const verificationSender = sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER'))
 
   return {
@@ -187,6 +198,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     argon2MemoryKib: positiveInt('ARGON2_MEMORY_KIB', required(env, 'ARGON2_MEMORY_KIB')),
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
     bundleFetchPerMin,
+    usernameLookupPerMin,
     // Secret: required() never echoes a value, and configDigest never reads this field.
     numberHashPepper: required(env, 'NUMBER_HASH_PEPPER'),
     metricsAllowCidrs: cidrList('MSGR_METRICS_ALLOW_CIDRS', env['MSGR_METRICS_ALLOW_CIDRS']),
@@ -229,6 +241,7 @@ export function configDigest(config: Config): string {
     PORT: config.port,
     PUBLIC_BASE_URL: config.publicBaseUrl,
     RATE_LIMIT_PER_MIN: config.rateLimitPerMin,
+    USERNAME_LOOKUP_PER_MIN: config.usernameLookupPerMin,
     VERIFICATION_SENDER: config.verificationSender,
   }
   return createHash('sha256').update(JSON.stringify(publicView)).digest('hex')

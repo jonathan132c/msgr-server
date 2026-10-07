@@ -15,6 +15,7 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
   ARGON2_MEMORY_KIB: '1024',
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '60',
+  USERNAME_LOOKUP_PER_MIN: '30',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 }
 
