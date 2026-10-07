@@ -105,6 +105,48 @@ describe('loadConfig', () => {
   })
 })
 
+const twilioKeys: NodeJS.ProcessEnv = {
+  VERIFICATION_SENDER: 'twilio',
+  TWILIO_ACCOUNT_SID: 'AC00000000000000000000000000000000',
+  TWILIO_AUTH_TOKEN: 'twilio-token-not-a-real-secret',
+  TWILIO_FROM: '+15550109999',
+}
+
+describe('loadConfig: the twilio sender', () => {
+  it('parses the TWILIO_* keys when VERIFICATION_SENDER=twilio', () => {
+    expect(loadConfig({ ...valid, ...twilioKeys }).twilio).toEqual({
+      accountSid: 'AC00000000000000000000000000000000',
+      authToken: 'twilio-token-not-a-real-secret',
+      from: '+15550109999',
+    })
+  })
+
+  it.each(['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM'])(
+    'fails closed naming %s when VERIFICATION_SENDER=twilio and it is missing',
+    (key) => {
+      const env: NodeJS.ProcessEnv = { ...valid, ...twilioKeys }
+      delete env[key]
+      const err = errorOf(env)
+      expect(err.key).toBe(key)
+    },
+  )
+
+  it('refuses VERIFICATION_SENDER=twilio with no TWILIO_* keys at all', () => {
+    expect(errorOf({ ...valid, VERIFICATION_SENDER: 'twilio' }).key).toMatch(/^TWILIO_/)
+  })
+
+  it('neither requires nor carries TWILIO_* keys for the log sender', () => {
+    expect(loadConfig(valid).twilio).toBeUndefined()
+    const { VERIFICATION_SENDER: _ignored, ...rest } = twilioKeys
+    expect(loadConfig({ ...valid, ...rest }).twilio).toBeUndefined()
+  })
+
+  it('never echoes the TWILIO_AUTH_TOKEN value in an error', () => {
+    const err = errorOf({ ...valid, ...twilioKeys, TWILIO_FROM: '' })
+    expect(err.message).not.toContain('twilio-token-not-a-real-secret')
+  })
+})
+
 describe('loadConfigOrReport', () => {
   it('writes the offending key to stderr and returns undefined on a bad config', () => {
     const lines: string[] = []
@@ -136,8 +178,14 @@ describe('configDigest', () => {
     expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
   })
 
-  it('lists NUMBER_HASH_PEPPER among the SECRET_KEYS', () => {
-    expect(SECRET_KEYS).toEqual(['DATABASE_URL', 'NUMBER_HASH_PEPPER'])
+  it('lists NUMBER_HASH_PEPPER and TWILIO_AUTH_TOKEN among the SECRET_KEYS', () => {
+    expect(SECRET_KEYS).toEqual(['DATABASE_URL', 'NUMBER_HASH_PEPPER', 'TWILIO_AUTH_TOKEN'])
+  })
+
+  it('excludes the secret TWILIO_AUTH_TOKEN', () => {
+    const twilio = { ...valid, ...twilioKeys }
+    const other = { ...twilio, TWILIO_AUTH_TOKEN: 'a-different-token' }
+    expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(twilio)))
   })
 
   it('changes when a non-secret key changes', () => {

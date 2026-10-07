@@ -8,6 +8,10 @@ subprojects/repos/msgr-server/
   src/                  all TypeScript source (tsconfig rootDir); tests colocated as *.test.ts
   src/server/main.ts    entrypoint (top-level await): loadConfigOrReport (stderr + exit 1 on a bad config), then buildApp + listen on PORT (default 8080, host 0.0.0.0)
   src/server/app.ts     buildApp(config, opts): redacting pino logger with reqId, strict ajv, {error:{code,message,requestId}} envelope, GET /healthz
+  src/registration/     MSGR-1.3 registration sessions: e164 normaliser, RegistrationSessionStore (pg, FOR UPDATE), log/twilio senders, /v1 routes, expiry sweep
+  src/crypto/           number-hash (HMAC), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)
+  src/testing/          test-only helpers (LogCapture, testConfig, scratch-DB pools); no *.test.ts suffix so vitest never collects them
+  migrations/           forward-only NNNN_name.sql (0004 = registration_sessions)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling
