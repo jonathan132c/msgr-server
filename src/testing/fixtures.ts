@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import { loadConfig } from '../config.js'
+import { numberHash } from '../crypto/number-hash.js'
 import type { Config } from '../config.js'
 
 // Test support only (no *.test.ts suffix, so vitest never collects it as a suite).
@@ -48,4 +50,19 @@ export async function resetSchema(schema: string): Promise<void> {
 /** A pool whose search_path is the given schema. */
 export function scratchPool(schema: string): Pool {
   return new pg.Pool({ connectionString: testDbUrl, options: `-c search_path=${schema}`, max: 4 })
+}
+
+/**
+ * Insert a registration session that is already verified for e164 (hashed
+ * with TEST_ENV's pepper), skipping the code round-trip the MSGR-1.3 suites
+ * already cover. Returns its id.
+ */
+export async function insertVerifiedSession(pool: Pool, e164: string, clientIp = '198.51.100.250'): Promise<string> {
+  const id = randomUUID()
+  await pool.query(
+    `INSERT INTO registration_sessions (id, number_hash, verified_at, expires_at, client_ip)
+     VALUES ($1, $2, now(), now() + interval '15 minutes', $3::inet)`,
+    [id, numberHash(e164, TEST_ENV['NUMBER_HASH_PEPPER'] ?? ''), clientIp],
+  )
+  return id
 }

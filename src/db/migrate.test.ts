@@ -89,13 +89,14 @@ describe('readMigrationSet', () => {
     expect((await refusal(readMigrationSet(dir))).message).toContain('2_b.sql')
   })
 
-  it('reads the repo migrations/ dir: exactly 0001..0004, resolved independent of cwd', async () => {
+  it('reads the repo migrations/ dir: exactly 0001..0005, resolved independent of cwd', async () => {
     const set = await readMigrationSet(defaultMigrationsDir())
     expect(set.map((m) => m.file)).toEqual([
       '0001_accounts_devices_identity_keys.sql',
       '0002_prekeys.sql',
       '0003_messages.sql',
       '0004_registration_sessions.sql',
+      '0005_registration_lock_at.sql',
     ])
   })
 })
@@ -142,7 +143,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     return rows.length === 1
   }
 
-  it('applies the four repo migrations exactly once; the second run applies zero', async () => {
+  it('applies the five repo migrations exactly once; the second run applies zero', async () => {
     const first = await runMigrations(pool)
     expect(first).toEqual({
       applied: [
@@ -150,12 +151,13 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
         '0002_prekeys.sql',
         '0003_messages.sql',
         '0004_registration_sessions.sql',
+        '0005_registration_lock_at.sql',
       ],
       skipped: 0,
     })
     const second = await runMigrations(pool)
-    expect(second).toEqual({ applied: [], skipped: 4 })
-    expect(await appliedRows()).toBe(4)
+    expect(second).toEqual({ applied: [], skipped: 5 })
+    expect(await appliedRows()).toBe(5)
     expect(await tableExists('messages')).toBe(true)
     expect(await tableExists('registration_sessions')).toBe(true)
   })

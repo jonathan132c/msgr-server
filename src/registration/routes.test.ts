@@ -5,15 +5,32 @@ import type { FastifyInstance } from 'fastify'
 import { runMigrations } from '../db/migrate.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
-import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { verifyCode } from '../crypto/code-hash.js'
+import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { LOG_SENDER_MESSAGE, VerificationSendError } from './verification-sender.js'
 import type { VerificationSenderPort } from './verification-sender.js'
 
 const DB_SUITE = 'registration routes (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
+const ACCOUNT_DB_SUITE = 'POST /v1/registration (database: MSGR_TEST_DATABASE_URL)'
+announceDbSkip(ACCOUNT_DB_SUITE)
 
 const config = testConfig()
 const SESSION = '/v1/registration/session'
+const REGISTER = '/v1/registration'
+const IDENTITY_KEY = Buffer.from([5, ...Array.from({ length: 32 }, (_, i) => i)]).toString('base64')
+const DEVICE_PASSWORD = 'pZ3x9QkL0aV7mN2bR5tY8wE1cU4iO6sD-_abcdefgh'
+
+/** A valid POST /v1/registration body for a session, optionally overridden. */
+function registerBody(sessionId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    sessionId,
+    identityKey: IDENTITY_KEY,
+    registrationId: 4321,
+    device: { name: 'Pixel 8', password: DEVICE_PASSWORD },
+    ...extra,
+  }
+}
 const UNKNOWN_ID = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
 
 interface ErrorBody {
@@ -97,6 +114,41 @@ describe('registration routes: wiring and schema validation (no database)', () =
     expect(res.statusCode).toBe(400)
     expect((res.json() as ErrorBody).error.code).toBe('INVALID_NUMBER')
     expect(res.body).not.toContain('0100')
+  })
+
+  function withAccounts(): FastifyInstance {
+    return buildApp(config, {
+      logStream: new LogCapture(),
+      registration: { pool: idlePool, sender: new RecordingSender() },
+      accounts: { pool: idlePool },
+    })
+  }
+
+  it('registers POST /v1/registration only when accounts deps are given (signal pin)', async () => {
+    app = withRoutes()
+    expect((await app.inject({ method: 'POST', url: REGISTER, payload: registerBody(UNKNOWN_ID) })).statusCode).toBe(404)
+    await app.close()
+    app = withAccounts()
+    expect((await app.inject({ method: 'POST', url: REGISTER, payload: {} })).statusCode).toBe(400)
+  })
+
+  it.each([
+    ['an unknown body key', { extra: 1 }],
+    ['an unknown device key', { device: { name: 'x', password: DEVICE_PASSWORD, pushToken: 'y' } }],
+    ['an unknown registrationLock key', { registrationLock: { pin: '1234', hint: 'cat' } }],
+    ['a registrationLock without pin', { registrationLock: {} }],
+    ['a too-short PIN', { registrationLock: { pin: '123' } }],
+    ['a malformed sessionId', { sessionId: 'nope' }],
+    ['a non-base64 identityKey', { identityKey: 'not base64!' }],
+    ['a zero registrationId', { registrationId: 0 }],
+    ['a string registrationId', { registrationId: '4321' }],
+    ['a short device password', { device: { name: 'x', password: 'short' } }],
+    ['a missing device', { device: undefined }],
+  ])('rejects %s on POST /v1/registration with 400 before touching the database', async (_what, extra) => {
+    app = withAccounts()
+    const res = await app.inject({ method: 'POST', url: REGISTER, payload: registerBody(UNKNOWN_ID, extra) })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
   })
 })
 
@@ -343,5 +395,166 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(res.body).not.toContain(sender.lastCode())
     expect((await row(id))['codes_sent']).toBe(1)
     expect((await requestCode(app, id)).statusCode).toBe(429)
+  })
+})
+
+describe.skipIf(testDbUrl === undefined)(ACCOUNT_DB_SUITE, () => {
+  const schema = 'msgr_test_account_creation_routes'
+  let pool: Pool
+
+  beforeAll(async () => {
+    await resetSchema(schema)
+    pool = scratchPool(schema)
+    await runMigrations(pool)
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+  })
+
+  function appWith(sender: VerificationSenderPort = new RecordingSender()): FastifyInstance {
+    return buildApp(config, { logStream: new LogCapture(), registration: { pool, sender }, accounts: { pool } })
+  }
+
+  function register(target: FastifyInstance, sessionId: string, extra: Record<string, unknown> = {}) {
+    return target.inject({ method: 'POST', url: REGISTER, payload: registerBody(sessionId, extra) })
+  }
+
+  async function registeredAci(target: FastifyInstance, e164: string): Promise<string> {
+    const res = await register(target, await insertVerifiedSession(pool, e164))
+    expect(res.statusCode).toBe(200)
+    return (res.json() as { aci: string }).aci
+  }
+
+  function setLock(target: FastifyInstance, aci: string, pin: string) {
+    const authorization = `Basic ${Buffer.from(`${aci}.1:${DEVICE_PASSWORD}`).toString('base64')}`
+    return target.inject({ method: 'PUT', url: '/v1/accounts/registration-lock', payload: { pin }, headers: { authorization } })
+  }
+
+  async function deviceRows(aci: string): Promise<Array<{ device_id: number, password_hash: string }>> {
+    const { rows } = await pool.query<{ device_id: number, password_hash: string }>(
+      'SELECT device_id, password_hash FROM devices WHERE aci = $1 ORDER BY device_id',
+      [aci],
+    )
+    return rows
+  }
+
+  it('AC1: a session verified over the wire registers device 1 with a hashed password, then is 409', async () => {
+    const sender = new RecordingSender()
+    app = appWith(sender)
+    const created = await app.inject({ method: 'POST', url: SESSION, payload: { number: '+15550500001' } })
+    const { sessionId } = created.json() as { sessionId: string }
+    expect((await app.inject({ method: 'POST', url: `${SESSION}/${sessionId}/code`, payload: { transport: 'sms' } })).statusCode).toBe(200)
+    expect(
+      (await app.inject({ method: 'PUT', url: `${SESSION}/${sessionId}/verify`, payload: { code: sender.lastCode() } })).statusCode,
+    ).toBe(200)
+
+    const res = await register(app, sessionId)
+    expect(res.statusCode).toBe(200)
+    const body = res.json() as { aci: string, deviceId: number }
+    expect(Object.keys(body).sort()).toEqual(['aci', 'deviceId'])
+    expect(body.deviceId).toBe(1)
+    expect(body.aci).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+
+    const { rows: accounts } = await pool.query('SELECT 1 FROM accounts WHERE aci = $1', [body.aci])
+    expect(accounts).toHaveLength(1)
+    const devices = await deviceRows(body.aci)
+    expect(devices.map((d) => d.device_id)).toEqual([1])
+    expect(devices[0]?.password_hash).not.toBe(DEVICE_PASSWORD)
+    expect(devices[0]?.password_hash).not.toContain(DEVICE_PASSWORD)
+    expect(await verifyCode(DEVICE_PASSWORD, devices[0]?.password_hash ?? '')).toBe(true)
+    const { rows: keys } = await pool.query<{ public_key: Buffer }>('SELECT public_key FROM identity_keys WHERE aci = $1', [body.aci])
+    expect(keys[0]?.public_key.toString('base64')).toBe(IDENTITY_KEY)
+
+    const again = await register(app, sessionId)
+    expect(again.statusCode).toBe(409)
+    expect((again.json() as ErrorBody).error.code).toBe('SESSION_CONSUMED')
+  })
+
+  it('refuses an unverified session with 403 and an unknown one with 404', async () => {
+    app = appWith()
+    const created = await app.inject({ method: 'POST', url: SESSION, payload: { number: '+15550500002' } })
+    const { sessionId } = created.json() as { sessionId: string }
+    expect((await register(app, sessionId)).statusCode).toBe(403)
+    expect((await register(app, UNKNOWN_ID)).statusCode).toBe(404)
+  })
+
+  it('AC2: a locked number re-registering without a PIN is 423 {timeRemaining} and its devices are untouched', async () => {
+    app = appWith()
+    const aci = await registeredAci(app, '+15550500003')
+    expect((await setLock(app, aci, '1234')).statusCode).toBe(204)
+    await pool.query(`INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 2, 'second', 99)`, [aci])
+    await pool.query(`INSERT INTO one_time_prekeys (aci, device_id, key_id, public_key) VALUES ($1, 1, 1, '\\x01')`, [aci])
+    const before = await deviceRows(aci)
+
+    const sessionId = await insertVerifiedSession(pool, '+15550500003')
+    const res = await register(app, sessionId)
+    expect(res.statusCode).toBe(423)
+    const body = res.json() as ErrorBody & { timeRemaining: number }
+    expect(body.error.code).toBe('REGISTRATION_LOCKED')
+    expect(Number.isInteger(body.timeRemaining)).toBe(true)
+    expect(body.timeRemaining).toBeGreaterThan(6 * 24 * 3600 * 1000)
+    expect(body.timeRemaining).toBeLessThanOrEqual(7 * 24 * 3600 * 1000)
+
+    expect(await deviceRows(aci)).toEqual(before)
+    const { rows: prekeys } = await pool.query('SELECT 1 FROM one_time_prekeys WHERE aci = $1', [aci])
+    expect(prekeys).toHaveLength(1)
+    // The refused session is not spent: the same one can retry with the PIN.
+    expect((await register(app, sessionId, { registrationLock: { pin: '1234' } })).statusCode).toBe(200)
+  })
+
+  it('answers a wrong PIN with 423 too, never revealing more than the lock', async () => {
+    app = appWith()
+    const aci = await registeredAci(app, '+15550500004')
+    await setLock(app, aci, '1234')
+    const res = await register(app, await insertVerifiedSession(pool, '+15550500004'), { registrationLock: { pin: '4321' } })
+    expect(res.statusCode).toBe(423)
+    expect((res.json() as ErrorBody).error.code).toBe('REGISTRATION_LOCKED')
+    expect(res.body).not.toContain('4321')
+    expect((await deviceRows(aci)).map((d) => d.device_id)).toEqual([1])
+  })
+
+  it('AC3: the correct PIN wipes old devices, prekeys and queued envelopes and creates a new device 1', async () => {
+    app = appWith()
+    const aci = await registeredAci(app, '+15550500005')
+    await setLock(app, aci, '1234')
+    await pool.query(`INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 2, 'second', 99)`, [aci])
+    await pool.query(
+      `INSERT INTO one_time_prekeys (aci, device_id, key_id, public_key) VALUES ($1, 1, 1, '\\x01'), ($1, 2, 1, '\\x02')`,
+      [aci],
+    )
+    await pool.query(
+      `INSERT INTO pq_one_time_prekeys (aci, device_id, key_id, public_key, signature) VALUES ($1, 2, 1, '\\x01', '\\x01')`,
+      [aci],
+    )
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, expires_at)
+       VALUES (gen_random_uuid(), $1, 1, 1, '\\x00', now() + interval '1 day'), (gen_random_uuid(), $1, 2, 1, '\\x00', now() + interval '1 day')`,
+      [aci],
+    )
+    const oldHash = (await deviceRows(aci))[0]?.password_hash
+
+    const newPassword = 'another-device-password-0000'
+    const res = await register(app, await insertVerifiedSession(pool, '+15550500005'), {
+      device: { name: 'Pixel 9', password: newPassword },
+      registrationLock: { pin: '1234' },
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ aci, deviceId: 1 })
+
+    const devices = await deviceRows(aci)
+    expect(devices.map((d) => d.device_id)).toEqual([1])
+    expect(devices[0]?.password_hash).not.toBe(oldHash)
+    expect(await verifyCode(newPassword, devices[0]?.password_hash ?? '')).toBe(true)
+    for (const table of ['one_time_prekeys', 'pq_one_time_prekeys', 'signed_prekeys', 'pq_last_resort_prekeys']) {
+      const { rows } = await pool.query(`SELECT 1 FROM ${table} WHERE aci = $1`, [aci])
+      expect(rows, table).toHaveLength(0)
+    }
+    const { rows: queued } = await pool.query('SELECT 1 FROM messages WHERE destination_aci = $1', [aci])
+    expect(queued).toHaveLength(0)
   })
 })

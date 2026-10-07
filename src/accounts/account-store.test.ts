@@ -1,0 +1,198 @@
+import { randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { verifyCode } from '../crypto/code-hash.js'
+import { runMigrations } from '../db/migrate.js'
+import { MAX_VERIFY_ATTEMPTS } from '../registration/session-store.js'
+import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { AccountStore, PRIMARY_DEVICE_ID, REGISTRATION_LOCK_DAYS } from './account-store.js'
+import type { NewRegistration } from './account-store.js'
+
+const DB_SUITE = 'account store (database: MSGR_TEST_DATABASE_URL)'
+announceDbSkip(DB_SUITE)
+
+const PASSWORD = 'device-password-0123456789'
+
+describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
+  const schema = 'msgr_test_account_store'
+  let pool: Pool
+  let store: AccountStore
+
+  beforeAll(async () => {
+    await resetSchema(schema)
+    pool = scratchPool(schema)
+    await runMigrations(pool)
+    store = new AccountStore(pool, testConfig())
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+  })
+
+  function registration(sessionId: string, extra: Partial<NewRegistration> = {}): NewRegistration {
+    return {
+      sessionId,
+      identityKey: Buffer.from([5, ...Array.from({ length: 32 }, (_, i) => i)]),
+      registrationId: 1234,
+      deviceName: 'Pixel 8',
+      devicePassword: PASSWORD,
+      ...extra,
+    }
+  }
+
+  async function registered(e164: string, extra: Partial<NewRegistration> = {}): Promise<string> {
+    const result = await store.register(registration(await insertVerifiedSession(pool, e164), extra))
+    if (result.kind !== 'registered') throw new Error(`expected registered, got ${result.kind}`)
+    return result.aci
+  }
+
+  async function count(table: string, aci: string, column = 'aci'): Promise<number> {
+    const { rows } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${column} = $1`, [aci])
+    return rows[0]?.n ?? 0
+  }
+
+  it('creates the account, identity key and device 1 with an Argon2id password hash, and spends the session', async () => {
+    const sessionId = await insertVerifiedSession(pool, '+15550400001')
+    const result = await store.register(registration(sessionId))
+    expect(result).toMatchObject({ kind: 'registered', deviceId: PRIMARY_DEVICE_ID })
+    if (result.kind !== 'registered') return
+
+    const { rows } = await pool.query<{ password_hash: string, registration_id: number, name_ciphertext: Buffer }>(
+      'SELECT password_hash, registration_id, name_ciphertext FROM devices WHERE aci = $1',
+      [result.aci],
+    )
+    expect(rows).toHaveLength(1)
+    const device = rows[0]
+    expect(device?.password_hash).not.toBe(PASSWORD)
+    expect(device?.password_hash.startsWith('$argon2id$')).toBe(true)
+    expect(await verifyCode(PASSWORD, device?.password_hash ?? '')).toBe(true)
+    expect(device?.registration_id).toBe(1234)
+    expect(await count('identity_keys', result.aci)).toBe(1)
+
+    // Single use: the same session cannot register again.
+    expect(await store.register(registration(sessionId))).toEqual({ kind: 'already-consumed' })
+  })
+
+  it('refuses an unknown, unverified or expired session and leaves it unconsumed', async () => {
+    expect(await store.register(registration(randomUUID()))).toEqual({ kind: 'not-found' })
+    const unverified = await insertVerifiedSession(pool, '+15550400002')
+    await pool.query('UPDATE registration_sessions SET verified_at = NULL WHERE id = $1', [unverified])
+    expect(await store.register(registration(unverified))).toEqual({ kind: 'not-verified' })
+    const expired = await insertVerifiedSession(pool, '+15550400003')
+    await pool.query(`UPDATE registration_sessions SET expires_at = now() - interval '1 second' WHERE id = $1`, [expired])
+    expect(await store.register(registration(expired))).toEqual({ kind: 'not-found' })
+    const { rows } = await pool.query('SELECT 1 FROM registration_sessions WHERE consumed_at IS NOT NULL')
+    expect(rows).toHaveLength(0)
+  })
+
+  it('serializes two concurrent first registrations of one number into one account', async () => {
+    const a = await insertVerifiedSession(pool, '+15550400004')
+    const b = await insertVerifiedSession(pool, '+15550400004')
+    const results = await Promise.all([store.register(registration(a)), store.register(registration(b))])
+    expect(results.map((r) => r.kind)).toEqual(['registered', 'registered'])
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM accounts')
+    expect(rows[0]?.n).toBe(1)
+  })
+
+  it('locks re-registration for 7 days without a PIN, then lets it through and clears the stale lock', async () => {
+    const aci = await registered('+15550400005')
+    expect(await store.setLock(aci, '1234')).toBe(true)
+
+    const blocked = await store.register(registration(await insertVerifiedSession(pool, '+15550400005')))
+    expect(blocked.kind).toBe('lock-required')
+    if (blocked.kind !== 'lock-required') return
+    expect(blocked.timeRemainingMs).toBeGreaterThan((REGISTRATION_LOCK_DAYS * 24 * 3600 - 60) * 1000)
+    expect(blocked.timeRemainingMs).toBeLessThanOrEqual(REGISTRATION_LOCK_DAYS * 24 * 3600 * 1000)
+
+    // Move the lock's age past 7 days on the DB clock.
+    await pool.query(`UPDATE accounts SET registration_lock_at = now() - interval '7 days 1 second' WHERE aci = $1`, [aci])
+    const through = await store.register(registration(await insertVerifiedSession(pool, '+15550400005')))
+    expect(through).toEqual({ kind: 'registered', aci, deviceId: 1 })
+    const { rows } = await pool.query('SELECT registration_lock_hash, registration_lock_at FROM accounts WHERE aci = $1', [aci])
+    expect(rows[0]).toEqual({ registration_lock_hash: null, registration_lock_at: null })
+  })
+
+  it('a wrong PIN changes nothing but spends a session attempt; the budget then burns the session', async () => {
+    const aci = await registered('+15550400006')
+    await store.setLock(aci, '1234')
+    const sessionId = await insertVerifiedSession(pool, '+15550400006')
+    for (let i = 1; i < MAX_VERIFY_ATTEMPTS; i += 1) {
+      expect((await store.register(registration(sessionId, { pin: '9999' }))).kind).toBe('lock-wrong-pin')
+    }
+    expect((await store.register(registration(sessionId, { pin: '9999' }))).kind).toBe('lock-wrong-pin')
+    // Even the right PIN is refused once the session is burned.
+    expect(await store.register(registration(sessionId, { pin: '1234' }))).toEqual({ kind: 'burned' })
+    expect(await count('devices', aci)).toBe(1)
+  })
+
+  it('a correct PIN re-registers: devices, prekeys and queued envelopes are gone, a new device 1 exists, the lock stays', async () => {
+    const aci = await registered('+15550400007')
+    await store.setLock(aci, '1234')
+    await pool.query(`INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 2, 'old', 77)`, [aci])
+    await pool.query(
+      `INSERT INTO one_time_prekeys (aci, device_id, key_id, public_key) VALUES ($1, 1, 1, '\\x01'), ($1, 2, 1, '\\x02')`,
+      [aci],
+    )
+    await pool.query(`INSERT INTO signed_prekeys (aci, device_id, key_id, public_key, signature) VALUES ($1, 1, 1, '\\x01', '\\x01')`, [aci])
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, expires_at)
+       VALUES ($1, $2, 1, 1, '\\x00', now() + interval '1 day'), ($3, $2, 2, 1, '\\x00', now() + interval '1 day')`,
+      [randomUUID(), aci, randomUUID()],
+    )
+    const { rows: before } = await pool.query<{ password_hash: string }>('SELECT password_hash FROM devices WHERE aci = $1 AND device_id = 1', [aci])
+
+    const result = await store.register(
+      registration(await insertVerifiedSession(pool, '+15550400007'), { pin: '1234', devicePassword: 'a-brand-new-password-42' }),
+    )
+    expect(result).toEqual({ kind: 'registered', aci, deviceId: 1 })
+    const { rows: devices } = await pool.query<{ device_id: number, password_hash: string }>(
+      'SELECT device_id, password_hash FROM devices WHERE aci = $1',
+      [aci],
+    )
+    expect(devices.map((d) => d.device_id)).toEqual([1])
+    expect(devices[0]?.password_hash).not.toBe(before[0]?.password_hash)
+    expect(await verifyCode('a-brand-new-password-42', devices[0]?.password_hash ?? '')).toBe(true)
+    expect(await count('one_time_prekeys', aci)).toBe(0)
+    expect(await count('signed_prekeys', aci)).toBe(0)
+    expect(await count('messages', aci, 'destination_aci')).toBe(0)
+    const { rows: lock } = await pool.query<{ locked: boolean }>(
+      'SELECT registration_lock_hash IS NOT NULL AS locked FROM accounts WHERE aci = $1',
+      [aci],
+    )
+    expect(lock[0]?.locked).toBe(true)
+  })
+
+  it('clearLock removes the lock so re-registration needs no PIN', async () => {
+    const aci = await registered('+15550400008')
+    await store.setLock(aci, '1234')
+    expect(await store.clearLock(aci)).toBe(true)
+    const result = await store.register(registration(await insertVerifiedSession(pool, '+15550400008')))
+    expect(result.kind).toBe('registered')
+  })
+
+  it('verifyDevice accepts only the right password for an existing device', async () => {
+    const aci = await registered('+15550400009')
+    expect(await store.verifyDevice(aci, 1, PASSWORD)).toEqual({ kind: 'ok' })
+    expect(await store.verifyDevice(aci, 1, 'wrong-password-0000')).toEqual({ kind: 'unauthorized' })
+    expect(await store.verifyDevice(aci, 2, PASSWORD)).toEqual({ kind: 'unauthorized' })
+    expect(await store.verifyDevice(randomUUID(), 1, PASSWORD)).toEqual({ kind: 'unauthorized' })
+  })
+
+  it('touchLastSeen writes at most once per minute (database clock)', async () => {
+    const aci = await registered('+15550400010')
+    // A fresh device was just seen: no write.
+    expect(await store.touchLastSeen(aci, 1)).toBe(false)
+    await pool.query(`UPDATE devices SET last_seen_at = now() - interval '61 seconds' WHERE aci = $1`, [aci])
+    expect(await store.touchLastSeen(aci, 1)).toBe(true)
+    expect(await store.touchLastSeen(aci, 1)).toBe(false)
+    const { rows } = await pool.query<{ fresh: boolean }>(
+      `SELECT last_seen_at > now() - interval '5 seconds' AS fresh FROM devices WHERE aci = $1`,
+      [aci],
+    )
+    expect(rows[0]?.fresh).toBe(true)
+  })
+})

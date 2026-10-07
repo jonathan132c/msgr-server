@@ -15,8 +15,12 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 
     src/server/main.ts   entrypoint; loads config fail-closed, then listens on PORT (default 8080)
     src/server/app.ts    buildApp(config, opts): redacting JSON logger, strict schemas, error envelope, GET /healthz,
-                         and the registration routes when opts.registration is given (main.ts always gives it)
-    src/registration/    phone-number registration sessions: E.164 normaliser, session store, senders, routes, sweep
+                         the registration routes when opts.registration is given, and POST /v1/registration plus
+                         the device-authenticated scope when opts.accounts is given (main.ts always gives both)
+    src/server/http.ts   shared reply helpers and schemas: error envelope, 429 body, clientIp
+    src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
+    src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes
+    src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
     src/crypto/          number_hash (HMAC), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
     src/config.ts        the typed config contract, parsed once from env; configDigest
@@ -65,6 +69,12 @@ binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
   `NUMBER_HASH_PEPPER`, bound to the session id, cleared on verify or burn).
   Rows are kept until an hour past expiry so the hourly limits still count
   them; the sweep (`src/registration/sweep.ts`, every 5 min) then deletes them.
+- `accounts.registration_lock_at` (0005) records when the registration lock
+  was set; a CHECK keeps it set exactly when `registration_lock_hash` is. The
+  7-day lock expiry is computed from it on the database clock.
+- `POST /v1/registration` consumes the session (`consumed_at`) in the same
+  transaction that creates or re-registers the account, so a refused (423)
+  registration leaves the session usable for the retry with the PIN.
 - The database suites run against the scratch Postgres named by
   `MSGR_TEST_DATABASE_URL` (each in its own schema, dropped and recreated).
   When it is unset they are skipped and named on stderr as `SKIPPED: ...`,
@@ -90,11 +100,38 @@ binds a port; no required key is ever defaulted. Secret keys (`DATABASE_URL`,
   - `PUT /v1/registration/session/{id}/verify` `{code}` → `{verified: true}`;
     403 `INCORRECT_CODE`; the fifth wrong code burns the session and every
     later verify (even the right code) is 410.
+  - `POST /v1/registration` `{sessionId, identityKey, registrationId,
+    device: {name, password}, registrationLock?: {pin}}` → `{aci, deviceId: 1}`
+    (MSGR-1.4): spends a verified session and creates the account for its
+    number, or re-registers it — keeping the `aci` but deleting every device,
+    their prekeys and every envelope queued for the account. The device
+    password is stored only as its Argon2id hash. 409 `SESSION_CONSUMED` for
+    a spent session, 403 `SESSION_NOT_VERIFIED`, 404 unknown/expired, 410
+    burned. When the number has a registration lock set less than 7 days ago,
+    a missing or wrong PIN is 423 `REGISTRATION_LOCKED` with a top-level
+    `timeRemaining` (milliseconds until the lock expires); a wrong PIN spends
+    one of the session's 5 attempts, so a session cannot brute-force a PIN.
+    A lock older than 7 days no longer blocks and is cleared on that
+    re-registration; a lock opened with its PIN stays.
   - `nextCodeAt` is epoch milliseconds. Every 429 is the error envelope plus a
     top-level integer `retryAfter` (seconds), mirrored in a `Retry-After`
     header: `{"error": {...}, "retryAfter": 60}`.
   - The client IP is the entry the one trusted proxy hop appended to
     `X-Forwarded-For` (TLS terminates at that edge proxy).
+- Device-authenticated routes (MSGR-1.4) take HTTP Basic
+  `base64("<aci>.<deviceId>:<password>")`, checked with Argon2id (an unknown
+  account or device is checked against a dummy hash, so it costs the same
+  time). Every failure is the same 401 `{error: {code: "UNAUTHORIZED",
+  message: "invalid credentials", requestId}}`. Success touches
+  `devices.last_seen_at` at most once a minute. They are registered inside one
+  encapsulated scope in `buildApp`, whose hooks run per-IP rate limit
+  (onRequest, before any Argon2id work) → device auth → per-account rate
+  limit; a route added to that scope inherits all three. Both limits are
+  in-process token buckets of `RATE_LIMIT_PER_MIN` tokens refilling at
+  `RATE_LIMIT_PER_MIN` per minute (per process: they reset on restart).
+  - `PUT /v1/accounts/registration-lock` `{pin}` → 204 sets (or replaces)
+    the lock, Argon2id-hashed, and starts its 7-day clock;
+    `DELETE /v1/accounts/registration-lock` → 204 clears it.
 - Every route schema sets `additionalProperties: false`; ajv runs with
   `removeAdditional`, `coerceTypes` and `useDefaults` off, so an unknown or
   wrongly typed field is a 400.

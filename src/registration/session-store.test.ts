@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runMigrations } from '../db/migrate.js'
-import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import {
   MAX_SESSIONS_PER_NUMBER_PER_HOUR,
   MAX_VERIFY_ATTEMPTS,
@@ -65,5 +65,44 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await store.verify(created.sessionId, wrong)).toEqual({ kind: 'incorrect', attemptsRemaining: 4 })
     expect(await store.verify(created.sessionId, minted.code)).toEqual({ kind: 'verified' })
     expect(await store.verify(created.sessionId, minted.code)).toEqual({ kind: 'already-verified' })
+  })
+
+  it('consume spends a verified session exactly once, even under concurrent calls', async () => {
+    const id = await insertVerifiedSession(pool, '+15550300003')
+    const results = await Promise.all(Array.from({ length: 4 }, () => store.consume(id)))
+    expect(results.filter((r) => r.kind === 'consumed')).toHaveLength(1)
+    expect(results.filter((r) => r.kind === 'already-consumed')).toHaveLength(3)
+    expect(await store.consume(id)).toEqual({ kind: 'already-consumed' })
+    const { rows } = await pool.query<{ consumed: boolean }>(
+      'SELECT consumed_at IS NOT NULL AS consumed FROM registration_sessions WHERE id = $1',
+      [id],
+    )
+    expect(rows[0]?.consumed).toBe(true)
+  })
+
+  it('consume refuses an unverified, burned or expired session without spending it', async () => {
+    const created = await store.create('+15550300004', '198.51.100.22')
+    if (created.kind !== 'created') throw new Error('expected a session')
+    expect(await store.consume(created.sessionId)).toEqual({ kind: 'not-verified' })
+
+    const burned = await insertVerifiedSession(pool, '+15550300005')
+    await pool.query('UPDATE registration_sessions SET attempts = $2 WHERE id = $1', [burned, MAX_VERIFY_ATTEMPTS])
+    expect(await store.consume(burned)).toEqual({ kind: 'burned' })
+
+    const expired = await insertVerifiedSession(pool, '+15550300006')
+    await pool.query(`UPDATE registration_sessions SET expires_at = now() - interval '1 second' WHERE id = $1`, [expired])
+    expect(await store.consume(expired)).toEqual({ kind: 'not-found' })
+    expect(await store.consume('7c3f2a0e-1b2c-4d5e-8f90-123456789abc')).toEqual({ kind: 'not-found' })
+
+    const { rows } = await pool.query('SELECT 1 FROM registration_sessions WHERE consumed_at IS NOT NULL')
+    expect(rows).toHaveLength(0)
+  })
+
+  it('returns the number_hash the account is keyed by', async () => {
+    const id = await insertVerifiedSession(pool, '+15550300007')
+    const result = await store.consume(id)
+    if (result.kind !== 'consumed') throw new Error('expected consumed')
+    const { rows } = await pool.query<{ number_hash: Buffer }>('SELECT number_hash FROM registration_sessions WHERE id = $1', [id])
+    expect(rows[0]?.number_hash.equals(result.numberHash)).toBe(true)
   })
 })

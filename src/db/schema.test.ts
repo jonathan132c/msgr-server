@@ -128,6 +128,10 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns).toContainEqual({ table: 'accounts', name: 'number_hash', type: 'bytea' })
     expect(rawNumberViolations(columns)).toEqual([])
   })
+
+  it('adds accounts.registration_lock_at (timestamptz) so the 7-day lock expiry runs on the DB clock (0005)', async () => {
+    expect(await repoColumns()).toContainEqual({ table: 'accounts', name: 'registration_lock_at', type: 'timestamptz' })
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
@@ -163,6 +167,15 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
       type: row.udt_name === 'bool' ? 'boolean' : row.udt_name,
     }))
     expect(columns).toContainEqual({ table: 'accounts', name: 'number_hash', type: 'bytea' })
+    expect(columns).toContainEqual({ table: 'accounts', name: 'registration_lock_at', type: 'timestamptz' })
     expect(rawNumberViolations(columns)).toEqual([])
+  })
+
+  it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {
+    await expect(
+      pool.query(
+        `INSERT INTO accounts (aci, number_hash, registration_lock_hash) VALUES ('7c3f2a0e-1b2c-4d5e-8f90-123456789abc', '\\x00', 'h')`,
+      ),
+    ).rejects.toThrow(/accounts_registration_lock_pair/)
   })
 })
