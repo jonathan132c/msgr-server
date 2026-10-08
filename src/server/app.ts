@@ -20,6 +20,10 @@ import { MessageStore } from '../messages/message-store.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { registerMessageRoutes } from '../messages/routes.js'
 import { DeliveryMetrics, METRICS_CONTENT_TYPE, MetricsRegistry } from '../metrics/registry.js'
+import { createObjectStore } from '../profiles/object-store.js'
+import type { ObjectStore } from '../profiles/object-store.js'
+import { ProfileStore } from '../profiles/profile-store.js'
+import { registerProfileRoutes } from '../profiles/routes.js'
 import { PushMetrics } from '../push/metrics.js'
 import { createPushSenders } from '../push/push-sender.js'
 import type { PushSenders } from '../push/push-sender.js'
@@ -38,7 +42,9 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * and the reservation token that confirms it, (MSGR-1.8) a push token,
  * which addresses one phone through Apple or Google, and (MSGR-2.3-SERVER)
  * the discovery pepper and the number hashes a caller looks up — an address
- * book the relay must not keep, in a log or anywhere else.
+ * book the relay must not keep, in a log or anywhere else, and
+ * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
+ * whose signatures are bearer credentials for the object until they expire.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -52,6 +58,10 @@ export const REDACTED_FIELDS: readonly string[] = [
   'pepper',
   'hashes',
   'numberHash',
+  'nameCiphertext',
+  'aboutCiphertext',
+  'uploadUrl',
+  'avatarUrl',
 ]
 
 // pino's redact paths are literal with single-segment wildcards, so each field is
@@ -128,6 +138,12 @@ export interface BuildAppOptions {
   readonly heartbeatMs?: number
   /** Push wake on new mail (MSGR-1.8), wired with opts.accounts; production defaults when absent. */
   readonly push?: PushDeps
+  /**
+   * The avatar object store (MSGR-2.2-SERVER), wired with opts.accounts;
+   * createObjectStore(config) (S3, or one answering 503 when OBJECT_STORE_* is
+   * unset) when absent. Tests pass an InMemoryObjectStore.
+   */
+  readonly objectStore?: ObjectStore
 }
 
 /**
@@ -181,8 +197,9 @@ export const errorEnvelopeSchema = {
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
  * DELETE /v1/messages/:guid, the /v1/accounts/username routes,
- * PUT/DELETE /v1/accounts/push, PUT /v1/accounts/discoverability and the
- * /v1/discovery routes) plus WebSocket delivery on /v1/websocket and
+ * PUT/DELETE /v1/accounts/push, PUT /v1/accounts/discoverability, the
+ * /v1/discovery routes, PUT /v1/profile, GET /v1/profile/:aci and
+ * POST /v1/profile/avatar/upload-url) plus WebSocket delivery on /v1/websocket and
  * /websocket and push wake for devices without a live socket. GET /metrics is always
  * registered, answering only callers inside config.metricsAllowCidrs.
  */
@@ -317,6 +334,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       ...(now === undefined ? {} : { now }),
       ...(opts.heartbeatMs === undefined ? {} : { heartbeatMs: opts.heartbeatMs }),
     })
+    const objects = opts.objectStore ?? createObjectStore(config)
     const pushTokens = new PushTokenStore(pool)
     const senders = opts.push?.senders ?? createPushSenders(config)
     const pushNow = opts.push?.now ?? now
@@ -349,7 +367,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
-      registerAccountRoutes(scope, { accounts, connections })
+      registerAccountRoutes(scope, { accounts, connections, objects })
       registerPushRoutes(scope, { tokens: pushTokens })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
@@ -369,6 +387,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         numberHashPepper: config.numberHashPepper,
         ...(now === undefined ? {} : { now }),
       })
+      registerProfileRoutes(scope, { profiles: new ProfileStore(pool), objects })
     })
   }
 

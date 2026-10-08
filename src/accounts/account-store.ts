@@ -39,8 +39,15 @@ export type RegisterResult =
   | { readonly kind: 'lock-wrong-pin', readonly timeRemainingMs: number }
   | Exclude<ClaimResult, { readonly kind: 'claimable' }>
 
-/** deleteAccount's outcome: 'not-found' when the account was already gone (a concurrent delete). */
-export type DeleteAccountResult = { readonly kind: 'deleted' } | { readonly kind: 'not-found' }
+/**
+ * deleteAccount's outcome: 'not-found' when the account was already gone (a
+ * concurrent delete). 'deleted' carries the avatar object key its profile
+ * referenced (MSGR-2.2-SERVER; null when none), which the caller deletes from
+ * the object store after the commit.
+ */
+export type DeleteAccountResult =
+  | { readonly kind: 'deleted', readonly avatarKey: string | null }
+  | { readonly kind: 'not-found' }
 
 export type DeviceCheck ={ readonly kind: 'ok' } | { readonly kind: 'unauthorized' }
 
@@ -157,7 +164,9 @@ export class AccountStore {
    * DELETE /v1/accounts/me (MSGR-2.10): erase every server record of the
    * account in one transaction. Deleting the accounts row cascades to its
    * devices (and through them every prekey table and push_tokens), its
-   * identity key and its username reservation; the username and its hash are
+   * identity key, its username reservation and its profile (MSGR-2.2-SERVER,
+   * whose avatar key is read first and returned: the object store is outside
+   * this transaction); the username and its hash are
    * columns of that row, and so is the UNIQUE number_hash, which is therefore
    * free for an immediate re-registration (as a fresh aci). messages has no
    * foreign key, so every envelope queued FOR the account is deleted
@@ -181,9 +190,15 @@ export class AccountStore {
       await tx.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_ACCOUNT, numberHash.toString('hex')])
       const { rows: locked } = await tx.query('SELECT 1 FROM accounts WHERE aci = $1 FOR UPDATE', [aci])
       if (locked.length === 0) return { kind: 'not-found' }
+      // Stable under the FOR UPDATE above: a profile write locks this accounts
+      // row first (ProfileStore.upsertProfile), so none can swap the key in between.
+      const { rows: profile } = await tx.query<{ avatar_key: string | null }>(
+        'SELECT avatar_key FROM profiles WHERE aci = $1',
+        [aci],
+      )
       await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
       await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
-      return { kind: 'deleted' }
+      return { kind: 'deleted', avatarKey: profile[0]?.avatar_key ?? null }
     })
   }
 

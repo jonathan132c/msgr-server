@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import { authenticatedDevice } from '../auth/device-auth.js'
 import { CLOSE_ACCOUNT_DELETED } from '../delivery/websocket.js'
 import type { ConnectionRegistry } from '../delivery/websocket.js'
+import { deleteReplacedAvatar } from '../profiles/object-store.js'
+import type { ObjectStore } from '../profiles/object-store.js'
 import { API_PREFIX, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
 import { PRIMARY_DEVICE_ID } from './account-store.js'
 import type { AccountStore } from './account-store.js'
@@ -11,6 +13,8 @@ export interface AccountRouteDeps {
   readonly accounts: Pick<AccountStore, 'setLock' | 'clearLock' | 'setDiscoverability' | 'deleteAccount'>
   /** The live delivery sockets (MSGR-1.7); account deletion closes the account's sockets through it. */
   readonly connections: Pick<ConnectionRegistry, 'closeAccount'>
+  /** The avatar object store (MSGR-2.2-SERVER); account deletion removes the profile's avatar object through it. */
+  readonly objects: Pick<ObjectStore, 'deleteObject'>
 }
 
 /** registrationLock.pin / the lock PIN: 4-8 digits from the clients, bounded loosely here so Argon2id input stays small. */
@@ -82,6 +86,9 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
       if (result.kind === 'deleted') {
         // The event and the aci only: the number is never logged, not even hashed.
         request.log.info({ aci }, 'account deleted')
+        // After the commit that erased the profile row, like an avatar replace:
+        // the object store cannot join the transaction (deleteReplacedAvatar).
+        if (result.avatarKey !== null) await deleteReplacedAvatar(deps.objects, result.avatarKey, request.log)
       }
       // 204 first, then the sockets: closing them before the response is
       // flushed could let the caller see its socket drop before the 204 arrives.

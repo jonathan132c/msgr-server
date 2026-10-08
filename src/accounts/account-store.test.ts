@@ -232,7 +232,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   it('MSGR-2.10 AC2: deleteAccount frees the number, and registering it again creates a fresh account with a new aci', async () => {
     const first = await registered('+15550400020')
     await store.setLock(first, '1234')
-    expect(await store.deleteAccount(first)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(first)).toEqual({ kind: 'deleted', avatarKey: null })
     expect(await count('accounts', first)).toBe(0)
     expect(await count('identity_keys', first)).toBe(0)
 
@@ -254,7 +254,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
        VALUES ($1, $2, 1, $3, 1, 1, '\\x00', now() + interval '1 day'), ($4, $3, 1, $2, 1, 1, '\\x00', now() + interval '1 day')`,
       [randomUUID(), leaver, other, randomUUID()],
     )
-    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKey: null })
     expect(await count('messages', leaver, 'destination_aci')).toBe(0)
     expect(await count('messages', other, 'destination_aci')).toBe(1)
     expect(await count('accounts', other)).toBe(1)
@@ -263,9 +263,24 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
 
   it('deleteAccount of an account that is already gone is not-found and changes nothing', async () => {
     const aci = await registered('+15550400023')
-    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKey: null })
     expect(await store.deleteAccount(aci)).toEqual({ kind: 'not-found' })
     expect(await store.deleteAccount(randomUUID())).toEqual({ kind: 'not-found' })
+  })
+
+  it('MSGR-2.2-SERVER: deleteAccount erases the profile row and returns its avatar key for the object-store delete', async () => {
+    const aci = await registered('+15550400025')
+    const other = await registered('+15550400026')
+    const avatarKey = `avatars/${aci}/AAAAAAAAAAAAAAAAAAAAAA`
+    await pool.query(
+      `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key) VALUES ($1, '\\x01', '\\x02', $2), ($3, '\\x03', '\\x04', NULL)`,
+      [aci, avatarKey, other],
+    )
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKey })
+    expect(await count('profiles', aci)).toBe(0)
+    // Another account's profile stays; deleting it reports no avatar to remove.
+    expect(await count('profiles', other)).toBe(1)
+    expect(await store.deleteAccount(other)).toEqual({ kind: 'deleted', avatarKey: null })
   })
 
   it('two concurrent deletes of one account: exactly one deletes, the other is not-found', async () => {

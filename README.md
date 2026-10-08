@@ -27,6 +27,9 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          GET /v1/messages, DELETE /v1/messages/:guid, the post-commit MailboxNotifier and the sweep
     src/delivery/        WebSocket delivery (MSGR-1.7): upgrade auth, one socket per device, drain/ack loop, heartbeat
     src/push/            push wake (MSGR-1.8): token store, PUT/DELETE /v1/accounts/push, APNs/FCM/log senders, PushWaker
+    src/profiles/        encrypted profiles (MSGR-2.2-SERVER): ProfileStore, PUT /v1/profile, GET /v1/profile/:aci,
+                         POST /v1/profile/avatar/upload-url, and the ObjectStore port (SigV4-presigning S3 store,
+                         in-memory store for tests, a 503-answering store when OBJECT_STORE_* is unset)
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
     src/discovery/       contact discovery (MSGR-2.3): DiscoveryStore (read-only lookup), GET /v1/discovery/pepper,
                          POST /v1/discovery/numbers; see docs/discovery.md for the privacy ceiling
@@ -72,12 +75,16 @@ one-line `\n` escapes accepted), `APNS_TOPIC` and `APNS_ENV` (`sandbox` or
 `project_id`, `client_email` and an RSA `private_key`; a half-configured
 provider or an unparsable key fails boot naming the key. A provider left
 unconfigured gets a sender that fails (counted and logged) every wake for a
-token stored on that platform. A missing or malformed required key, or any `MSGR_*` key not
+token stored on that platform. Avatar storage (MSGR-2.2-SERVER) is optional
+the same way: `OBJECT_STORE_ENDPOINT` (http(s) origin, path-style addressing),
+`OBJECT_STORE_REGION`, `OBJECT_STORE_BUCKET`, `OBJECT_STORE_ACCESS_KEY_ID` and
+`OBJECT_STORE_SECRET_ACCESS_KEY` (secret) are all required as soon as any one
+is set; unset, avatar uploads answer 503 and everything else works. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 `BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
 `DISCOVERY_HASHES_PER_DAY` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
-`NUMBER_HASH_PEPPER`, `MSGR_DESTINATION_SEAL_SECRET`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) are never echoed in an error and never feed
+`NUMBER_HASH_PEPPER`, `MSGR_DESTINATION_SEAL_SECRET`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`, `OBJECT_STORE_SECRET_ACCESS_KEY`) are never echoed in an error and never feed
 `configDigest`.
 
 ## Database
@@ -119,6 +126,11 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   `aci, device_id`; `platform` CHECKed to `apns`/`fcm`), replaced on change.
   Its device foreign key cascades, so re-registration and account deletion
   drop the tokens with the devices.
+- `profiles` (0009) holds one encrypted profile per account: `name_ciphertext`
+  and `about_ciphertext` (bytea, 1-4096 bytes each, CHECKed) and the avatar's
+  object key `avatar_key`. There is no plaintext name or about column;
+  `src/db/schema.test.ts` fails a migration that declares one. The row
+  cascades with the account.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -188,8 +200,10 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     device (device 1) only; any other device is 403 `FORBIDDEN` and nothing
     changes. One transaction (`AccountStore.deleteAccount`) removes the account
     row, every device, identity key, prekey of every kind, envelope queued for
-    the account, push token, the username and its hash, and any username
-    reservation; envelopes the account sent to others are left to their
+    the account, push token, the username and its hash, any username
+    reservation and the profile; after that commit the profile's avatar object
+    is deleted from the object store (a failed object delete is logged with its
+    key and still answers 204); envelopes the account sent to others are left to their
     recipients. The number_hash is free at once: registering the number again
     creates a fresh account with a new aci. After the 204 is written, every
     WebSocket of the account's devices is closed with code 4401. The log line
@@ -300,6 +314,25 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   sender or content. At most one wake per device per 10 s. A token the provider
   calls dead (APNs 410 `Unregistered`, FCM `UNREGISTERED`) is deleted and a warn
   line names the device (`aci`, `deviceId`), never the token.
+- Encrypted profiles (MSGR-2.2-SERVER), in the authenticated scope. The
+  profile key that opens them is shared client to client and never sent here.
+  - `PUT /v1/profile` `{nameCiphertext, aboutCiphertext, avatarKey?}` → 204
+    creates or replaces the caller's profile. Both ciphertexts are standard
+    base64 of 1-4096 DECODED bytes; a longer one is 400 `VALIDATION_FAILED`
+    naming the field. `avatarKey` must be a key `upload-url` issued to the
+    caller (else 400); omitting it removes the avatar. When the write replaces
+    or removes an avatar key, the old object is deleted after the commit.
+  - `GET /v1/profile/{aci}` → 200 `{nameCiphertext, aboutCiphertext,
+    identityKey, avatarUrl?}`: the stored ciphertexts byte for byte, the
+    account's public identity key, and, when it has an avatar, a presigned GET
+    URL valid 10 minutes. 404 `NOT_FOUND` when the account has no profile.
+  - `POST /v1/profile/avatar/upload-url` `{contentLength}` (1..1048576) → 200
+    `{avatarKey, uploadUrl, uploadHeaders: {"content-length"}}`: a fresh
+    server-minted key `avatars/<aci>/<random>` and a presigned PUT valid 5
+    minutes. `content-length` is inside the SigV4 signature, so the store
+    refuses any body of another size; the client uploads the avatar already
+    encrypted, sending `uploadHeaders` unchanged. 503 `UNAVAILABLE` when no
+    object store is configured.
 - `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
   `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
   `msgr_envelopes_redelivered_total`, plus `msgr_push_attempts_total` and
@@ -314,7 +347,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   `{error: {code, message, requestId}}`; 5xx messages are a fixed string.
 - Logs are pino JSON lines carrying the server-minted `reqId`; `number`,
   `password`, `pin`, `code`, `authorization`, `nickname`, `reservationToken` and
-  `token` (a push token) are logged as `[Redacted]`.
+  `token` (a push token), `nameCiphertext`, `aboutCiphertext`, `uploadUrl` and
+`avatarUrl` (presigned URLs are bearer credentials until they expire) are logged as `[Redacted]`.
   The one deliberate exception is the dev-only `log` verification sender's
   `verificationCode` field; never select it where real users can register.
 

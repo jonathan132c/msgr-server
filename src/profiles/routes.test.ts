@@ -1,0 +1,362 @@
+import Fastify from 'fastify'
+import pg from 'pg'
+import type { Pool } from 'pg'
+import type { FastifyError, FastifyInstance, InjectOptions } from 'fastify'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { AccountStore, PRIMARY_DEVICE_ID } from '../accounts/account-store.js'
+import type { DeviceCheck } from '../accounts/account-store.js'
+import { installDeviceAuth } from '../auth/device-auth.js'
+import type { DeviceVerifier } from '../auth/device-auth.js'
+import { runMigrations } from '../db/migrate.js'
+import { buildApp } from '../server/app.js'
+import { LogCapture } from '../testing/log-capture.js'
+import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { AVATAR_GET_URL_TTL_SECONDS, AVATAR_MAX_BYTES, InMemoryObjectStore, UnconfiguredObjectStore } from './object-store.js'
+import type { ObjectStore } from './object-store.js'
+import type { ProfileWrite, StoredProfile, UpsertProfileResult } from './profile-store.js'
+import { PROFILE_CIPHERTEXT_MAX_BYTES, newAvatarKey, registerProfileRoutes } from './routes.js'
+
+const DB_SUITE = 'profile routes (database: MSGR_TEST_DATABASE_URL)'
+announceDbSkip(DB_SUITE)
+
+const PROFILE = '/v1/profile'
+const UPLOAD_URL = '/v1/profile/avatar/upload-url'
+const PASSWORD = 'device-password-0123456789abcdef'
+const ACI = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+const OTHER_ACI = '0b9e1c2d-3f4a-4b5c-8d6e-7f8091a2b3c4'
+
+interface ErrorBody {
+  error: { code: string, message: string, requestId: string }
+}
+
+interface UploadBody {
+  avatarKey: string
+  uploadUrl: string
+  uploadHeaders: Record<string, string>
+}
+
+interface ProfileOut {
+  nameCiphertext: string
+  aboutCiphertext: string
+  identityKey: string
+  avatarUrl?: string
+}
+
+function basic(aci: string, deviceId: number, password: string): string {
+  return `Basic ${Buffer.from(`${aci}.${deviceId}:${password}`).toString('base64')}`
+}
+
+/** Base64 of `bytes` bytes of ciphertext-looking noise (deterministic per seed). */
+function ciphertext(bytes: number, seed = 1): string {
+  return Buffer.from(Array.from({ length: bytes }, (_, i) => (i * 31 + seed) % 256)).toString('base64')
+}
+
+let app: FastifyInstance | undefined
+
+afterEach(async () => {
+  await app?.close()
+  app = undefined
+})
+
+describe('profile routes: wiring and validation (no database)', () => {
+  // Never connects: every request below is refused before a store call.
+  let idlePool: Pool
+
+  beforeAll(() => {
+    idlePool = new pg.Pool({ connectionString: 'postgres://nobody@127.0.0.1:1/none' })
+  })
+
+  afterAll(async () => {
+    await idlePool.end()
+  })
+
+  it('registers all three routes behind device auth when accounts deps are given', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool }, objectStore: new InMemoryObjectStore() })
+    const routes: Array<Pick<InjectOptions, 'method' | 'url' | 'payload'>> = [
+      { method: 'PUT', url: PROFILE, payload: { nameCiphertext: 'AA==', aboutCiphertext: 'AA==' } },
+      { method: 'GET', url: `${PROFILE}/${ACI}` },
+      { method: 'POST', url: UPLOAD_URL, payload: { contentLength: 1 } },
+    ]
+    for (const route of routes) expect((await app.inject(route)).statusCode, `${route.method} ${route.url}`).toBe(401)
+  })
+
+  /** Accepts device 1 of ACI with PASSWORD. */
+  const verifier: DeviceVerifier = {
+    async verifyDevice(aci: string, deviceId: number, password: string): Promise<DeviceCheck> {
+      return aci === ACI && deviceId === PRIMARY_DEVICE_ID && password === PASSWORD ? { kind: 'ok' } : { kind: 'unauthorized' }
+    },
+    async touchLastSeen(): Promise<boolean> {
+      return true
+    },
+  }
+
+  /** The routes over a stub profile store, with buildApp's strict ajv; records every write. */
+  function harness(objects: ObjectStore = new InMemoryObjectStore(), stored?: StoredProfile) {
+    const writes: Array<{ aci: string, write: ProfileWrite }> = []
+    const built = Fastify({
+      logger: false,
+      ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
+    })
+    // buildApp's envelope for schema failures, so a 400 serializes against the routes' errorSchema.
+    built.setErrorHandler((error: FastifyError, request, reply) => {
+      const status = error.validation === undefined ? 500 : 400
+      return reply.status(status).send({ error: { code: status === 400 ? 'VALIDATION_FAILED' : 'INTERNAL', message: error.message, requestId: request.id } })
+    })
+    void built.register(async (scope) => {
+      installDeviceAuth(scope, verifier)
+      registerProfileRoutes(scope, {
+        profiles: {
+          upsertProfile: async (aci: string, write: ProfileWrite): Promise<UpsertProfileResult> => {
+            writes.push({ aci, write })
+            return { kind: 'saved', previousAvatarKey: null }
+          },
+          getProfile: async () => stored,
+        },
+        objects,
+      })
+    })
+    return { app: built, writes }
+  }
+
+  const authorization = basic(ACI, PRIMARY_DEVICE_ID, PASSWORD)
+
+  it('AC4: a nameCiphertext of 4 KiB + 1 byte is 400 naming the field, and nothing is written', async () => {
+    const h = harness()
+    app = h.app
+    const res = await app.inject({
+      method: 'PUT',
+      url: PROFILE,
+      payload: { nameCiphertext: ciphertext(PROFILE_CIPHERTEXT_MAX_BYTES + 1), aboutCiphertext: ciphertext(1) },
+      headers: { authorization },
+    })
+    expect(res.statusCode).toBe(400)
+    const body = res.json() as ErrorBody
+    expect(body.error.code).toBe('VALIDATION_FAILED')
+    expect(body.error.message).toContain('nameCiphertext')
+    expect(h.writes).toEqual([])
+  })
+
+  it('AC4 boundary: exactly 4 KiB of name and about ciphertext is accepted', async () => {
+    const h = harness()
+    app = h.app
+    const res = await app.inject({
+      method: 'PUT',
+      url: PROFILE,
+      payload: { nameCiphertext: ciphertext(PROFILE_CIPHERTEXT_MAX_BYTES), aboutCiphertext: ciphertext(PROFILE_CIPHERTEXT_MAX_BYTES, 2) },
+      headers: { authorization },
+    })
+    expect(res.statusCode).toBe(204)
+    expect(h.writes).toHaveLength(1)
+    expect(h.writes[0]?.aci).toBe(ACI)
+    expect(h.writes[0]?.write.nameCiphertext.length).toBe(PROFILE_CIPHERTEXT_MAX_BYTES)
+    expect(h.writes[0]?.write.avatarKey).toBeNull()
+  })
+
+  it('names aboutCiphertext when it is the oversized field', async () => {
+    app = harness().app
+    const res = await app.inject({
+      method: 'PUT',
+      url: PROFILE,
+      payload: { nameCiphertext: ciphertext(1), aboutCiphertext: ciphertext(PROFILE_CIPHERTEXT_MAX_BYTES + 2) },
+      headers: { authorization },
+    })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.message).toContain('aboutCiphertext')
+  })
+
+  it.each([
+    ['an unknown key', { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', name: 'Rowan' }],
+    ['a missing aboutCiphertext', { nameCiphertext: 'AA==' }],
+    ['a non-base64 nameCiphertext', { nameCiphertext: 'not base64!', aboutCiphertext: 'AA==' }],
+    ['an empty nameCiphertext', { nameCiphertext: '', aboutCiphertext: 'AA==' }],
+    ['a nameCiphertext far over the cap', { nameCiphertext: 'A'.repeat(6000), aboutCiphertext: 'AA==' }],
+    ['a non-canonical base64 nameCiphertext', { nameCiphertext: 'AB==', aboutCiphertext: 'AA==' }],
+    ['a client-made avatarKey', { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', avatarKey: 'mine.jpg' }],
+  ])('rejects PUT /v1/profile with %s as 400', async (_what, payload) => {
+    const h = harness()
+    app = h.app
+    const res = await app.inject({ method: 'PUT', url: PROFILE, payload, headers: { authorization } })
+    expect(res.statusCode).toBe(400)
+    expect(h.writes).toEqual([])
+  })
+
+  it('rejects an avatarKey minted for another account, so a caller cannot make the server delete someone else\'s avatar', async () => {
+    const h = harness()
+    app = h.app
+    const res = await app.inject({
+      method: 'PUT',
+      url: PROFILE,
+      payload: { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', avatarKey: newAvatarKey(OTHER_ACI) },
+      headers: { authorization },
+    })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.message).toContain('avatarKey')
+    expect(h.writes).toEqual([])
+  })
+
+  it('POST upload-url returns a fresh caller-owned key and a PUT URL whose signed length is the declared size', async () => {
+    const objects = new InMemoryObjectStore()
+    app = harness(objects).app
+    const post = () => app?.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 1234 }, headers: { authorization } })
+    const first = await post()
+    const second = await post()
+    expect(first?.statusCode).toBe(200)
+    const a = first?.json() as UploadBody
+    const b = second?.json() as UploadBody
+    expect(a.avatarKey).toMatch(new RegExp(`^avatars/${ACI}/[A-Za-z0-9_-]{22}$`))
+    expect(b.avatarKey).not.toBe(a.avatarKey)
+    expect(a.uploadHeaders).toEqual({ 'content-length': '1234' })
+    expect(objects.putViaUploadUrl(a.uploadUrl, Buffer.alloc(1234))).toBe('stored')
+    expect(objects.keys()).toEqual([a.avatarKey])
+  })
+
+  it.each([
+    ['1 MiB + 1 byte', { contentLength: AVATAR_MAX_BYTES + 1 }],
+    ['zero bytes', { contentLength: 0 }],
+    ['a string length', { contentLength: '100' }],
+    ['no length', {}],
+    ['a client-chosen key', { contentLength: 10, avatarKey: 'avatars/x' }],
+  ])('rejects POST upload-url with %s as 400', async (_what, payload) => {
+    app = harness().app
+    expect((await app.inject({ method: 'POST', url: UPLOAD_URL, payload, headers: { authorization } })).statusCode).toBe(400)
+  })
+
+  it('answers POST upload-url with 503 UNAVAILABLE when no object store is configured', async () => {
+    app = harness(new UnconfiguredObjectStore()).app
+    const res = await app.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 10 }, headers: { authorization } })
+    expect(res.statusCode).toBe(503)
+    expect((res.json() as ErrorBody).error.code).toBe('UNAVAILABLE')
+  })
+
+  it('GET answers 404 NOT_FOUND for an account without a profile, and 400 for a malformed aci', async () => {
+    app = harness().app
+    const missing = await app.inject({ method: 'GET', url: `${PROFILE}/${OTHER_ACI}`, headers: { authorization } })
+    expect(missing.statusCode).toBe(404)
+    expect((missing.json() as ErrorBody).error.code).toBe('NOT_FOUND')
+    expect((await app.inject({ method: 'GET', url: `${PROFILE}/not-an-aci`, headers: { authorization } })).statusCode).toBe(400)
+  })
+})
+
+describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
+  const schema = 'msgr_test_profile_routes'
+  let pool: Pool
+  let accounts: AccountStore
+  let objects: InMemoryObjectStore
+
+  beforeAll(async () => {
+    await resetSchema(schema)
+    pool = scratchPool(schema)
+    await runMigrations(pool)
+    accounts = new AccountStore(pool, testConfig())
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    objects = new InMemoryObjectStore()
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool }, objectStore: objects })
+  })
+
+  const IDENTITY_KEY = Buffer.from([5, ...Array.from({ length: 32 }, (_, i) => 200 - i)])
+
+  async function account(e164: string): Promise<string> {
+    const result = await accounts.register({
+      sessionId: await insertVerifiedSession(pool, e164),
+      identityKey: IDENTITY_KEY,
+      registrationId: 1,
+      deviceName: 'test',
+      devicePassword: PASSWORD,
+    })
+    if (result.kind !== 'registered') throw new Error(`expected registered, got ${result.kind}`)
+    return result.aci
+  }
+
+  async function uploadAvatar(aci: string, bytes: Buffer): Promise<string> {
+    const res = await app?.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: bytes.length }, headers: { authorization: basic(aci, 1, PASSWORD) } })
+    expect(res?.statusCode).toBe(200)
+    const upload = res?.json() as UploadBody
+    expect(objects.putViaUploadUrl(upload.uploadUrl, bytes)).toBe('stored')
+    return upload.avatarKey
+  }
+
+  async function putProfile(aci: string, payload: Record<string, unknown>): Promise<number | undefined> {
+    const res = await app?.inject({ method: 'PUT', url: PROFILE, payload, headers: { authorization: basic(aci, 1, PASSWORD) } })
+    return res?.statusCode
+  }
+
+  it('AC1: GET /v1/profile/{aci} returns byte-identical ciphertexts plus the identity key; the row holds only ciphertext', async () => {
+    const aci = await account('+15550700001')
+    const reader = await account('+15550700002')
+    const name = ciphertext(PROFILE_CIPHERTEXT_MAX_BYTES, 7)
+    const about = ciphertext(57, 9)
+    expect(await putProfile(aci, { nameCiphertext: name, aboutCiphertext: about })).toBe(204)
+
+    // Any authenticated account may read it; the aci is matched case-insensitively.
+    const res = await app?.inject({ method: 'GET', url: `${PROFILE}/${aci.toUpperCase()}`, headers: { authorization: basic(reader, 1, PASSWORD) } })
+    expect(res?.statusCode).toBe(200)
+    const body = res?.json() as ProfileOut
+    expect(body.nameCiphertext).toBe(name)
+    expect(body.aboutCiphertext).toBe(about)
+    expect(body.identityKey).toBe(IDENTITY_KEY.toString('base64'))
+    expect(body.avatarUrl).toBeUndefined()
+
+    const { rows } = await pool.query<{ name_ciphertext: Buffer }>('SELECT name_ciphertext FROM profiles WHERE aci = $1', [aci])
+    expect(rows[0]?.name_ciphertext.equals(Buffer.from(name, 'base64'))).toBe(true)
+    const { rows: cols } = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
+      [schema],
+    )
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at'])
+  })
+
+  it('serves the avatar through a signed GET URL valid 10 minutes', async () => {
+    const aci = await account('+15550700003')
+    const avatar = Buffer.from('already-encrypted-avatar')
+    const avatarKey = await uploadAvatar(aci, avatar)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey })).toBe(204)
+    const res = await app?.inject({ method: 'GET', url: `${PROFILE}/${aci}`, headers: { authorization: basic(aci, 1, PASSWORD) } })
+    const { avatarUrl } = res?.json() as ProfileOut
+    expect(avatarUrl).toBeDefined()
+    const expires = Number(new URL(avatarUrl ?? '').searchParams.get('expires'))
+    expect(expires - Math.floor(Date.now() / 1000)).toBeGreaterThan(AVATAR_GET_URL_TTL_SECONDS - 30)
+    expect(expires - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(AVATAR_GET_URL_TTL_SECONDS)
+    expect(objects.getViaUrl(avatarUrl ?? '')?.equals(avatar)).toBe(true)
+  })
+
+  it('AC3: an avatar replaced twice leaves only the latest object key in the store', async () => {
+    const aci = await account('+15550700004')
+    const keyA = await uploadAvatar(aci, Buffer.from('avatar-a'))
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: keyA })).toBe(204)
+    const keyB = await uploadAvatar(aci, Buffer.from('avatar-b'))
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: keyB })).toBe(204)
+    const keyC = await uploadAvatar(aci, Buffer.from('avatar-c'))
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: keyC })).toBe(204)
+    expect(objects.keys()).toEqual([keyC])
+    // Rewriting the profile with the same key keeps the object.
+    expect(await putProfile(aci, { nameCiphertext: 'Aw==', aboutCiphertext: 'Ag==', avatarKey: keyC })).toBe(204)
+    expect(objects.keys()).toEqual([keyC])
+  })
+
+  it('removing the avatar (a write without avatarKey) deletes its object', async () => {
+    const aci = await account('+15550700005')
+    const key = await uploadAvatar(aci, Buffer.from('avatar'))
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: key })).toBe(204)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==' })).toBe(204)
+    expect(objects.keys()).toEqual([])
+    const { rows } = await pool.query<{ avatar_key: string | null }>('SELECT avatar_key FROM profiles WHERE aci = $1', [aci])
+    expect(rows[0]?.avatar_key).toBeNull()
+  })
+
+  it('a profile write never touches another account\'s avatar', async () => {
+    const owner = await account('+15550700006')
+    const other = await account('+15550700007')
+    const ownerKey = await uploadAvatar(owner, Buffer.from('owner'))
+    expect(await putProfile(owner, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: ownerKey })).toBe(204)
+    expect(await putProfile(other, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: ownerKey })).toBe(400)
+    expect(await putProfile(other, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==' })).toBe(204)
+    expect(objects.keys()).toEqual([ownerKey])
+  })
+})
