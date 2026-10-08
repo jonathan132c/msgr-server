@@ -255,7 +255,7 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
   let connections: ConnectionRegistry
   let capture: LogCapture
 
-  async function fakeApp(heartbeatMs?: number): Promise<number> {
+  async function fakeApp(heartbeatMs?: number, beforeVerify?: () => Promise<void>): Promise<number> {
     messages = new FakeMessages()
     mailbox = new MailboxNotifier()
     metrics = new DeliveryMetrics(new MetricsRegistry())
@@ -268,7 +268,10 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
       metrics,
       connections,
       verifier: {
-        verifyDevice: async (_aci, _deviceId, password) => (password === PASSWORD ? { kind: 'ok' } : { kind: 'unauthorized' }),
+        verifyDevice: async (_aci, _deviceId, password) => {
+          await beforeVerify?.()
+          return password === PASSWORD ? { kind: 'ok' } : { kind: 'unauthorized' }
+        },
         touchLastSeen: async () => true,
       },
       rateLimitPerMin: 100_000,
@@ -299,6 +302,34 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     expect((await within('device 1 close', 5000, one.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
     expect((await within('device 2 close', 5000, two.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
     expect(bystander.socket.readyState).toBe(WebSocket.OPEN)
+  })
+
+  it('an upgrade already past auth when the account is deleted is closed with 4401 instead of registering', async () => {
+    // Hold the upgrade inside device auth (its credential read predates the deletion), delete, then let it finish.
+    let entered!: () => void
+    const inAuth = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const port = await fakeApp(undefined, async () => {
+      entered()
+      await released
+    })
+    const pending = connect(port, basic(aci, 2, PASSWORD))
+    await within('upgrade enters device auth', 5000, inAuth)
+
+    connections.closeAccount(aci, CLOSE_ACCOUNT_DELETED, 'account deleted')
+    release()
+
+    const result = await pending
+    if (result.kind !== 'open') throw new Error(`expected the upgrade to complete, got ${JSON.stringify(result)}`)
+    track(result.client)
+    expect((await within('late socket close', 5000, result.client.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
+    expect(connections.has(aci, 2)).toBe(false)
+    expect(connections.size).toBe(0)
   })
 
   it('pauses at MAX_IN_FLIGHT unacked frames and resumes one frame per ack', async () => {
