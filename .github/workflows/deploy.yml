@@ -1,0 +1,64 @@
+# Deploys `main` to the production host over SSH: rsync this checkout to /opt/msgr-server, then
+# `docker compose up -d --build` there. It runs the deploy bundle MSGR-1.9-SERVER produces (Dockerfile +
+# deploy/compose.yml with the Postgres volume and the Caddy TLS edge); until that lands, Preflight fails loudly.
+#
+# Repo variables: DEPLOY_HOST (ip or name), DEPLOY_HOST_KEY (the `ssh-keyscan <host>` line(s) — pinned, never
+# trust-on-first-use), DEPLOY_USER (default `deploy`, a docker-group member owning /opt/msgr-server),
+# MSGR_DOMAIN (smoke check). Secret: DEPLOY_SSH_KEY (private key for DEPLOY_USER).
+# The host keeps its own deploy/.env (gitignored; the compose file's only secret source). The job is skipped
+# entirely until DEPLOY_HOST is set, so a repo with no host yet stays green.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ vars.DEPLOY_USER || 'deploy' }}@${{ vars.DEPLOY_HOST }}
+      APP_DIR: /opt/msgr-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preflight (deploy bundle from MSGR-1.9-SERVER)
+        run: |
+          test -f Dockerfile && test -f deploy/compose.yml \
+            || { echo '::error::Dockerfile + deploy/compose.yml missing — MSGR-1.9-SERVER has not landed yet'; exit 1; }
+      - name: SSH identity
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST_KEY: ${{ vars.DEPLOY_HOST_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          test -s ~/.ssh/id_ed25519 && test -s ~/.ssh/known_hosts \
+            || { echo '::error::secrets.DEPLOY_SSH_KEY or vars.DEPLOY_HOST_KEY is empty (host key: `ssh-keyscan HOST`)'; exit 1; }
+      - name: Sync tree
+        run: rsync -az --delete --exclude .git --exclude node_modules --exclude deploy/.env ./ "$TARGET:$APP_DIR/"
+      - name: Build and restart on the host
+        run: |
+          ssh "$TARGET" "cd $APP_DIR \
+            && test -f deploy/.env || { echo 'deploy/.env missing on host (copy deploy/.env.example)'; exit 1; } \
+            && docker compose -f deploy/compose.yml up -d --build --remove-orphans \
+            && docker image prune -f"
+      - name: Smoke
+        if: vars.MSGR_DOMAIN != ''
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            curl -fsS "https://${{ vars.MSGR_DOMAIN }}/healthz" && exit 0
+            sleep 10
+          done
+          echo '::error::/healthz never answered 200 after the deploy'; exit 1
