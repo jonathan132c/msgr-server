@@ -19,7 +19,8 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          the device-authenticated scope when opts.accounts is given (main.ts always gives both)
     src/server/http.ts   shared reply helpers and schemas: error envelope, 429 body, clientIp
     src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
-    src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes;
+    src/accounts/        AccountStore (create/re-register, registration lock, device verify, deleteAccount) and the
+                         account routes (registration lock, DELETE /v1/accounts/me);
                          UsernameStore, the reserved-nickname list and the /v1/accounts/username routes
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
@@ -183,6 +184,17 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   - `PUT /v1/accounts/registration-lock` `{pin}` → 204 sets (or replaces)
     the lock, Argon2id-hashed, and starts its 7-day clock;
     `DELETE /v1/accounts/registration-lock` → 204 clears it.
+  - `DELETE /v1/accounts/me` → 204 erases the account (MSGR-2.10), primary
+    device (device 1) only; any other device is 403 `FORBIDDEN` and nothing
+    changes. One transaction (`AccountStore.deleteAccount`) removes the account
+    row, every device, identity key, prekey of every kind, envelope queued for
+    the account, push token, the username and its hash, and any username
+    reservation; envelopes the account sent to others are left to their
+    recipients. The number_hash is free at once: registering the number again
+    creates a fresh account with a new aci. After the 204 is written, every
+    WebSocket of the account's devices is closed with code 4401. The log line
+    names only the event and the aci, never the number. Later tickets that add
+    per-account rows extend `deleteAccount`.
   - `PUT /v1/keys` `{identityKey, signedPreKey: {keyId, publicKey, signature},
     pqLastResortPreKey: {keyId, publicKey, signature}, oneTimePreKeys:
     [{keyId, publicKey}], pqOneTimePreKeys: [{keyId, publicKey, signature}]}`
@@ -269,7 +281,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   envelopes live (MSGR-1.7). The upgrade carries the same Basic credential and
   is throttled per IP; any auth failure is the same detail-free 401 written
   before upgrading. One socket per device: a newer one closes the older with
-  code 4409. On connect the server drains pending envelopes oldest first as
+  code 4409; deleting the account (`DELETE /v1/accounts/me`) closes all of its
+  sockets with code 4401. On connect the server drains pending envelopes oldest first as
   JSON frames `{guid, type, sourceAci, sourceDeviceId, timestamp, content}` and
   pushes new ones on each mailbox notification. The client replies
   `{"ack": "<guid>"}`; only that (or `DELETE`) deletes an envelope, so an
