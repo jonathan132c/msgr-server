@@ -45,3 +45,15 @@ jobs:
         env:
           MSGR_TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/scratch
         run: npm test
+      - name: Build
+        run: npm run build
+      - name: Dependency audit
+        # MSGR-1.9: a high-severity advisory in a production dependency fails CI.
+        # Never continue-on-error here (src/deploy/ci-workflow.test.ts pins that).
+        run: npm audit --omit=dev --audit-level=high
+      - name: Compose carries no literal secret
+        # Every environment value in deploy/compose.yml must be a ${VAR} interpolation from deploy/.env.
+        run: bash scripts/ci/compose-no-literal-secrets.sh deploy/compose.yml
+      - name: Image build
+        # Proves the Dockerfile still assembles: compiled dist/, migrations/ beside it, entry script.
+        run: docker build -t msgr-server:ci .

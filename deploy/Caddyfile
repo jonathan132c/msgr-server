@@ -1,0 +1,37 @@
+# msgr TLS edge (MSGR-1.9). Caddy's automatic HTTPS obtains and renews the
+# certificate for {$MSGR_DOMAIN} and redirects every http:// request to
+# https:// — so this file must never set `auto_https off` or address the site
+# with an http:// prefix (src/deploy/caddyfile.test.ts pins both).
+
+{$MSGR_DOMAIN} {
+	# Site level, so every response carries them — proxied, error and 413 alike.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'none'"
+		-Server
+	}
+
+	# PUT /v1/messages/{aci} carries a whole batch of encrypted envelopes: the
+	# server's own per-route limit is MESSAGES_BODY_LIMIT (src/messages/routes.ts,
+	# ~16.8 MiB, ticket MSGR-1.6), so a 1 MiB edge limit would 413 valid batches.
+	# This one path gets 17 MiB at the edge; fastify still enforces the exact
+	# bound. handle blocks are mutually exclusive, so the limits never stack.
+	handle /v1/messages/* {
+		request_body {
+			max_size 17MiB
+		}
+		reverse_proxy server:8080
+	}
+
+	# Every other request: 1 MiB. reverse_proxy passes WebSocket upgrades
+	# (/websocket, /v1/websocket) through natively; the server trusts exactly
+	# this one proxy hop (TRUSTED_PROXY_HOPS in src/server/app.ts).
+	handle {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy server:8080
+	}
+}

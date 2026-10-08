@@ -1,0 +1,17 @@
+# Only package*.json, tsconfig.json, src/ and migrations/ are needed to build
+# the image; everything else stays out of the build context.
+.git
+.github
+.audit
+.claude
+node_modules
+dist
+coverage
+deploy
+docs
+test
+scripts
+.env
+.env.*
+**/.env
+*.log

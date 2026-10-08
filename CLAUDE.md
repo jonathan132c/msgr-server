@@ -7,6 +7,7 @@ Relay backend for msgr, a Signal-style end-to-end-encrypted messenger: a Node 22
 subprojects/repos/msgr-server/
   src/                  all TypeScript source (tsconfig rootDir); tests colocated as *.test.ts
   src/server/main.ts    entrypoint (top-level await): loadConfigOrReport (stderr + exit 1 on a bad config), then buildApp + listen on PORT (default 8080, host 0.0.0.0)
+  src/server/entry.ts   container entrypoint (MSGR-1.9, dist/server/entry.js in the image): config check -> migrations in-process -> import main.ts; a bad config or failed migration exits non-zero without starting the server
   src/server/app.ts     buildApp(config, opts): redacting pino logger with reqId, strict ajv, {error:{code,message,requestId}} envelope, GET /healthz
   src/registration/     MSGR-1.3 registration sessions: e164 normaliser, RegistrationSessionStore (pg, FOR UPDATE), log/twilio senders, /v1 routes, expiry sweep
   src/accounts/         MSGR-1.4 AccountStore (register/re-register in one tx with the session claim, registration lock, verifyDevice with dummy-hash timing, touchLastSeen) + PUT/DELETE /v1/accounts/registration-lock; MSGR-2.1 usernames: UsernameStore (5-minute reservations, random free discriminator 01-99 under a per-nickname advisory lock, confirm/delete/lookup by SHA-256 hash), the committed reserved-nickname list, and the /v1/accounts/username routes with their per-caller USERNAME_LOOKUP_PER_MIN limiter
@@ -18,11 +19,16 @@ subprojects/repos/msgr-server/
   src/auth/             device-auth preHandler (Basic <aci>.<deviceId>:<password>, one fixed 401) and in-process token-bucket rate limiter (per IP onRequest, per account after auth)
   src/server/http.ts    shared reply helpers/schemas (error envelope, 429 body, clientIp, API_PREFIX)
   src/crypto/           number-hash (HMAC), username-hash (plain SHA-256 of the canonical nickname.NN), code-hash (Argon2id via @node-rs/argon2), destination-seal (AES-GCM sealed session destination)
+  src/deploy/           MSGR-1.9 tests that parse the deploy artifacts (compose.yml, Caddyfile, Dockerfile, CI workflow)
   src/testing/          test-only helpers (LogCapture, testConfig, scratch-DB pools); no *.test.ts suffix so vitest never collects them
   migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at, 0006 = messages.client_timestamp + expires_at index, 0007 = accounts.username_hash + username_reservations, 0008 = push_tokens)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
   src/version.test.ts   vitest coverage of buildSha env handling
+  Dockerfile            MSGR-1.9 multi-stage image: node:22 build -> distroless nodejs22-debian12, USER nonroot, CMD dist/server/entry.js (.dockerignore keeps the context to package*.json, tsconfig.json, src/, migrations/)
+  deploy/               MSGR-1.9 production stack: compose.yml (postgres:16 + healthcheck, server with no host port, caddy TLS edge), Caddyfile (headers, 1 MiB body limit, /v1/messages/* exception), .env.example (every deploy key), README.md (first boot, pepper rotation, backups)
+  scripts/ci/compose-no-literal-secrets.sh  CI check that every compose environment value is a ${VAR} interpolation (no env_file)
+  docs/manual-tests.md  human-only verification steps by id (MSGR-1.9-SERVER — live deploy / running stack)
   docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)
   dist/                 tsc output (gitignored); npm start runs dist/server/main.js
   vitest.config.ts      pinned worker pool (max 4) and 20s test/hook timeouts

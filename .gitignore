@@ -3,3 +3,5 @@ dist/
 coverage/
 .env
 .env.local
+# deploy secrets (already matched by .env above; stated so the intent is explicit)
+deploy/.env

@@ -1,0 +1,107 @@
+# Deploying msgr-server
+
+One command brings up the relay behind TLS on a fresh host
+(`docker compose -f deploy/compose.yml up -d`, from the repo root):
+
+- **postgres** — `postgres:16` on the named volume `pgdata`, with a
+  `pg_isready` healthcheck.
+- **server** — the image built from the repo-root `Dockerfile` (built on
+  `node:22`, run on `gcr.io/distroless/nodejs22-debian12` as the non-root
+  `nonroot` user, read-only root filesystem, `NODE_OPTIONS=--enable-source-maps`).
+  It starts only once postgres is healthy and publishes **no** host port: 8080
+  is reachable only inside the compose network.
+- **caddy** — the TLS edge (`deploy/Caddyfile`): the only published ports (80,
+  443). Automatic certificates for `MSGR_DOMAIN`, http→https redirect, HSTS and
+  the security headers on every response, request bodies capped at 1 MiB, and
+  WebSocket upgrades (`/websocket`, `/v1/websocket`) proxied to the server.
+
+## Prerequisites
+
+- A host with Docker Engine and the compose plugin (`docker compose version`).
+- A DNS name (`MSGR_DOMAIN`) with an A/AAAA record pointing at the host.
+- Ports 80 and 443 open to the internet (80 is needed for the ACME challenge
+  and the redirect). Nothing else needs to be open.
+
+## First boot
+
+1. `cp deploy/.env.example deploy/.env` and fill every key. `deploy/.env` is
+   gitignored; it is the **only** place secrets live (compose.yml carries
+   none — CI's `scripts/ci/compose-no-literal-secrets.sh` proves it).
+   - `DATABASE_URL` must match the Postgres keys:
+     `postgres://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`.
+   - `PUBLIC_BASE_URL` is `https://<MSGR_DOMAIN>`.
+   - Generate `NUMBER_HASH_PEPPER` once (e.g. `openssl rand -base64 48`) and
+     store it in your secret store — see "Rotating the pepper" first.
+2. `docker compose -f deploy/compose.yml up -d --build`
+3. Watch the server: `docker compose -f deploy/compose.yml logs -f server`.
+   The entry script prints `applied NNNN_*.sql` per migration, then the server
+   starts. A bad config (it names the key) or a failed migration (it names the
+   file) exits the container non-zero **without** starting the server; fix
+   `deploy/.env` or the database and `up -d` again.
+4. `curl https://<MSGR_DOMAIN>/healthz` returns 200 over a valid certificate.
+   The full check is the `MSGR-1.9-SERVER — live deploy` and
+   `MSGR-1.9-SERVER — running stack` steps in `docs/manual-tests.md`.
+
+### Why the image does not run `npm run migrate`
+
+The runtime image is distroless: no shell, no npm, and no TypeScript compiler
+(`npm run migrate` rebuilds with `tsc`). Its entry script
+(`dist/server/entry.js`, source `src/server/entry.ts`) runs the same migration
+logic as `src/db/migrate-cli.ts` in-process, then imports the server only when
+every migration applied. Migrations take a Postgres advisory lock, so several
+replicas booting at once serialize instead of racing.
+
+### Why `/v1/messages/*` allows more than 1 MiB
+
+The edge caps request bodies at 1 MiB. The one exception is
+`PUT /v1/messages/{aci}`: a full batch of maximum-size encrypted envelopes is
+~16.8 MiB (`MESSAGES_BODY_LIMIT` in `src/messages/routes.ts`, ticket MSGR-1.6),
+so that path gets 17 MiB at the edge and the server enforces the exact bound.
+
+## Upgrading
+
+`git pull && docker compose -f deploy/compose.yml up -d --build`. New
+migrations apply on boot before the new server starts; migrations are
+forward-only, so take a backup first (below).
+
+## Rotating the pepper
+
+`NUMBER_HASH_PEPPER` keys the HMAC that is the **only** form in which phone
+numbers are stored (`accounts.number_hash`). Changing it orphans every stored
+hash: no existing account can be found by its number again, and every user has
+to re-register. Treat it as a deliberate re-registration event, not routine
+rotation:
+
+1. Only rotate if the pepper is known or suspected to be compromised.
+2. Announce the re-registration, take a backup, set the new value in
+   `deploy/.env`, and `docker compose -f deploy/compose.yml up -d` (the server
+   container is recreated with the new env).
+3. Destroy every copy of the old value.
+
+Other secrets (`POSTGRES_PASSWORD`/`DATABASE_URL`, `TWILIO_AUTH_TOKEN`,
+`APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) rotate normally: issue the new
+credential, update `deploy/.env`, `up -d`, revoke the old one. Note that
+`POSTGRES_PASSWORD` is only read when the volume is first initialised — change
+an existing password with `ALTER ROLE ... PASSWORD` inside Postgres, then update
+both `POSTGRES_PASSWORD` and `DATABASE_URL`.
+
+## Backups of the Postgres volume
+
+All state lives in the `pgdata` volume (Caddy's certificates in `caddy_data`
+are re-obtainable). Take logical backups while the stack runs:
+
+```bash
+# dump (custom format) to the host
+docker compose -f deploy/compose.yml exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > msgr-$(date +%F).dump
+
+# restore into an empty database
+docker compose -f deploy/compose.yml exec -T postgres \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < msgr-YYYY-MM-DD.dump
+```
+
+Schedule the dump (cron/systemd timer), copy it off the host, encrypt it at
+rest (it holds number hashes and ciphertext metadata), and test a restore
+regularly. For a file-level snapshot instead, stop the stack first
+(`docker compose -f deploy/compose.yml stop postgres`) so the volume is
+consistent, then snapshot the volume or its backing disk.
