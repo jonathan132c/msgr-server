@@ -8,7 +8,7 @@ import type { AccountStore } from './account-store.js'
 
 /** What the account routes need from the composition root. */
 export interface AccountRouteDeps {
-  readonly accounts: Pick<AccountStore, 'setLock' | 'clearLock' | 'deleteAccount'>
+  readonly accounts: Pick<AccountStore, 'setLock' | 'clearLock' | 'setDiscoverability' | 'deleteAccount'>
   /** The live delivery sockets (MSGR-1.7); account deletion closes the account's sockets through it. */
   readonly connections: Pick<ConnectionRegistry, 'closeAccount'>
 }
@@ -22,9 +22,9 @@ const noContent = { type: 'null' } as const
 
 /**
  * The authenticated account routes: PUT and DELETE
- * /v1/accounts/registration-lock (MSGR-1.4) and DELETE /v1/accounts/me
- * (MSGR-2.10). Register them only inside the scope that
- * installs device auth and the rate limiter (buildApp does).
+ * /v1/accounts/registration-lock (MSGR-1.4), PUT /v1/accounts/discoverability
+ * (MSGR-2.3-SERVER) and DELETE /v1/accounts/me (MSGR-2.10). Register them only
+ * inside the scope that installs device auth and the rate limiter (buildApp does).
  */
 export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRouteDeps): void {
   scope.put<{ Body: { pin: string } }>(
@@ -86,6 +86,27 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
       reply.raw.once('close', () => {
         deps.connections.closeAccount(aci, CLOSE_ACCOUNT_DELETED, 'account deleted')
       })
+      return reply.status(204).send()
+    },
+  )
+
+  scope.put<{ Body: { byNumber: boolean } }>(
+    `${API_PREFIX}/accounts/discoverability`,
+    {
+      schema: {
+        querystring: noQuery,
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['byNumber'],
+          // coerceTypes is off (app.ts), so "false" or 0 is a 400, never a silent opt-in.
+          properties: { byNumber: { type: 'boolean' } },
+        },
+        response: { 204: noContent, ...authedErrors },
+      },
+    },
+    async (request, reply) => {
+      await deps.accounts.setDiscoverability(authenticatedDevice(request).aci, request.body.byNumber)
       return reply.status(204).send()
     },
   )

@@ -64,10 +64,12 @@ export type ConsumeResult =
   | { readonly kind: 'consumed', readonly numberHash: Buffer }
   | Exclude<ClaimResult, { readonly kind: 'claimable' }>
 
-/** The config the store needs: Argon2id cost for code hashes, and the pepper for number_hash and the seal. */
+/** The config the store needs: Argon2id cost for code hashes, the pepper for number_hash and the (separate) seal secret. */
 export interface SessionStoreOptions {
   readonly argon2MemoryKib: number
   readonly numberHashPepper: string
+  /** config.destinationSealSecret: keys the sealed destination; never the (servable) pepper. */
+  readonly destinationSealSecret: string
 }
 
 interface LockedRow {
@@ -117,7 +119,7 @@ export class RegistrationSessionStore {
       if (byIp.n >= MAX_SESSIONS_PER_IP_PER_HOUR) return { kind: 'rate-limited', retryAfter: seconds(byIp.retry) }
 
       const sessionId = randomUUID()
-      const sealed = sealDestination(e164, sessionId, this.options.numberHashPepper)
+      const sealed = sealDestination(e164, sessionId, this.options.destinationSealSecret)
       const { rows } = await tx.query<{ created_at: Date }>(
         `INSERT INTO registration_sessions (id, number_hash, destination_sealed, expires_at, client_ip)
          VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5::inet)
@@ -150,7 +152,7 @@ export class RegistrationSessionStore {
       if (row.codes_sent >= MAX_CODES_PER_SESSION) return { kind: 'rate-limited', retryAfter: seconds(row.ttl) }
       if (row.destination_sealed === null) return { kind: 'not-found' }
 
-      const e164 = openDestination(row.destination_sealed, sessionId, this.options.numberHashPepper)
+      const e164 = openDestination(row.destination_sealed, sessionId, this.options.destinationSealSecret)
       const code = mintCode()
       const codeHash = await hashCode(code, this.options.argon2MemoryKib)
       const { rows } = await tx.query<{ next_code_at: Date }>(

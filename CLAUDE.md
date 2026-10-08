@@ -22,8 +22,10 @@ subprojects/repos/msgr-server/
   migrations/           forward-only NNNN_name.sql (0004 = registration_sessions, 0005 = accounts.registration_lock_at, 0006 = messages.client_timestamp + expires_at index, 0007 = accounts.username_hash + username_reservations, 0008 = push_tokens)
   src/config.ts         typed config contract parsed once from env; rejects unknown MSGR_* keys; configDigest over non-secret keys
   src/version.ts        buildSha from MSGR_BUILD_SHA, "dev" fallback
+  src/discovery/        contact discovery (MSGR-2.3): POST /v1/discovery/numbers hashed lookup, GET /v1/discovery/pepper; limits in src/auth/{sliding-window,daily-budget}.ts
   src/version.test.ts   vitest coverage of buildSha env handling
   docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)
+  docs/discovery.md     contact discovery's honest privacy ceiling, rate limits and the pepper/seal-secret split
   dist/                 tsc output (gitignored); npm start runs dist/server/main.js
   vitest.config.ts      pinned worker pool (max 4) and 20s test/hook timeouts
   tsconfig.json         strict compiler settings (noUncheckedIndexedAccess, exactOptionalPropertyTypes, ...)
