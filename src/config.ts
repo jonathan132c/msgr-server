@@ -74,8 +74,24 @@ export interface Config {
   readonly bundleFetchPerMin: number
   /** USERNAME_LOOKUP_PER_MIN: per-caller username-hash lookup budget per minute; DEFAULT_USERNAME_LOOKUP_PER_MIN when unset. */
   readonly usernameLookupPerMin: number
-  /** NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET — never logged or digested. */
+  /** DISCOVERY_LOOKUPS_PER_MIN: per-account POST /v1/discovery/numbers requests per sliding minute; DEFAULT_DISCOVERY_LOOKUPS_PER_MIN when unset. */
+  readonly discoveryLookupsPerMin: number
+  /** DISCOVERY_HASHES_PER_DAY: per-account number hashes looked up per UTC day; DEFAULT_DISCOVERY_HASHES_PER_DAY when unset. */
+  readonly discoveryHashesPerDay: number
+  /**
+   * NUMBER_HASH_PEPPER: HMAC-SHA256 key for accounts.number_hash. SECRET from
+   * logs, errors and configDigest — but since MSGR-2.3-SERVER it is served to
+   * authenticated devices (GET /v1/discovery/pepper) so clients can compute
+   * the same hash for contact discovery, so it must never key anything else.
+   */
   readonly numberHashPepper: string
+  /**
+   * MSGR_DESTINATION_SEAL_SECRET: HKDF input for the registration destination
+   * seal (src/crypto/destination-seal.ts). Split from NUMBER_HASH_PEPPER when
+   * the pepper became servable; must differ from it. SECRET — never logged,
+   * digested or served.
+   */
+  readonly destinationSealSecret: string
   /**
    * MSGR_METRICS_ALLOW_CIDRS: the networks GET /metrics answers (ticket MSGR-1.7),
    * normalised `address/prefix` strings. Empty when unset: /metrics then refuses
@@ -98,13 +114,25 @@ export const DEFAULT_BUNDLE_FETCH_PER_MIN = 60
 /** USERNAME_LOOKUP_PER_MIN when unset (ticket MSGR-2.1-SERVER: "rate-limited at 30/min per caller"). */
 export const DEFAULT_USERNAME_LOOKUP_PER_MIN = 30
 
+/** DISCOVERY_LOOKUPS_PER_MIN when unset (ticket MSGR-2.3-SERVER: "rate-limit discovery at 2 requests/min ... per account"). */
+export const DEFAULT_DISCOVERY_LOOKUPS_PER_MIN = 2
+
+/** DISCOVERY_HASHES_PER_DAY when unset (ticket MSGR-2.3-SERVER: "20,000 hashes/day per account"). */
+export const DEFAULT_DISCOVERY_HASHES_PER_DAY = 20_000
+
 /** Every MSGR_* env key the server knows; any other MSGR_* key is a typo or a stale deploy and fails boot. */
-export const KNOWN_MSGR_KEYS: readonly string[] = ['MSGR_BUILD_SHA', 'MSGR_METRICS_ALLOW_CIDRS', 'MSGR_TEST_DATABASE_URL']
+export const KNOWN_MSGR_KEYS: readonly string[] = [
+  'MSGR_BUILD_SHA',
+  'MSGR_DESTINATION_SEAL_SECRET',
+  'MSGR_METRICS_ALLOW_CIDRS',
+  'MSGR_TEST_DATABASE_URL',
+]
 
 /** Config keys whose values are secret: excluded from configDigest and never echoed in an error. */
 export const SECRET_KEYS: readonly string[] = [
   'DATABASE_URL',
   'NUMBER_HASH_PEPPER',
+  'MSGR_DESTINATION_SEAL_SECRET',
   'TWILIO_AUTH_TOKEN',
   'APNS_KEY_P8',
   'FCM_SERVICE_ACCOUNT_JSON',
@@ -137,6 +165,13 @@ function positiveInt(key: string, raw: string): number {
     throw new ConfigError(key, 'must be a positive integer')
   }
   return value
+}
+
+// A tuning key that falls back to its ticket's default only when unset or empty;
+// a malformed value still fails boot.
+function positiveIntOr(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const raw = env[key]
+  return raw === undefined || raw === '' ? fallback : positiveInt(key, raw)
 }
 
 function httpUrl(key: string, raw: string): string {
@@ -291,9 +326,10 @@ function fcmConfig(env: NodeJS.ProcessEnv): FcmConfig | undefined {
 /**
  * Parse the whole config from an env object, failing closed: the first missing,
  * malformed or unknown key throws a ConfigError naming it. No required key is
- * ever defaulted; only three tuning keys fall back when UNSET: PORT (8080),
- * BUNDLE_FETCH_PER_MIN (60) and USERNAME_LOOKUP_PER_MIN (30), each its
- * ticket's stated default. A malformed value for any of them still fails boot.
+ * ever defaulted; only the tuning keys fall back when UNSET: PORT (8080),
+ * BUNDLE_FETCH_PER_MIN (60), USERNAME_LOOKUP_PER_MIN (30),
+ * DISCOVERY_LOOKUPS_PER_MIN (2) and DISCOVERY_HASHES_PER_DAY (20,000), each
+ * its ticket's stated default. A malformed value for any of them still fails boot.
  * The optional MSGR_METRICS_ALLOW_CIDRS is the empty allow list when unset,
  * which keeps /metrics closed.
  */
@@ -320,6 +356,18 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ? DEFAULT_USERNAME_LOOKUP_PER_MIN
     : positiveInt('USERNAME_LOOKUP_PER_MIN', rawLookup)
 
+  const discoveryLookupsPerMin = positiveIntOr(env, 'DISCOVERY_LOOKUPS_PER_MIN', DEFAULT_DISCOVERY_LOOKUPS_PER_MIN)
+  const discoveryHashesPerDay = positiveIntOr(env, 'DISCOVERY_HASHES_PER_DAY', DEFAULT_DISCOVERY_HASHES_PER_DAY)
+
+  const numberHashPepper = required(env, 'NUMBER_HASH_PEPPER')
+  const destinationSealSecret = required(env, 'MSGR_DESTINATION_SEAL_SECRET')
+  // The pepper is served to every authenticated device (MSGR-2.3-SERVER); a seal
+  // keyed by the same value would let any of them open registration_sessions'
+  // sealed destinations. The message never echoes either value.
+  if (destinationSealSecret === numberHashPepper) {
+    throw new ConfigError('MSGR_DESTINATION_SEAL_SECRET', 'must differ from NUMBER_HASH_PEPPER')
+  }
+
   const verificationSender = sender('VERIFICATION_SENDER', required(env, 'VERIFICATION_SENDER'))
 
   return {
@@ -331,8 +379,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
     bundleFetchPerMin,
     usernameLookupPerMin,
-    // Secret: required() never echoes a value, and configDigest never reads this field.
-    numberHashPepper: required(env, 'NUMBER_HASH_PEPPER'),
+    discoveryLookupsPerMin,
+    discoveryHashesPerDay,
+    // Secrets: required() never echoes a value, and configDigest never reads these fields.
+    numberHashPepper,
+    destinationSealSecret,
     metricsAllowCidrs: cidrList('MSGR_METRICS_ALLOW_CIDRS', env['MSGR_METRICS_ALLOW_CIDRS']),
     // Fail closed only for the sender that needs them: a 'log' deploy must not be
     // forced to carry Twilio credentials, and a 'twilio' deploy must not boot without them.
@@ -371,12 +422,14 @@ export function loadConfigOrReport(
 /**
  * SHA-256 (hex) over a canonical JSON of the NON-secret config keys. Served by
  * the unauthenticated GET /healthz, so no SECRET_KEYS entry (DATABASE_URL,
- * NUMBER_HASH_PEPPER) may ever feed it.
+ * NUMBER_HASH_PEPPER, MSGR_DESTINATION_SEAL_SECRET) may ever feed it.
  */
 export function configDigest(config: Config): string {
   const publicView = {
     ARGON2_MEMORY_KIB: config.argon2MemoryKib,
     BUNDLE_FETCH_PER_MIN: config.bundleFetchPerMin,
+    DISCOVERY_HASHES_PER_DAY: config.discoveryHashesPerDay,
+    DISCOVERY_LOOKUPS_PER_MIN: config.discoveryLookupsPerMin,
     MSGR_BUILD_SHA: config.buildSha,
     MSGR_METRICS_ALLOW_CIDRS: config.metricsAllowCidrs,
     PORT: config.port,

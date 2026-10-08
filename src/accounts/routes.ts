@@ -16,9 +16,10 @@ const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchem
 const noContent = { type: 'null' } as const
 
 /**
- * The authenticated account routes (MSGR-1.4): PUT and DELETE
- * /v1/accounts/registration-lock. Register them only inside the scope that
- * installs device auth and the rate limiter (buildApp does).
+ * The authenticated account routes: PUT and DELETE
+ * /v1/accounts/registration-lock (MSGR-1.4) and PUT
+ * /v1/accounts/discoverability (MSGR-2.3-SERVER). Register them only inside
+ * the scope that installs device auth and the rate limiter (buildApp does).
  */
 export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRouteDeps): void {
   scope.put<{ Body: { pin: string } }>(
@@ -51,6 +52,27 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
     },
     async (request, reply) => {
       await deps.accounts.clearLock(authenticatedDevice(request).aci)
+      return reply.status(204).send()
+    },
+  )
+
+  scope.put<{ Body: { byNumber: boolean } }>(
+    `${API_PREFIX}/accounts/discoverability`,
+    {
+      schema: {
+        querystring: noQuery,
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['byNumber'],
+          // coerceTypes is off (app.ts), so "false" or 0 is a 400, never a silent opt-in.
+          properties: { byNumber: { type: 'boolean' } },
+        },
+        response: { 204: noContent, ...authedErrors },
+      },
+    },
+    async (request, reply) => {
+      await deps.accounts.setDiscoverability(authenticatedDevice(request).aci, request.body.byNumber)
       return reply.status(204).send()
     },
   )
