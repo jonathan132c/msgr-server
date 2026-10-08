@@ -170,6 +170,20 @@ export class AccountStore {
   }
 
   /**
+   * Set whether the account can be found by its number_hash through
+   * POST /v1/discovery/numbers (MSGR-2.3-SERVER). The 0001 column defaults to
+   * true, so an account that never called this is discoverable. False when
+   * the account is gone.
+   */
+  async setDiscoverability(aci: string, byNumber: boolean): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'UPDATE accounts SET discoverable_by_number = $2 WHERE aci = $1',
+      [aci, byNumber],
+    )
+    return rowCount === 1
+  }
+
+  /**
    * Check a device credential. An unknown account or device is verified
    * against a dummy hash of the same Argon2id cost, so it takes the same time
    * as a wrong password and the two cannot be told apart by latency.

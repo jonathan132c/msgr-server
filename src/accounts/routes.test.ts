@@ -13,6 +13,7 @@ const DB_SUITE = 'account routes and device auth (database: MSGR_TEST_DATABASE_U
 announceDbSkip(DB_SUITE)
 
 const LOCK = '/v1/accounts/registration-lock'
+const DISCOVERABILITY = '/v1/accounts/discoverability'
 const PASSWORD = 'device-password-0123456789abcdef'
 const UNKNOWN_ACI = '0b9e1c2d-3f4a-4b5c-8d6e-7f8091a2b3c4'
 
@@ -25,6 +26,7 @@ interface ErrorBody {
 const AUTHENTICATED_ROUTES: ReadonlyArray<Pick<InjectOptions, 'method' | 'url' | 'payload'>> = [
   { method: 'PUT', url: LOCK, payload: { pin: '1234' } },
   { method: 'DELETE', url: LOCK },
+  { method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: false } },
 ]
 
 function basic(aci: string, deviceId: number, password: string): string {
@@ -99,6 +101,19 @@ describe('authenticated routes: wiring, auth and rate limit before any database 
     const res = await app.inject({ method: 'PUT', url: LOCK, payload: { pin: '1234', extra: true } })
     expect(res.statusCode).toBe(400)
   })
+
+  it.each([
+    ['a string', { byNumber: 'false' }],
+    ['a number', { byNumber: 0 }],
+    ['null', { byNumber: null }],
+    ['a missing byNumber', {}],
+    ['an unknown key', { byNumber: true, extra: true }],
+  ])('rejects PUT /v1/accounts/discoverability with %s as 400 VALIDATION_FAILED', async (_what, payload) => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    const res = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
+  })
 })
 
 describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
@@ -160,6 +175,28 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const del = await app.inject({ method: 'DELETE', url: LOCK, headers: { authorization } })
     expect(del.statusCode).toBe(204)
     expect(await lockState(aci)).toEqual({ locked: false, stamped: false })
+  })
+
+  it('PUT /v1/accounts/discoverability persists byNumber on the caller\'s account only (MSGR-2.3-SERVER)', async () => {
+    const aci = await account('+15550600002')
+    const other = await account('+15550600003')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    const authorization = basic(aci, 1, PASSWORD)
+    const flag = async (who: string): Promise<boolean | undefined> => {
+      const { rows } = await pool.query<{ d: boolean }>('SELECT discoverable_by_number AS d FROM accounts WHERE aci = $1', [who])
+      return rows[0]?.d
+    }
+    expect(await flag(aci)).toBe(true)
+
+    const off = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: false }, headers: { authorization } })
+    expect(off.statusCode).toBe(204)
+    expect(off.body).toBe('')
+    expect(await flag(aci)).toBe(false)
+    expect(await flag(other)).toBe(true)
+
+    const on = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: true }, headers: { authorization } })
+    expect(on.statusCode).toBe(204)
+    expect(await flag(aci)).toBe(true)
   })
 
   it('AC4: a wrong password answers every authenticated route with a body identical to the unknown-account case', async () => {

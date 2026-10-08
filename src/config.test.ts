@@ -1,6 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { ConfigError, DEFAULT_BUNDLE_FETCH_PER_MIN, DEFAULT_USERNAME_LOOKUP_PER_MIN, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
+import {
+  ConfigError,
+  DEFAULT_BUNDLE_FETCH_PER_MIN,
+  DEFAULT_DISCOVERY_HASHES_PER_DAY,
+  DEFAULT_DISCOVERY_LOOKUPS_PER_MIN,
+  DEFAULT_USERNAME_LOOKUP_PER_MIN,
+  SECRET_KEYS,
+  configDigest,
+  loadConfig,
+  loadConfigOrReport,
+} from './config.js'
 import { buildSha } from './version.js'
 import { apnsTestEnv, fcmTestEnv, testPushKeys } from './testing/fixtures.js'
 
@@ -15,7 +25,10 @@ const valid: NodeJS.ProcessEnv = {
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '30',
   USERNAME_LOOKUP_PER_MIN: '20',
+  DISCOVERY_LOOKUPS_PER_MIN: '3',
+  DISCOVERY_HASHES_PER_DAY: '5000',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
+  MSGR_DESTINATION_SEAL_SECRET: 'test-seal-secret-not-a-real-secret',
 }
 
 function without(key: string): NodeJS.ProcessEnv {
@@ -45,7 +58,10 @@ describe('loadConfig', () => {
       rateLimitPerMin: 60,
       bundleFetchPerMin: 30,
       usernameLookupPerMin: 20,
+      discoveryLookupsPerMin: 3,
+      discoveryHashesPerDay: 5000,
       numberHashPepper: 'test-pepper-not-a-real-secret',
+      destinationSealSecret: 'test-seal-secret-not-a-real-secret',
       metricsAllowCidrs: [],
       buildSha,
     })
@@ -67,6 +83,25 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...valid, USERNAME_LOOKUP_PER_MIN: '' }).usernameLookupPerMin).toBe(30)
   })
 
+  it('defaults DISCOVERY_LOOKUPS_PER_MIN to 2 and DISCOVERY_HASHES_PER_DAY to 20,000 when unset or empty (ticket MSGR-2.3-SERVER)', () => {
+    expect(DEFAULT_DISCOVERY_LOOKUPS_PER_MIN).toBe(2)
+    expect(DEFAULT_DISCOVERY_HASHES_PER_DAY).toBe(20_000)
+    const unset = without('DISCOVERY_LOOKUPS_PER_MIN')
+    delete unset['DISCOVERY_HASHES_PER_DAY']
+    expect(loadConfig(unset).discoveryLookupsPerMin).toBe(2)
+    expect(loadConfig(unset).discoveryHashesPerDay).toBe(20_000)
+    const empty = loadConfig({ ...valid, DISCOVERY_LOOKUPS_PER_MIN: '', DISCOVERY_HASHES_PER_DAY: '' })
+    expect(empty.discoveryLookupsPerMin).toBe(2)
+    expect(empty.discoveryHashesPerDay).toBe(20_000)
+  })
+
+  it('fails closed when MSGR_DESTINATION_SEAL_SECRET equals the servable NUMBER_HASH_PEPPER, echoing neither', () => {
+    const err = errorOf({ ...valid, MSGR_DESTINATION_SEAL_SECRET: 'test-pepper-not-a-real-secret' })
+    expect(err.key).toBe('MSGR_DESTINATION_SEAL_SECRET')
+    expect(err.message).toContain('NUMBER_HASH_PEPPER')
+    expect(err.message).not.toContain('test-pepper-not-a-real-secret')
+  })
+
   it('accepts the known MSGR_BUILD_SHA key', () => {
     expect(() => loadConfig({ ...valid, MSGR_BUILD_SHA: 'abc1234' })).not.toThrow()
   })
@@ -78,6 +113,7 @@ describe('loadConfig', () => {
     'ARGON2_MEMORY_KIB',
     'RATE_LIMIT_PER_MIN',
     'NUMBER_HASH_PEPPER',
+    'MSGR_DESTINATION_SEAL_SECRET',
   ])(
     'fails closed naming %s when it is missing — never a default',
     (key) => {
@@ -117,6 +153,10 @@ describe('loadConfig', () => {
     ['BUNDLE_FETCH_PER_MIN', 'sixty'],
     ['USERNAME_LOOKUP_PER_MIN', '0'],
     ['USERNAME_LOOKUP_PER_MIN', 'thirty'],
+    ['DISCOVERY_LOOKUPS_PER_MIN', '0'],
+    ['DISCOVERY_LOOKUPS_PER_MIN', 'two'],
+    ['DISCOVERY_HASHES_PER_DAY', '-5'],
+    ['DISCOVERY_HASHES_PER_DAY', '20k'],
     ['DATABASE_URL', 'mysql://u:p@h/db'],
   ])('rejects a malformed %s (%s) by name', (key, value) => {
     expect(errorOf({ ...valid, [key]: value }).message).toContain(key)
@@ -309,10 +349,16 @@ describe('configDigest', () => {
     expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
   })
 
-  it('lists NUMBER_HASH_PEPPER, TWILIO_AUTH_TOKEN and the two push credentials among the SECRET_KEYS', () => {
+  it('excludes the secret MSGR_DESTINATION_SEAL_SECRET', () => {
+    const other = { ...valid, MSGR_DESTINATION_SEAL_SECRET: 'a-different-seal-secret' }
+    expect(configDigest(loadConfig(other))).toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('lists NUMBER_HASH_PEPPER, the seal secret, TWILIO_AUTH_TOKEN and the two push credentials among the SECRET_KEYS', () => {
     expect(SECRET_KEYS).toEqual([
       'DATABASE_URL',
       'NUMBER_HASH_PEPPER',
+      'MSGR_DESTINATION_SEAL_SECRET',
       'TWILIO_AUTH_TOKEN',
       'APNS_KEY_P8',
       'FCM_SERVICE_ACCOUNT_JSON',
@@ -349,6 +395,14 @@ describe('configDigest', () => {
 
   it('covers USERNAME_LOOKUP_PER_MIN (a non-secret tuning key)', () => {
     const other = { ...valid, USERNAME_LOOKUP_PER_MIN: '31' }
+    expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
+  })
+
+  it.each([
+    ['DISCOVERY_LOOKUPS_PER_MIN', '4'],
+    ['DISCOVERY_HASHES_PER_DAY', '5001'],
+  ])('covers %s (a non-secret tuning key)', (key, value) => {
+    const other = { ...valid, [key]: value }
     expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
   })
 })

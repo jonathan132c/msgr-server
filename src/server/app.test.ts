@@ -13,6 +13,7 @@ const config = loadConfig({
   ARGON2_MEMORY_KIB: '65536',
   RATE_LIMIT_PER_MIN: '60',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
+  MSGR_DESTINATION_SEAL_SECRET: 'test-seal-secret-not-a-real-secret',
 })
 
 let app: FastifyInstance | undefined
@@ -171,6 +172,39 @@ describe('structured logging', () => {
     const requestLines = capture.lines().filter((l) => l['reqId'] !== undefined)
     expect(requestLines.length).toBeGreaterThanOrEqual(4)
     for (const line of requestLines) expect(line['reqId']).toBe(reqId)
+  })
+})
+
+describe('log redaction of contact-discovery fields (MSGR-2.3-SERVER)', () => {
+  it('redacts pepper, hashes and numberHash wherever a handler logs them', async () => {
+    const capture = new LogCapture()
+    app = buildApp(config, { logStream: capture })
+    app.post(
+      '/discover',
+      {
+        schema: {
+          body: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['hashes'],
+            properties: { hashes: { type: 'array', items: { type: 'string' } } },
+          },
+        },
+      },
+      async (request) => {
+        request.log.info({ body: request.body, pepper: 'pepper-leak-1', match: { numberHash: 'hash-leak-2' } }, 'handling discover')
+        return { ok: true }
+      },
+    )
+    const res = await app.inject({ method: 'POST', url: '/discover', payload: { hashes: ['hash-leak-3'] } })
+    expect(res.statusCode).toBe(200)
+
+    const handled = await capture.waitFor('handling discover', (l) => l['msg'] === 'handling discover')
+    expect(handled['pepper']).toBe('[Redacted]')
+    expect(handled['body']).toEqual({ hashes: '[Redacted]' })
+    expect(handled['match']).toEqual({ numberHash: '[Redacted]' })
+    const all = capture.raw.join('\n')
+    for (const leak of ['pepper-leak-1', 'hash-leak-2', 'hash-leak-3']) expect(all).not.toContain(leak)
   })
 })
 

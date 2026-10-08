@@ -193,6 +193,20 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(result.kind).toBe('registered')
   })
 
+  it('setDiscoverability: a new account is discoverable by number, and the flag round-trips (MSGR-2.3-SERVER)', async () => {
+    const aci = await registered('+15550400011')
+    const flag = async (): Promise<boolean | undefined> => {
+      const { rows } = await pool.query<{ d: boolean }>('SELECT discoverable_by_number AS d FROM accounts WHERE aci = $1', [aci])
+      return rows[0]?.d
+    }
+    expect(await flag()).toBe(true)
+    expect(await store.setDiscoverability(aci, false)).toBe(true)
+    expect(await flag()).toBe(false)
+    expect(await store.setDiscoverability(aci, true)).toBe(true)
+    expect(await flag()).toBe(true)
+    expect(await store.setDiscoverability(randomUUID(), false)).toBe(false)
+  })
+
   it('verifyDevice accepts only the right password for an existing device', async () => {
     const aci = await registered('+15550400009')
     expect(await store.verifyDevice(aci, 1, PASSWORD)).toEqual({ kind: 'ok' })
