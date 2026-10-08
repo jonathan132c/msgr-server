@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto'
+import Fastify from 'fastify'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE } from '../auth/device-auth.js'
+import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE, installDeviceAuth } from '../auth/device-auth.js'
+import type { DeviceVerifier } from '../auth/device-auth.js'
 import { hashCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
-import { AccountStore } from './account-store.js'
+import { AccountStore, PRIMARY_DEVICE_ID } from './account-store.js'
+import type { DeleteAccountResult, DeviceCheck } from './account-store.js'
+import { registerAccountRoutes } from './routes.js'
 
 const DB_SUITE = 'account routes and device auth (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -122,6 +126,74 @@ describe('authenticated routes: wiring, auth and rate limit before any database 
     const res = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload })
     expect(res.statusCode).toBe(400)
     expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
+  })
+})
+
+describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
+  const ACI = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+
+  /** Accepts device 1 of ACI with PASSWORD; the route under test is all that matters here. */
+  const verifier: DeviceVerifier = {
+    async verifyDevice(aci: string, deviceId: number, password: string): Promise<DeviceCheck> {
+      return aci === ACI && deviceId === PRIMARY_DEVICE_ID && password === PASSWORD ? { kind: 'ok' } : { kind: 'unauthorized' }
+    },
+    async touchLastSeen(): Promise<boolean> {
+      return true
+    },
+  }
+
+  /** A bare app with real device auth and the account routes over a deleteAccount that answers `result`. */
+  function appDeleting(result: DeleteAccountResult, logs: LogCapture) {
+    const deleted: string[] = []
+    let closed!: (aci: string) => void
+    const socketsClosed = new Promise<string>((resolve) => {
+      closed = resolve
+    })
+    const built = Fastify({ logger: { level: 'info', stream: logs } })
+    void built.register(async (scope) => {
+      installDeviceAuth(scope, verifier)
+      registerAccountRoutes(scope, {
+        accounts: {
+          setLock: async () => true,
+          clearLock: async () => true,
+          setDiscoverability: async () => true,
+          deleteAccount: async (aci: string) => {
+            deleted.push(aci)
+            return result
+          },
+        },
+        connections: { closeAccount: (aci: string) => closed(aci) },
+      })
+    })
+    return { app: built, deleted, socketsClosed }
+  }
+
+  const accountDeleted = (line: Record<string, unknown>) => line['msg'] === 'account deleted'
+
+  it('MSGR-11.1: a delete that lost the concurrent-delete race (not-found) logs no "account deleted", still 204 and closes the sockets', async () => {
+    const logs = new LogCapture()
+    const harness = appDeleting({ kind: 'not-found' }, logs)
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    // The 204 proves the request reached deleteAccount (a 401 would also log nothing).
+    expect(res.statusCode).toBe(204)
+    expect(harness.deleted).toEqual([ACI])
+    // Unchanged by the fix: the sockets are still closed after the response.
+    expect(await harness.socketsClosed).toBe(ACI)
+    // The info line is emitted synchronously before reply.send, so it would already be here.
+    expect(logs.lines().filter(accountDeleted)).toEqual([])
+  })
+
+  it('MSGR-11.1: a delete that erased the account logs "account deleted" with the aci', async () => {
+    const logs = new LogCapture()
+    const harness = appDeleting({ kind: 'deleted' }, logs)
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    const line = await logs.waitFor('account deleted', accountDeleted)
+    expect(line['aci']).toBe(ACI)
+    expect(await harness.socketsClosed).toBe(ACI)
+    expect(logs.lines().filter(accountDeleted)).toHaveLength(1)
   })
 })
 

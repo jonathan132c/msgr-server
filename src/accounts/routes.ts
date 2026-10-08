@@ -76,9 +76,13 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
       if (deviceId !== PRIMARY_DEVICE_ID) {
         return sendError(request, reply, 403, 'FORBIDDEN', 'only the primary device can delete the account')
       }
-      await deps.accounts.deleteAccount(aci)
-      // The event and the aci only: the number is never logged, not even hashed.
-      request.log.info({ aci }, 'account deleted')
+      const result = await deps.accounts.deleteAccount(aci)
+      // Only the request that erased the row logs the event: 'not-found' is the
+      // loser of a concurrent delete, and logging it would count one erasure twice.
+      if (result.kind === 'deleted') {
+        // The event and the aci only: the number is never logged, not even hashed.
+        request.log.info({ aci }, 'account deleted')
+      }
       // 204 first, then the sockets: closing them before the response is
       // flushed could let the caller see its socket drop before the 204 arrives.
       // 'close', not 'finish': it follows 'finish' and also fires when the caller
