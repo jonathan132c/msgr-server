@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DAY_MS, DailyBudgets } from './daily-budget.js'
 import { MAX_TRACKED_BUCKETS } from './rate-limit.js'
 
@@ -54,5 +54,24 @@ describe('DailyBudgets', () => {
     budgets.take('newcomer', 1)
     expect(budgets.size).toBe(2)
     expect(budgets.take('today', 1).allowed).toBe(false)
+  })
+
+  it('scans the map at most once per UTC day once the bound is reached, since same-day counters never become prunable', () => {
+    const clock = fakeClock()
+    const budgets = new DailyBudgets(1, clock.now)
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) budgets.take(`today-${i}`, 1)
+    // Observe the full-map scan itself: prune is private, so spy on the prototype.
+    const prune = vi.spyOn(DailyBudgets.prototype as unknown as { prune: (today: number) => void }, 'prune')
+    try {
+      for (let i = 0; i < 5; i += 1) expect(budgets.take(`late-${i}`, 1).allowed).toBe(true)
+      expect(prune).toHaveBeenCalledTimes(1)
+      expect(budgets.size).toBe(MAX_TRACKED_BUCKETS + 5)
+      clock.advance(DAY_MS)
+      budgets.take('tomorrow', 1)
+      expect(prune).toHaveBeenCalledTimes(2)
+      expect(budgets.size).toBe(1)
+    } finally {
+      prune.mockRestore()
+    }
   })
 })

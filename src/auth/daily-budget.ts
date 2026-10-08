@@ -21,6 +21,8 @@ interface Spend {
  */
 export class DailyBudgets {
   private readonly spent = new Map<string, Spend>()
+  /** The UTC day of the last prune; NaN until the first one. */
+  private prunedDay = Number.NaN
 
   constructor(
     private readonly perDay: number,
@@ -33,7 +35,7 @@ export class DailyBudgets {
     const day = Math.floor(now / DAY_MS)
     let spend = this.spent.get(key)
     if (spend === undefined) {
-      if (this.spent.size >= MAX_TRACKED_BUCKETS) this.prune(day)
+      if (this.spent.size >= MAX_TRACKED_BUCKETS && this.prunedDay !== day) this.prune(day)
       spend = { day, used: 0 }
       this.spent.set(key, spend)
     } else if (spend.day !== day) {
@@ -58,8 +60,13 @@ export class DailyBudgets {
     return this.spent.size
   }
 
-  // A counter from an earlier day is already reset in effect.
+  // A counter from an earlier day is already reset in effect. After one prune
+  // every remaining counter is stamped today and cannot become prunable until
+  // the next UTC midnight, so scanning again the same day would free nothing:
+  // prune at most once per day (the bound is soft within a day, as TokenBuckets'
+  // is within a minute).
   private prune(today: number): void {
+    this.prunedDay = today
     for (const [key, spend] of this.spent) {
       if (spend.day !== today) this.spent.delete(key)
     }
