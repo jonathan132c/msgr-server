@@ -14,7 +14,7 @@ import { DeliveryMetrics, MetricsRegistry } from '../metrics/registry.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
-import { CLOSE_REPLACED, ConnectionRegistry, MAX_IN_FLIGHT, installWebsocketDelivery } from './websocket.js'
+import { CLOSE_ACCOUNT_DELETED, CLOSE_REPLACED, ConnectionRegistry, MAX_IN_FLIGHT, installWebsocketDelivery } from './websocket.js'
 
 const DB_SUITE = 'websocket delivery (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -282,6 +282,24 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     clients.push(client)
     return client
   }
+
+  it('closeAccount closes every device socket of that account with 4401 and leaves other accounts connected', async () => {
+    const port = await fakeApp()
+    const other = '0d4e5f60-7182-4394-a5b6-c7d8e9f0a1b2'
+    const one = track(await open(port, basic(aci, 1, PASSWORD)))
+    const two = track(await open(port, basic(aci, 2, PASSWORD)))
+    const bystander = track(await open(port, basic(other, 1, PASSWORD)))
+    await capture.waitFor('three sockets registered', () => connections.size === 3)
+
+    // Upper case on purpose: acis are keyed lowercase, so the match must not depend on the caller's casing.
+    connections.closeAccount(aci.toUpperCase(), CLOSE_ACCOUNT_DELETED, 'account deleted')
+    expect(connections.has(aci, 1)).toBe(false)
+    expect(connections.has(aci, 2)).toBe(false)
+    expect(connections.has(other, 1)).toBe(true)
+    expect((await within('device 1 close', 5000, one.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
+    expect((await within('device 2 close', 5000, two.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
+    expect(bystander.socket.readyState).toBe(WebSocket.OPEN)
+  })
 
   it('pauses at MAX_IN_FLIGHT unacked frames and resumes one frame per ack', async () => {
     const port = await fakeApp()
@@ -580,6 +598,34 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     await h.capture.waitFor('cross-device ack', (l) => l['msg'] === 'websocket ack processed' && l['deleted'] === false)
     const { rows: kept } = await pool.query('SELECT 1 FROM messages WHERE destination_aci = $1 AND destination_device_id = 1', [recipient])
     expect(kept).toHaveLength(1)
+  })
+
+  it('MSGR-2.10 AC4: DELETE /v1/accounts/me answers 204, then every socket of the account sees close 4401 (registry as buildApp wires it)', async () => {
+    // No opts.connections, exactly as main.ts builds the app: the registry the
+    // account route closes through must be buildApp's own, the one the upgrade
+    // handler fills. A test injecting its own registry would pass even if the
+    // route were wired to a different one.
+    const capture = new LogCapture()
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), { logStream: capture, accounts: { pool } })
+    const port = await listen(app)
+    const doomed = await account({ 1: 101, 2: 102 })
+    const bystanderAci = await account({ 1: 201 })
+    const one = track(await open(port, basic(doomed, 1, PASSWORD)))
+    const two = track(await open(port, basic(doomed, 2, PASSWORD)))
+    const bystander = track(await open(port, basic(bystanderAci, 1, PASSWORD)))
+    await capture.waitFor('three sockets connected', () => capture.lines().filter((l) => l['msg'] === 'websocket connected').length === 3)
+
+    const res = await fetch(`http://127.0.0.1:${port}/v1/accounts/me`, {
+      method: 'DELETE',
+      headers: { authorization: basic(doomed, 1, PASSWORD) },
+    })
+    expect(res.status).toBe(204)
+    expect(await res.text()).toBe('')
+    expect((await within('device 1 sees the close', 5000, one.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
+    expect((await within('device 2 sees the close', 5000, two.closed)).code).toBe(CLOSE_ACCOUNT_DELETED)
+    expect(bystander.socket.readyState).toBe(WebSocket.OPEN)
+    const { rows } = await pool.query('SELECT 1 FROM accounts WHERE aci = $1', [doomed])
+    expect(rows).toEqual([])
   })
 
   function track(client: TestClient): TestClient {

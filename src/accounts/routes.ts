@@ -1,11 +1,16 @@
 import type { FastifyInstance } from 'fastify'
 import { authenticatedDevice } from '../auth/device-auth.js'
-import { API_PREFIX, errorSchema, noQuery, rateLimitedSchema } from '../server/http.js'
+import { CLOSE_ACCOUNT_DELETED } from '../delivery/websocket.js'
+import type { ConnectionRegistry } from '../delivery/websocket.js'
+import { API_PREFIX, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
+import { PRIMARY_DEVICE_ID } from './account-store.js'
 import type { AccountStore } from './account-store.js'
 
 /** What the account routes need from the composition root. */
 export interface AccountRouteDeps {
-  readonly accounts: AccountStore
+  readonly accounts: Pick<AccountStore, 'setLock' | 'clearLock' | 'deleteAccount'>
+  /** The live delivery sockets (MSGR-1.7); account deletion closes the account's sockets through it. */
+  readonly connections: Pick<ConnectionRegistry, 'closeAccount'>
 }
 
 /** registrationLock.pin / the lock PIN: 4-8 digits from the clients, bounded loosely here so Argon2id input stays small. */
@@ -16,8 +21,9 @@ const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchem
 const noContent = { type: 'null' } as const
 
 /**
- * The authenticated account routes (MSGR-1.4): PUT and DELETE
- * /v1/accounts/registration-lock. Register them only inside the scope that
+ * The authenticated account routes: PUT and DELETE
+ * /v1/accounts/registration-lock (MSGR-1.4) and DELETE /v1/accounts/me
+ * (MSGR-2.10). Register them only inside the scope that
  * installs device auth and the rate limiter (buildApp does).
  */
 export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRouteDeps): void {
@@ -51,6 +57,35 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
     },
     async (request, reply) => {
       await deps.accounts.clearLock(authenticatedDevice(request).aci)
+      return reply.status(204).send()
+    },
+  )
+
+  // Primary device only: a linked device must not be able to erase the account
+  // it was linked to. The 403 answers before any write.
+  scope.delete(
+    `${API_PREFIX}/accounts/me`,
+    {
+      schema: {
+        querystring: noQuery,
+        response: { 204: noContent, ...authedErrors, 403: errorSchema },
+      },
+    },
+    async (request, reply) => {
+      const { aci, deviceId } = authenticatedDevice(request)
+      if (deviceId !== PRIMARY_DEVICE_ID) {
+        return sendError(request, reply, 403, 'FORBIDDEN', 'only the primary device can delete the account')
+      }
+      await deps.accounts.deleteAccount(aci)
+      // The event and the aci only: the number is never logged, not even hashed.
+      request.log.info({ aci }, 'account deleted')
+      // 204 first, then the sockets: closing them before the response is
+      // flushed could let the caller see its socket drop before the 204 arrives.
+      // 'close', not 'finish': it follows 'finish' and also fires when the caller
+      // hangs up early, and the account is gone either way.
+      reply.raw.once('close', () => {
+        deps.connections.closeAccount(aci, CLOSE_ACCOUNT_DELETED, 'account deleted')
+      })
       return reply.status(204).send()
     },
   )

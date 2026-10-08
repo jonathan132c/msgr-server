@@ -24,6 +24,9 @@ export const WEBSOCKET_PATHS: readonly string[] = ['/v1/websocket', '/websocket'
 /** Close code sent to a device's older socket when a newer one connects (ticket MSGR-1.7). */
 export const CLOSE_REPLACED = 4409
 
+/** Close code sent to every socket of an account that DELETE /v1/accounts/me just erased (ticket MSGR-2.10). */
+export const CLOSE_ACCOUNT_DELETED = 4401
+
 /** Server ping interval in ms (ticket MSGR-1.7: "heartbeat ping every 30 s"). */
 export const HEARTBEAT_INTERVAL_MS = 30_000
 
@@ -218,6 +221,21 @@ export class ConnectionRegistry {
       connection.socket.close(code, reason)
     }
     this.live.clear()
+  }
+
+  /**
+   * Close every live socket of one account (all its devices) with code and
+   * stop their delivery. Account deletion (MSGR-2.10) calls it after the 204,
+   * so a deleted account keeps no socket that could still be fed.
+   */
+  closeAccount(aci: string, code: number, reason = ''): void {
+    const prefix = `${aci.toLowerCase()}.`
+    for (const [key, connection] of [...this.live.entries()]) {
+      if (!key.startsWith(prefix)) continue
+      connection.stop()
+      connection.socket.close(code, reason)
+      this.live.delete(key)
+    }
   }
 
   /** @internal Track a new connection, replacing (and closing) the device's previous one. */

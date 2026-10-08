@@ -214,4 +214,49 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     )
     expect(rows[0]?.fresh).toBe(true)
   })
+
+  it('MSGR-2.10 AC2: deleteAccount frees the number, and registering it again creates a fresh account with a new aci', async () => {
+    const first = await registered('+15550400020')
+    await store.setLock(first, '1234')
+    expect(await store.deleteAccount(first)).toEqual({ kind: 'deleted' })
+    expect(await count('accounts', first)).toBe(0)
+    expect(await count('identity_keys', first)).toBe(0)
+
+    // No PIN: the deleted account's registration lock went with it.
+    const again = await store.register(registration(await insertVerifiedSession(pool, '+15550400020')))
+    expect(again).toMatchObject({ kind: 'registered', deviceId: PRIMARY_DEVICE_ID })
+    if (again.kind !== 'registered') return
+    expect(again.aci).not.toBe(first)
+    expect(await count('accounts', again.aci)).toBe(1)
+    expect(await count('devices', again.aci)).toBe(1)
+    expect(await count('accounts', first)).toBe(0)
+  })
+
+  it('deleteAccount deletes envelopes queued FOR the account but not ones it sent, and leaves other accounts alone', async () => {
+    const leaver = await registered('+15550400021')
+    const other = await registered('+15550400022')
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id, type, content, expires_at)
+       VALUES ($1, $2, 1, $3, 1, 1, '\\x00', now() + interval '1 day'), ($4, $3, 1, $2, 1, 1, '\\x00', now() + interval '1 day')`,
+      [randomUUID(), leaver, other, randomUUID()],
+    )
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted' })
+    expect(await count('messages', leaver, 'destination_aci')).toBe(0)
+    expect(await count('messages', other, 'destination_aci')).toBe(1)
+    expect(await count('accounts', other)).toBe(1)
+    expect(await count('devices', other)).toBe(1)
+  })
+
+  it('deleteAccount of an account that is already gone is not-found and changes nothing', async () => {
+    const aci = await registered('+15550400023')
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'not-found' })
+    expect(await store.deleteAccount(randomUUID())).toEqual({ kind: 'not-found' })
+  })
+
+  it('two concurrent deletes of one account: exactly one deletes, the other is not-found', async () => {
+    const aci = await registered('+15550400024')
+    const results = await Promise.all([store.deleteAccount(aci), store.deleteAccount(aci)])
+    expect(results.map((r) => r.kind).sort()).toEqual(['deleted', 'not-found'])
+  })
 })
