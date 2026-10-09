@@ -186,6 +186,34 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(got.kind === 'found' ? got.group.members.map((m) => m.aci) : []).not.toContain(d)
   })
 
+  it('patch: a pending caller cannot bump the revision with a no-op, and every refusal reads the same', async () => {
+    const a = await account()
+    const b = await account()
+    const d = await account()
+    const g = await created(a, [{ aci: b, role: 'member' }])
+    await pool.query(`INSERT INTO group_members (group_id, aci, role) VALUES ($1, $2, 'pending')`, [g, d])
+    const same = { kind: 'forbidden', reason: 'a pending joiner may only remove itself' }
+    expect(await groups.patch(g, d, { revision: 1, inviteLinkApproval: false })).toEqual(same)
+    // Naming an absent aci, a present aci, or changing a present aci's role: one reason, so no roster probe.
+    expect(await groups.patch(g, d, { revision: 1, members: [{ aci: randomUUID(), role: 'member' }] })).toEqual(same)
+    expect(await groups.patch(g, d, { revision: 1, members: [{ aci: b, role: 'member' }] })).toEqual(same)
+    expect(await groups.patch(g, d, { revision: 1, members: [{ aci: b, role: 'admin' }] })).toEqual(same)
+    const { rows } = await pool.query<{ revision: number }>('SELECT revision FROM groups WHERE id = $1', [g])
+    expect(rows[0]?.revision).toBe(1)
+  })
+
+  it('patch: a member echoing the current permissions is invalid and the revision is unchanged', async () => {
+    const a = await account()
+    const b = await account()
+    const g = await created(a, [{ aci: b, role: 'member' }])
+    expect(await groups.patch(g, b, { revision: 1, permissions: OPEN }))
+      .toEqual({ kind: 'invalid', reason: 'the change leaves the group as it is' })
+    expect(await groups.patch(g, b, { revision: 1, members: [{ aci: a, role: 'admin' }, { aci: b, role: 'member' }], inviteLinkApproval: false }))
+      .toEqual({ kind: 'invalid', reason: 'the change leaves the group as it is' })
+    const { rows } = await pool.query<{ revision: number }>('SELECT revision FROM groups WHERE id = $1', [g])
+    expect(rows[0]?.revision).toBe(1)
+  })
+
   it('two group sends over overlapping rosters, many at once, all settle without a deadlock', async () => {
     const members = await Promise.all(Array.from({ length: 12 }, () => account()))
     const [a, b] = [members[0] ?? '', members[1] ?? '']

@@ -277,16 +277,26 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(both.statusCode).toBe(409)
   })
 
-  it('MSGR-6.1 AC3: a 3-member group\'s batch to all 5 member devices stores 5 envelopes; a removed member gets none of the next', async () => {
-    // A sends from its only device, which the 1:1 rule leaves out of the
-    // expected set (addressing it is "extra"); B has 3 devices and C has 2, so
-    // "all 5 devices" is every member device a batch can address.
+  it('a PATCH that leaves the group as it is answers 400 and keeps the revision', async () => {
+    app = appWith()
+    const a = await account()
+    const b = await account()
+    const g = await create(a, [{ aci: b, role: 'member' }])
+    const res = await inject('PATCH', `${GROUPS}/${g}`, b, { revision: 1, permissions: OPEN, inviteLinkApproval: false })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
+    expect(await revision(g)).toBe(1)
+  })
+
+  it('MSGR-6.1 AC3: a 3-member group with 5 devices total and a batch addressing all 5 stores 5 envelopes; a removed member gets none of the next', async () => {
+    // A sends from its only device; addressing the sending device is optional
+    // (leaving it out is valid too), so "all 5 devices" includes A's own.
     app = appWith()
     const a = await account({ 1: 11 })
-    const b = await account({ 1: 21, 2: 22, 3: 23 })
+    const b = await account({ 1: 21, 2: 22 })
     const c = await account({ 1: 31, 2: 32 })
     const g = await create(a, [{ aci: b, role: 'member' }, { aci: c, role: 'member' }])
-    const all: [string, number, number][] = [[b, 1, 21], [b, 2, 22], [b, 3, 23], [c, 1, 31], [c, 2, 32]]
+    const all: [string, number, number][] = [[a, 1, 11], [b, 1, 21], [b, 2, 22], [c, 1, 31], [c, 2, 32]]
 
     const sent = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(all))
     expect(sent.statusCode, sent.body).toBe(200)
@@ -298,6 +308,11 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(items[0]?.groupId).toBe(g)
     expect(items[0]?.sourceAci).toBe(a)
 
+    // Control: the same batch without the sending device is valid as well.
+    const withoutSender = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(all.slice(1)))
+    expect(withoutSender.statusCode, withoutSender.body).toBe(200)
+    expect(await groupRows(g)).toBe(9)
+
     // A removes C.
     const removed = await inject('PATCH', `${GROUPS}/${g}`, a, { revision: 1, members: [{ aci: a, role: 'admin' }, { aci: b, role: 'member' }] })
     expect(removed.statusCode).toBe(200)
@@ -307,12 +322,12 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const mismatch = stale.json() as { missingDevices: Address[], extraDevices: Address[] }
     expect(mismatch.missingDevices).toEqual([])
     expect(mismatch.extraDevices).toEqual(sorted([{ aci: c, deviceId: 1 }, { aci: c, deviceId: 2 }]))
-    expect(await groupRows(g)).toBe(5)
+    expect(await groupRows(g)).toBe(9)
 
     const next = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(all.slice(0, 3)))
     expect(next.statusCode).toBe(200)
     expect(await groupRows(g, b)).toBe(6)
-    expect(await groupRows(g, c)).toBe(2)
+    expect(await groupRows(g, c)).toBe(4)
   })
 
   it('a group batch answers 404, 403 for a non-member, 409 for a missing device and 410 for a stale registration id', async () => {

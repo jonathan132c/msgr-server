@@ -179,6 +179,18 @@ function satisfies(role: GroupRole | undefined, level: PermissionLevel): boolean
   return role === 'member' && level === 'members'
 }
 
+/**
+ * Whether a pending caller's change is exactly "remove me": no other field, and
+ * a members list echoing every other row with its current role.
+ */
+function removesOnlySelf(current: Map<string, GroupRole>, callerAci: string, change: GroupChange): boolean {
+  if (change.permissions !== undefined || change.stateCiphertext !== undefined || change.inviteLinkApproval !== undefined) return false
+  const members = change.members
+  if (members === undefined || members.length !== current.size - 1) return false
+  if (new Set(members.map((m) => m.aci)).size !== members.length) return false
+  return members.every((m) => m.aci !== callerAci && current.get(m.aci) === m.role)
+}
+
 function byAddress(a: MailboxAddress, b: MailboxAddress): number {
   return a.aci < b.aci ? -1 : a.aci > b.aci ? 1 : a.deviceId - b.deviceId
 }
@@ -280,11 +292,16 @@ export class GroupStore {
    * - adding an aci needs addMembers (and admin to add it as an admin);
    * - promoting, demoting, approving a pending join, rejecting another's
    *   pending join, or removing anyone else needs admin;
-   * - removing yourself is always allowed (a pending caller may do only that);
+   * - removing yourself is always allowed;
    * - changing permissions or inviteLinkApproval needs admin;
    * - stateCiphertext needs editInfo.
-   * A roster with active members but no admin is invalid. The revision goes up
-   * by one; when no active member remains the group is deleted.
+   * A pending caller may only remove itself: any other change is refused with
+   * one fixed reason before the members are looked at, so a pending joiner can
+   * neither bump the revision nor probe who is on the roster. A change that
+   * leaves the group as it is (no roster, permission, inviteLinkApproval or
+   * state change) is invalid and writes nothing. A roster with active members
+   * but no admin is invalid. The revision goes up by one; when no active
+   * member remains the group is deleted.
    */
   async patch(groupId: string, callerAci: string, change: GroupChange): Promise<PatchGroupResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -295,6 +312,9 @@ export class GroupStore {
       const callerRole = current.get(callerAci)
       if (callerRole === undefined) return { kind: 'forbidden', reason: 'not a member of this group' }
       if (change.revision !== row.revision) return { kind: 'revision-mismatch', revision: row.revision }
+      if (callerRole === 'pending' && !removesOnlySelf(current, callerAci, change)) {
+        return { kind: 'forbidden', reason: 'a pending joiner may only remove itself' }
+      }
 
       const permissions = permissionsOf(row)
       const isAdmin = callerRole === 'admin'
@@ -331,6 +351,11 @@ export class GroupStore {
       if (change.stateCiphertext !== undefined && !satisfies(callerRole, permissions.editInfo)) {
         return { kind: 'forbidden', reason: 'editing group state needs editInfo' }
       }
+      const changesSomething = added.length > 0 || removed.length > 0 || changed.length > 0
+        || (change.permissions !== undefined && GROUP_PERMISSION_KEYS.some((k) => change.permissions?.[k] !== permissions[k]))
+        || (change.inviteLinkApproval !== undefined && change.inviteLinkApproval !== row.invite_link_approval)
+        || (change.stateCiphertext !== undefined && !change.stateCiphertext.equals(row.state_ciphertext))
+      if (!changesSomething) return { kind: 'invalid', reason: 'the change leaves the group as it is' }
       const roles = [...next.values()]
       const active = roles.filter((role) => role !== 'pending').length
       if (active > 0 && !roles.includes('admin')) return { kind: 'invalid', reason: 'a group with members needs at least one admin' }
@@ -446,9 +471,10 @@ export class GroupStore {
 
   /**
    * PUT /groups/{id}/messages: the 1:1 mailbox rules (MSGR-1.6) computed over
-   * the whole roster. The batch must address exactly every device of every
-   * active member except the sending device (missing/extra wins over stale);
-   * pending joiners are not members for fan-out. Each envelope is stored
+   * the whole roster. The batch must address every device of every active
+   * member; the sending device is optional (leaving it out or addressing it
+   * are both valid), and anything else is extra (missing/extra wins over
+   * stale); pending joiners are not members for fan-out. Each envelope is stored
    * tagged with the group id. A recipient that has blocked the sender
    * (MSGR-2.5) is dropped silently, after every check, so the reply never
    * tells the sender who blocked it.
@@ -516,21 +542,26 @@ export class GroupStore {
         [members],
       )
       const expected = new Map<string, { aci: string, deviceId: number, registrationId: number }>()
+      const optional = new Map<string, { aci: string, deviceId: number, registrationId: number }>()
       for (const device of devices) {
-        if (device.aci === batch.sourceAci && device.device_id === batch.sourceDeviceId) continue
-        expected.set(addressKey(device.aci, device.device_id), { aci: device.aci, deviceId: device.device_id, registrationId: device.registration_id })
+        const record = { aci: device.aci, deviceId: device.device_id, registrationId: device.registration_id }
+        const sending = device.aci === batch.sourceAci && device.device_id === batch.sourceDeviceId
+        ;(sending ? optional : expected).set(addressKey(device.aci, device.device_id), record)
       }
       const submitted = new Map(batch.messages.map((m) => [addressKey(m.destinationAci, m.destinationDeviceId), m]))
       const missingDevices = [...expected].filter(([key]) => !submitted.has(key)).map(([, d]) => ({ aci: d.aci, deviceId: d.deviceId }))
       const extraDevices = [...submitted]
-        .filter(([key]) => !expected.has(key))
+        .filter(([key]) => !expected.has(key) && !optional.has(key))
         .map(([, m]) => ({ aci: m.destinationAci, deviceId: m.destinationDeviceId }))
         .sort(byAddress)
       if (missingDevices.length > 0 || extraDevices.length > 0) {
         return { kind: 'device-mismatch', missingDevices, extraDevices }
       }
       const staleDevices = batch.messages
-        .filter((m) => expected.get(addressKey(m.destinationAci, m.destinationDeviceId))?.registrationId !== m.destinationRegistrationId)
+        .filter((m) => {
+          const key = addressKey(m.destinationAci, m.destinationDeviceId)
+          return (expected.get(key) ?? optional.get(key))?.registrationId !== m.destinationRegistrationId
+        })
         .map((m) => ({ aci: m.destinationAci, deviceId: m.destinationDeviceId }))
         .sort(byAddress)
       if (staleDevices.length > 0) return { kind: 'stale-devices', staleDevices }
