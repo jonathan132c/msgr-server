@@ -201,6 +201,15 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.map((c) => c.name)).not.toContain('code')
     expect(columns.map((c) => c.name)).not.toContain('link_code')
   })
+
+  it('adds blocks holding only (blocker_aci, blocked_aci) pairs and a timestamp (0011, MSGR-2.5)', async () => {
+    const columns = (await repoColumns()).filter((c) => c.table === 'blocks')
+    expect(columns).toEqual([
+      { table: 'blocks', name: 'blocker_aci', type: 'uuid' },
+      { table: 'blocks', name: 'blocked_aci', type: 'uuid' },
+      { table: 'blocks', name: 'created_at', type: 'timestamptz' },
+    ])
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
@@ -307,6 +316,30 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
     const { rows } = await pool.query('SELECT 1 FROM username_links WHERE aci = $1', [aci])
     expect(rows).toEqual([])
+  })
+
+  it('keeps one row per block pair, refuses a self-block, cascades with the blocker but not the blocked (0011)', async () => {
+    const blocker = '3c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    const blocked = '2c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    const other = '1c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x06'), ($2, '\\x07'), ($3, '\\x08')`, [blocker, blocked, other])
+    const block = (a: string, b: string) => pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2)', [a, b])
+    // blocked_aci has no foreign key: any well-formed aci may be blocked.
+    await block(blocker, '0c3f2a0e-1b2c-4d5e-8f90-123456789abc')
+    await block(blocker, blocked)
+    await block(other, blocker)
+    await expect(block(blocker, blocked)).rejects.toThrow(/blocks_pkey/)
+    await expect(block(blocker, blocker)).rejects.toThrow(/blocks_not_self/)
+    // Deleting the blocked account leaves the rows naming it (deleteAccount removes them explicitly).
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [blocked])
+    const { rows: naming } = await pool.query('SELECT 1 FROM blocks WHERE blocked_aci = $1', [blocked])
+    expect(naming).toHaveLength(1)
+    // Deleting the blocker cascades to every block it holds, and only those.
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [blocker])
+    const { rows: held } = await pool.query('SELECT 1 FROM blocks WHERE blocker_aci = $1', [blocker])
+    expect(held).toEqual([])
+    const { rows: others } = await pool.query('SELECT 1 FROM blocks WHERE blocker_aci = $1', [other])
+    expect(others).toHaveLength(1)
   })
 
   it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {

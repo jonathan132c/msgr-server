@@ -262,6 +262,29 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await count('devices', other)).toBe(1)
   })
 
+  it('MSGR-2.5 AC4: deleteAccount leaves no block row naming the account, in either direction, and keeps others\' blocks', async () => {
+    const a = await registered('+15550400025')
+    const b = await registered('+15550400026')
+    const c = randomUUID()
+    await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2), ($2, $1), ($2, $3)', [a, b, c])
+    expect(await store.deleteAccount(a)).toEqual({ kind: 'deleted' })
+    const { rows } = await pool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM blocks WHERE blocker_aci = $1 OR blocked_aci = $1',
+      [a],
+    )
+    expect(rows[0]?.n).toBe(0)
+    expect(await count('blocks', b, 'blocker_aci')).toBe(1)
+    expect(await count('blocks', c, 'blocked_aci')).toBe(1)
+  })
+
+  it('MSGR-2.5: re-registration keeps the account\'s blocks, for its new primary device to sync', async () => {
+    const a = await registered('+15550400027')
+    const b = randomUUID()
+    await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2)', [a, b])
+    expect(await registered('+15550400027')).toBe(a)
+    expect(await count('blocks', a, 'blocker_aci')).toBe(1)
+  })
+
   it('deleteAccount of an account that is already gone is not-found and changes nothing', async () => {
     const aci = await registered('+15550400023')
     expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKeys: [] })
