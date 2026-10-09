@@ -53,6 +53,29 @@ export interface FcmConfig {
   readonly tokenUri: string
 }
 
+/** The OBJECT_STORE_* keys: any one set makes all of them required (MSGR-2.2-SERVER avatars). */
+export const OBJECT_STORE_KEYS: readonly string[] = [
+  'OBJECT_STORE_ENDPOINT',
+  'OBJECT_STORE_REGION',
+  'OBJECT_STORE_BUCKET',
+  'OBJECT_STORE_ACCESS_KEY_ID',
+  'OBJECT_STORE_SECRET_ACCESS_KEY',
+]
+
+/** An S3-compatible object store (AWS S3, MinIO, R2, ...) addressed path-style; present only when the OBJECT_STORE_* keys are set. */
+export interface ObjectStoreConfig {
+  /** OBJECT_STORE_ENDPOINT: the store's http(s) origin, e.g. https://s3.eu-west-1.amazonaws.com. */
+  readonly endpoint: string
+  /** OBJECT_STORE_REGION: the SigV4 signing region, e.g. eu-west-1 (us-east-1 for most S3-compatibles). */
+  readonly region: string
+  /** OBJECT_STORE_BUCKET: the bucket avatars live in. */
+  readonly bucket: string
+  /** OBJECT_STORE_ACCESS_KEY_ID: the access key the presigned URLs are issued under. */
+  readonly accessKeyId: string
+  /** OBJECT_STORE_SECRET_ACCESS_KEY: the SigV4 signing secret. SECRET — never logged or digested. */
+  readonly secretAccessKey: string
+}
+
 /** The OAuth token endpoint a service-account JSON without token_uri uses. */
 export const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
@@ -106,6 +129,8 @@ export interface Config {
   readonly apns?: ApnsConfig
   /** FCM_SERVICE_ACCOUNT_JSON: present when set; absent means no FCM sender. */
   readonly fcm?: FcmConfig
+  /** OBJECT_STORE_*: present when any OBJECT_STORE_* key is set (then all are required); absent means avatar uploads are refused. */
+  readonly objectStore?: ObjectStoreConfig
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -141,6 +166,7 @@ export const SECRET_KEYS: readonly string[] = [
   'TWILIO_AUTH_TOKEN',
   'APNS_KEY_P8',
   'FCM_SERVICE_ACCOUNT_JSON',
+  'OBJECT_STORE_SECRET_ACCESS_KEY',
 ]
 
 /** Thrown for any missing, malformed or unknown config key; the message always names the key. */
@@ -293,6 +319,36 @@ function apnsConfig(env: NodeJS.ProcessEnv): ApnsConfig | undefined {
   }
 }
 
+/**
+ * Object-store credentials, or undefined when no OBJECT_STORE_* key is set.
+ * Like APNs, a partial set is a half-provisioned deploy (it would boot and then
+ * fail every avatar upload), so it fails boot naming every missing key.
+ */
+function objectStoreConfig(env: NodeJS.ProcessEnv): ObjectStoreConfig | undefined {
+  if (!OBJECT_STORE_KEYS.some((key) => isSet(env, key))) return undefined
+  const missing = OBJECT_STORE_KEYS.filter((key) => !isSet(env, key))
+  if (missing.length > 0) {
+    throw new ConfigError(missing.join(', '), 'is required when any OBJECT_STORE_* key is set')
+  }
+  const bucket = required(env, 'OBJECT_STORE_BUCKET')
+  // Path-style addressing puts the bucket in the URL path, so it must be one plain segment.
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw new ConfigError('OBJECT_STORE_BUCKET', 'must be an S3 bucket name (3-63 of a-z, 0-9, . and -)')
+  }
+  const endpoint = httpUrl('OBJECT_STORE_ENDPOINT', required(env, 'OBJECT_STORE_ENDPOINT'))
+  if (new URL(endpoint).search !== '' || new URL(endpoint).hash !== '') {
+    throw new ConfigError('OBJECT_STORE_ENDPOINT', 'must be an origin without a query or fragment')
+  }
+  return {
+    endpoint,
+    region: required(env, 'OBJECT_STORE_REGION'),
+    bucket,
+    accessKeyId: required(env, 'OBJECT_STORE_ACCESS_KEY_ID'),
+    // Secret: required() never echoes a value, and configDigest never reads this field.
+    secretAccessKey: required(env, 'OBJECT_STORE_SECRET_ACCESS_KEY'),
+  }
+}
+
 function jsonString(record: Record<string, unknown>, field: string): string | undefined {
   const value = record[field]
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
@@ -400,6 +456,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // must be configured completely (MSGR-1.8: config fails closed).
     ...optional('apns', apnsConfig(env)),
     ...optional('fcm', fcmConfig(env)),
+    // Optional like the push providers: without it the profile routes still work
+    // and only an avatar upload is refused (503), never silently dropped.
+    ...optional('objectStore', objectStoreConfig(env)),
     buildSha,
   }
 }
@@ -446,6 +505,15 @@ export function configDigest(config: Config): string {
     USERNAME_LINK_RESOLVE_PER_MIN: config.usernameLinkResolvePerMin,
     USERNAME_LOOKUP_PER_MIN: config.usernameLookupPerMin,
     VERIFICATION_SENDER: config.verificationSender,
+    // Only when configured, so a deploy without an object store keeps its digest.
+    ...(config.objectStore === undefined
+      ? {}
+      : {
+          OBJECT_STORE_ACCESS_KEY_ID: config.objectStore.accessKeyId,
+          OBJECT_STORE_BUCKET: config.objectStore.bucket,
+          OBJECT_STORE_ENDPOINT: config.objectStore.endpoint,
+          OBJECT_STORE_REGION: config.objectStore.region,
+        }),
   }
   return createHash('sha256').update(JSON.stringify(publicView)).digest('hex')
 }

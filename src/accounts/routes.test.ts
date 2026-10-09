@@ -8,6 +8,7 @@ import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE, installDeviceAuth } from '../a
 import type { DeviceVerifier } from '../auth/device-auth.js'
 import { hashCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
+import { InMemoryObjectStore } from '../profiles/object-store.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
@@ -143,8 +144,9 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
   }
 
   /** A bare app with real device auth and the account routes over a deleteAccount that answers `result`. */
-  function appDeleting(result: DeleteAccountResult, logs: LogCapture) {
+  function appDeleting(result: DeleteAccountResult, logs: LogCapture, deleteObject: (key: string) => Promise<void> = async () => undefined) {
     const deleted: string[] = []
+    const objectsDeleted: string[] = []
     let closed!: (aci: string) => void
     const socketsClosed = new Promise<string>((resolve) => {
       closed = resolve
@@ -163,9 +165,15 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
           },
         },
         connections: { closeAccount: (aci: string) => closed(aci) },
+        objects: {
+          deleteObject: async (key: string) => {
+            objectsDeleted.push(key)
+            await deleteObject(key)
+          },
+        },
       })
     })
-    return { app: built, deleted, socketsClosed }
+    return { app: built, deleted, objectsDeleted, socketsClosed }
   }
 
   const accountDeleted = (line: Record<string, unknown>) => line['msg'] === 'account deleted'
@@ -186,7 +194,7 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
 
   it('MSGR-11.1: a delete that erased the account logs "account deleted" with the aci', async () => {
     const logs = new LogCapture()
-    const harness = appDeleting({ kind: 'deleted' }, logs)
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [] }, logs)
     app = harness.app
     const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
     expect(res.statusCode).toBe(204)
@@ -194,6 +202,38 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
     expect(line['aci']).toBe(ACI)
     expect(await harness.socketsClosed).toBe(ACI)
     expect(logs.lines().filter(accountDeleted)).toHaveLength(1)
+    // No avatar: the object store is not called.
+    expect(harness.objectsDeleted).toEqual([])
+  })
+
+  const AVATAR = `avatars/${ACI}/AAAAAAAAAAAAAAAAAAAAAA`
+
+  it('MSGR-2.2-SERVER: a delete whose profile had an avatar deletes that object before the 204', async () => {
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [AVATAR] }, new LogCapture())
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    expect(harness.objectsDeleted).toEqual([AVATAR])
+  })
+
+  it('MSGR-2.2-SERVER: a failed object delete still answers 204 (the rows are gone) and logs the orphaned key', async () => {
+    const logs = new LogCapture()
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [AVATAR] }, logs, async () => {
+      throw new Error('store down')
+    })
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    const line = await logs.waitFor('avatar object delete failed', (l) => l['msg'] === 'avatar object delete failed')
+    expect(line['avatarKey']).toBe(AVATAR)
+  })
+
+  it('MSGR-2.2-SERVER: the loser of a concurrent delete (not-found) deletes no object', async () => {
+    const harness = appDeleting({ kind: 'not-found' }, new LogCapture())
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    expect(harness.objectsDeleted).toEqual([])
   })
 })
 
@@ -201,6 +241,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   const schema = 'msgr_test_account_routes'
   let pool: Pool
   let store: AccountStore
+  let objects: InMemoryObjectStore
 
   beforeAll(async () => {
     await resetSchema(schema)
@@ -214,7 +255,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
+    objects = new InMemoryObjectStore()
   })
 
   async function account(e164: string): Promise<string> {
@@ -356,6 +398,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     ['messages', 'destination_aci'],
     ['push_tokens', 'aci'],
     ['username_reservations', 'aci'],
+    ['profiles', 'aci'],
   ]
 
   async function rowCounts(aci: string): Promise<Record<string, number>> {
@@ -370,7 +413,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   /**
    * The AC1 account: device 1 (registered) and device 2, a key of every prekey
    * kind on both, 10 queued envelopes, a push token, a confirmed username and a
-   * pending reservation. Returns the username's lookup path.
+   * pending reservation, and (MSGR-2.2-SERVER) a profile whose avatar object
+   * was uploaded to `objects`. Returns the username's lookup path.
    */
   async function fullyPopulated(aci: string): Promise<string> {
     const passwordHash = await hashCode(PASSWORD, Number(TEST_ENV['ARGON2_MEMORY_KIB']))
@@ -396,14 +440,27 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(confirmed?.statusCode).toBe(204)
     // A second reserve leaves a pending reservation row beside the confirmed username.
     expect((await app?.inject({ method: 'PUT', url: '/v1/accounts/username/reserve', payload: { nickname: 'leaving' }, headers: { authorization } }))?.statusCode).toBe(200)
+    const avatar = Buffer.from('encrypted-avatar-bytes')
+    const upload = await app?.inject({ method: 'POST', url: '/v1/profile/avatar/upload-url', payload: { contentLength: avatar.length }, headers: { authorization } })
+    expect(upload?.statusCode).toBe(200)
+    const { avatarKey, uploadUrl } = upload?.json() as { avatarKey: string, uploadUrl: string }
+    expect(objects.putViaUploadUrl(uploadUrl, avatar)).toBe('stored')
+    const profile = await app?.inject({
+      method: 'PUT',
+      url: '/v1/profile',
+      payload: { nameCiphertext: 'bmFtZQ==', aboutCiphertext: 'YWJvdXQ=', avatarKey },
+      headers: { authorization },
+    })
+    expect(profile?.statusCode).toBe(204)
+    expect(objects.keys()).toEqual([avatarKey])
     return `/v1/accounts/username/${createHash('sha256').update(username).digest('hex')}`
   }
 
-  it('MSGR-2.10 AC1: device 1 deleting the account erases every row of it and its username hash looks up 404', async () => {
+  it('MSGR-2.10 AC1 / MSGR-2.2-SERVER AC5: device 1 deleting the account erases every row of it (profile included), its avatar object, and its username hash looks up 404', async () => {
     const aci = await account('+15550600010')
     const caller = await account('+15550600011')
     const capture = new LogCapture()
-    app = buildApp(testConfig(), { logStream: capture, accounts: { pool } })
+    app = buildApp(testConfig(), { logStream: capture, accounts: { pool }, objectStore: objects })
     const lookupPath = await fullyPopulated(aci)
     expect(await rowCounts(aci)).toEqual({
       accounts: 1,
@@ -416,6 +473,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       messages: 10,
       push_tokens: 1,
       username_reservations: 1,
+      profiles: 1,
     })
     expect((await app.inject({ method: 'GET', url: lookupPath, headers: { authorization: basic(caller, 1, PASSWORD) } })).statusCode).toBe(200)
 
@@ -423,6 +481,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(res.statusCode).toBe(204)
     expect(res.body).toBe('')
     expect(Object.values(await rowCounts(aci)).every((n) => n === 0), JSON.stringify(await rowCounts(aci))).toBe(true)
+    // The avatar object went with the profile row (deleted before the 204).
+    expect(objects.keys()).toEqual([])
 
     const lookup = await app.inject({ method: 'GET', url: lookupPath, headers: { authorization: basic(caller, 1, PASSWORD) } })
     expect(lookup.statusCode).toBe(404)
@@ -437,9 +497,41 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect((await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(aci, 1, PASSWORD) } })).statusCode).toBe(401)
   })
 
+  it('MSGR-2.2-SERVER: an avatar object re-uploaded through a still-live URL after account deletion is deleted again once the URL is dead', async () => {
+    const aci = await account('+15550600013')
+    const other = await account('+15550600014')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool }, objectStore: objects })
+    const authorization = basic(aci, 1, PASSWORD)
+    const issue = async (who: string, bytes: Buffer): Promise<{ avatarKey: string, uploadUrl: string }> => {
+      const res = await app?.inject({ method: 'POST', url: '/v1/profile/avatar/upload-url', payload: { contentLength: bytes.length }, headers: { authorization: basic(who, 1, PASSWORD) } })
+      expect(res?.statusCode).toBe(200)
+      return res?.json() as { avatarKey: string, uploadUrl: string }
+    }
+    const avatar = Buffer.from('encrypted-avatar-bytes')
+    const claimed = await issue(aci, avatar)
+    expect(objects.putViaUploadUrl(claimed.uploadUrl, avatar)).toBe('stored')
+    const profile = await app.inject({ method: 'PUT', url: '/v1/profile', payload: { nameCiphertext: 'bmFtZQ==', aboutCiphertext: 'YWJvdXQ=', avatarKey: claimed.avatarKey }, headers: { authorization } })
+    expect(profile.statusCode).toBe(204)
+    const pending = await issue(aci, avatar)
+    expect(objects.putViaUploadUrl(pending.uploadUrl, avatar)).toBe('stored')
+
+    expect((await app.inject({ method: 'DELETE', url: ME, headers: { authorization } })).statusCode).toBe(204)
+    expect(objects.keys()).toEqual([])
+    // Both URLs are still valid: the objects come back with no row left to track them.
+    for (const { uploadUrl } of [claimed, pending]) expect(objects.putViaUploadUrl(uploadUrl, avatar)).toBe('stored')
+    expect(objects.keys()).toHaveLength(2)
+
+    await pool.query(`UPDATE avatar_deletions SET delete_after = now() - interval '1 second'`)
+    // Any account's upload-url call runs the deferred re-deletes.
+    await issue(other, avatar)
+    expect(objects.keys()).toEqual([])
+    const { rows } = await pool.query('SELECT 1 FROM avatar_deletions')
+    expect(rows).toEqual([])
+  })
+
   it('MSGR-2.10 AC3: device 2 calling DELETE /v1/accounts/me is 403 and nothing is deleted', async () => {
     const aci = await account('+15550600012')
-    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool }, objectStore: objects })
     await fullyPopulated(aci)
     const before = await rowCounts(aci)
     const { rows: usernameBefore } = await pool.query('SELECT username, username_hash FROM accounts WHERE aci = $1', [aci])
@@ -452,5 +544,6 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await rowCounts(aci)).toEqual(before)
     const { rows: usernameAfter } = await pool.query('SELECT username, username_hash FROM accounts WHERE aci = $1', [aci])
     expect(usernameAfter).toEqual(usernameBefore)
+    expect(objects.keys()).toHaveLength(1)
   })
 })

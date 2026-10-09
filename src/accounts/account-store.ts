@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { hashCode, verifyCode } from '../crypto/code-hash.js'
 import { withTransaction } from '../db/pool.js'
+import { recordAvatarDeletions } from '../profiles/profile-store.js'
 import { claimVerifiedSession, markSessionConsumed, spendSessionAttempt } from '../registration/session-store.js'
 import type { ClaimResult } from '../registration/session-store.js'
 
@@ -39,8 +40,16 @@ export type RegisterResult =
   | { readonly kind: 'lock-wrong-pin', readonly timeRemainingMs: number }
   | Exclude<ClaimResult, { readonly kind: 'claimable' }>
 
-/** deleteAccount's outcome: 'not-found' when the account was already gone (a concurrent delete). */
-export type DeleteAccountResult = { readonly kind: 'deleted' } | { readonly kind: 'not-found' }
+/**
+ * deleteAccount's outcome: 'not-found' when the account was already gone (a
+ * concurrent delete). 'deleted' carries every avatar object key the account
+ * owned (MSGR-2.2-SERVER): its profile's avatar plus each issued-but-unclaimed
+ * upload, which the caller deletes from the object store after the commit
+ * (each also has a deferred re-delete recorded, see deleteAccount).
+ */
+export type DeleteAccountResult =
+  | { readonly kind: 'deleted', readonly avatarKeys: readonly string[] }
+  | { readonly kind: 'not-found' }
 
 export type DeviceCheck ={ readonly kind: 'ok' } | { readonly kind: 'unauthorized' }
 
@@ -157,7 +166,12 @@ export class AccountStore {
    * DELETE /v1/accounts/me (MSGR-2.10): erase every server record of the
    * account in one transaction. Deleting the accounts row cascades to its
    * devices (and through them every prekey table and push_tokens), its
-   * identity key and its username reservation; the username and its hash are
+   * identity key, its username reservation, its profile and its unclaimed
+   * avatar uploads (MSGR-2.2-SERVER, whose object keys are read first and
+   * returned: the object store is outside this transaction, and each gets a
+   * deferred re-delete row in avatar_deletions, which has no foreign key and
+   * so outlives the cascade, because an upload URL for it may still be live
+   * and re-create the object after the caller deletes it); the username and its hash are
    * columns of that row, and so is the UNIQUE number_hash, which is therefore
    * free for an immediate re-registration (as a fresh aci). messages has no
    * foreign key, so every envelope queued FOR the account is deleted
@@ -187,12 +201,25 @@ export class AccountStore {
       await tx.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_ACCOUNT, numberHash.toString('hex')])
       const { rows: locked } = await tx.query('SELECT 1 FROM accounts WHERE aci = $1 FOR UPDATE', [aci])
       if (locked.length === 0) return { kind: 'not-found' }
+      // Stable under the FOR UPDATE above: a profile write or an upload-url
+      // issue locks this accounts row first (ProfileStore.upsertProfile,
+      // issueAvatarUpload), so none can add or swap a key in between. A sweep
+      // may remove an expired upload row concurrently; it deletes that object
+      // itself, and deleting it twice is harmless.
+      const { rows: avatars } = await tx.query<{ avatar_key: string }>(
+        `SELECT avatar_key FROM profiles WHERE aci = $1 AND avatar_key IS NOT NULL
+         UNION
+         SELECT avatar_key FROM avatar_uploads WHERE aci = $1`,
+        [aci],
+      )
+      const avatarKeys = avatars.map((row) => row.avatar_key).sort()
+      await recordAvatarDeletions(tx, avatarKeys)
       await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
       await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
       // MSGR-2.5: blocks the account HOLDS went with the accounts row (0011's
       // cascade); blocks NAMING it have no foreign key, so they go here.
       await tx.query('DELETE FROM blocks WHERE blocked_aci = $1', [aci])
-      return { kind: 'deleted' }
+      return { kind: 'deleted', avatarKeys }
     })
   }
 

@@ -26,6 +26,11 @@ const NUMBER_COLUMNS: Record<string, string> = {
 // Substrings that would name a raw phone number column.
 const RAW_NUMBER_WORDS = ['number', 'phone', 'e164', 'msisdn']
 
+// Column names that would hold a profile field in the clear (MSGR-2.2-SERVER):
+// the display name and about text are stored only as *_ciphertext under a
+// profile key the server never receives.
+const PLAINTEXT_PROFILE_COLUMNS = new Set(['name', 'display_name', 'given_name', 'family_name', 'profile_name', 'about', 'about_text', 'bio'])
+
 interface Column {
   table: string
   name: string
@@ -91,6 +96,12 @@ function rawNumberViolations(columns: readonly Column[]): string[] {
     .map((column) => `${column.table}.${column.name} (${column.type})`)
 }
 
+function plaintextProfileViolations(columns: readonly Column[]): string[] {
+  return columns
+    .filter((column) => PLAINTEXT_PROFILE_COLUMNS.has(column.name))
+    .map((column) => `${column.table}.${column.name} (${column.type})`)
+}
+
 async function repoColumns(): Promise<Column[]> {
   const dir = defaultMigrationsDir()
   const columns: Column[] = []
@@ -110,6 +121,14 @@ describe('declaredColumns', () => {
   it('catches a column added later by ALTER TABLE', () => {
     expect(rawNumberViolations(declaredColumns('ALTER TABLE accounts ADD COLUMN e164 text;'))).toEqual([
       'accounts.e164 (text)',
+    ])
+  })
+
+  it('finds a plaintext profile name or about column the guard must reject (MSGR-2.2-SERVER)', () => {
+    const columns = declaredColumns('CREATE TABLE profiles (aci uuid PRIMARY KEY, name text, name_ciphertext bytea);')
+    expect(plaintextProfileViolations(columns)).toEqual(['profiles.name (text)'])
+    expect(plaintextProfileViolations(declaredColumns('ALTER TABLE profiles ADD COLUMN about text;'))).toEqual([
+      'profiles.about (text)',
     ])
   })
 
@@ -139,6 +158,18 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns).toContainEqual({ table: 'username_reservations', name: 'token_hash', type: 'bytea' })
     // A raw reservation token column would let a leaked table confirm anyone's reservation.
     expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
+  })
+
+  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012)', async () => {
+    const all = await repoColumns()
+    expect(plaintextProfileViolations(all)).toEqual([])
+    expect(all.filter((c) => c.table === 'profiles')).toEqual([
+      { table: 'profiles', name: 'aci', type: 'uuid' },
+      { table: 'profiles', name: 'name_ciphertext', type: 'bytea' },
+      { table: 'profiles', name: 'about_ciphertext', type: 'bytea' },
+      { table: 'profiles', name: 'avatar_key', type: 'text' },
+      { table: 'profiles', name: 'updated_at', type: 'timestamptz' },
+    ])
   })
 
   it('adds push_tokens keyed one row per device, holding a token and its platform but no message metadata (0008)', async () => {
@@ -244,6 +275,29 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     await pool.query('DELETE FROM devices WHERE aci = $1', [aci])
     const { rows } = await pool.query('SELECT 1 FROM push_tokens WHERE aci = $1', [aci])
     expect(rows).toEqual([])
+  })
+
+  it('has no live plaintext profile column, caps each ciphertext at 4 KiB and cascades with the account (0012)', async () => {
+    const { rows } = await pool.query<{ table_name: string; column_name: string; udt_name: string }>(
+      'SELECT table_name, column_name, udt_name FROM information_schema.columns WHERE table_schema = $1',
+      [schema],
+    )
+    // schema_migrations.name is the runner's bookkeeping (a migration file name), not a profile field.
+    const columns = rows
+      .filter((row) => row.table_name !== 'schema_migrations')
+      .map((row) => ({ table: row.table_name, name: row.column_name, type: row.udt_name }))
+    expect(columns).toContainEqual({ table: 'profiles', name: 'name_ciphertext', type: 'bytea' })
+    expect(plaintextProfileViolations(columns)).toEqual([])
+
+    const aci = '5c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x04')`, [aci])
+    await expect(
+      pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext) VALUES ($1, $2, $3)', [aci, Buffer.alloc(4097), Buffer.alloc(1)]),
+    ).rejects.toThrow(/profiles_name_ciphertext_check/)
+    await pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext) VALUES ($1, $2, $3)', [aci, Buffer.alloc(4096), Buffer.alloc(1)])
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
+    const { rows: left } = await pool.query('SELECT 1 FROM profiles WHERE aci = $1', [aci])
+    expect(left).toEqual([])
   })
 
   it('keeps one 16-byte link per account, a unique link id, a bounded ciphertext, and cascades with the account (0009)', async () => {

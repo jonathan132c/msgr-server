@@ -323,6 +323,53 @@ describe('loadConfig: push providers (MSGR-1.8)', () => {
   })
 })
 
+const objectStoreEnv: NodeJS.ProcessEnv = {
+  OBJECT_STORE_ENDPOINT: 'https://s3.example.test',
+  OBJECT_STORE_REGION: 'eu-west-1',
+  OBJECT_STORE_BUCKET: 'msgr-avatars',
+  OBJECT_STORE_ACCESS_KEY_ID: 'AKIDEXAMPLE',
+  OBJECT_STORE_SECRET_ACCESS_KEY: 'object-store-secret-not-real',
+}
+
+describe('loadConfig: object store (MSGR-2.2-SERVER)', () => {
+  it('boots without an object store: the key is absent, not undefined', () => {
+    const config = loadConfig(valid)
+    expect('objectStore' in config).toBe(false)
+  })
+
+  it('parses a complete OBJECT_STORE_* block', () => {
+    expect(loadConfig({ ...valid, ...objectStoreEnv }).objectStore).toEqual({
+      endpoint: 'https://s3.example.test',
+      region: 'eu-west-1',
+      bucket: 'msgr-avatars',
+      accessKeyId: 'AKIDEXAMPLE',
+      secretAccessKey: 'object-store-secret-not-real',
+    })
+  })
+
+  it('names every missing OBJECT_STORE_* key when only some are set', () => {
+    expect(errorOf({ ...valid, OBJECT_STORE_BUCKET: 'msgr-avatars' }).key).toBe(
+      'OBJECT_STORE_ENDPOINT, OBJECT_STORE_REGION, OBJECT_STORE_ACCESS_KEY_ID, OBJECT_STORE_SECRET_ACCESS_KEY',
+    )
+  })
+
+  it('refuses a partial block without echoing the secret it was given', () => {
+    const err = errorOf({ ...valid, OBJECT_STORE_SECRET_ACCESS_KEY: 'very-secret-material' })
+    expect(err.message).toContain('OBJECT_STORE_ENDPOINT')
+    expect(err.message).not.toContain('very-secret-material')
+  })
+
+  it.each([
+    ['OBJECT_STORE_ENDPOINT', 'not a url'],
+    ['OBJECT_STORE_ENDPOINT', 'ftp://s3.example.test'],
+    ['OBJECT_STORE_ENDPOINT', 'https://s3.example.test/?x=1'],
+    ['OBJECT_STORE_BUCKET', 'Has/Slash'],
+    ['OBJECT_STORE_BUCKET', 'ab'],
+  ])('refuses a malformed %s (%s)', (key, value) => {
+    expect(errorOf({ ...valid, ...objectStoreEnv, [key]: value }).key).toBe(key)
+  })
+})
+
 describe('loadConfigOrReport', () => {
   it('reports APNS_KEY_P8 on stderr when APNS_TOPIC is set without it, so boot exits non-zero (AC5)', () => {
     const lines: string[] = []
@@ -373,7 +420,15 @@ describe('configDigest', () => {
       'TWILIO_AUTH_TOKEN',
       'APNS_KEY_P8',
       'FCM_SERVICE_ACCOUNT_JSON',
+      'OBJECT_STORE_SECRET_ACCESS_KEY',
     ])
+  })
+
+  it('excludes the secret OBJECT_STORE_SECRET_ACCESS_KEY but covers the rest of the block', () => {
+    const store = { ...valid, ...objectStoreEnv }
+    expect(configDigest(loadConfig({ ...store, OBJECT_STORE_SECRET_ACCESS_KEY: 'a-different-secret' }))).toBe(configDigest(loadConfig(store)))
+    expect(configDigest(loadConfig({ ...store, OBJECT_STORE_BUCKET: 'other-bucket' }))).not.toBe(configDigest(loadConfig(store)))
+    expect(configDigest(loadConfig(store))).not.toBe(configDigest(loadConfig(valid)))
   })
 
   it('excludes the secret push credentials APNS_KEY_P8 and FCM_SERVICE_ACCOUNT_JSON', () => {

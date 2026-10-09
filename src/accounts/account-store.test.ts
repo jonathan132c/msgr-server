@@ -3,6 +3,7 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashCode, verifyCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
+import { AVATAR_DELETION_DELAY_SECONDS } from '../profiles/profile-store.js'
 import { MAX_VERIFY_ATTEMPTS } from '../registration/session-store.js'
 import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { AccountStore, PRIMARY_DEVICE_ID, REGISTRATION_LOCK_DAYS } from './account-store.js'
@@ -36,7 +37,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
   })
 
   function registration(sessionId: string, extra: Partial<NewRegistration> = {}): NewRegistration {
@@ -232,7 +233,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   it('MSGR-2.10 AC2: deleteAccount frees the number, and registering it again creates a fresh account with a new aci', async () => {
     const first = await registered('+15550400020')
     await store.setLock(first, '1234')
-    expect(await store.deleteAccount(first)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(first)).toEqual({ kind: 'deleted', avatarKeys: [] })
     expect(await count('accounts', first)).toBe(0)
     expect(await count('identity_keys', first)).toBe(0)
 
@@ -254,7 +255,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
        VALUES ($1, $2, 1, $3, 1, 1, '\\x00', now() + interval '1 day'), ($4, $3, 1, $2, 1, 1, '\\x00', now() + interval '1 day')`,
       [randomUUID(), leaver, other, randomUUID()],
     )
-    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKeys: [] })
     expect(await count('messages', leaver, 'destination_aci')).toBe(0)
     expect(await count('messages', other, 'destination_aci')).toBe(1)
     expect(await count('accounts', other)).toBe(1)
@@ -266,7 +267,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const b = await registered('+15550400026')
     const c = randomUUID()
     await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2), ($2, $1), ($2, $3)', [a, b, c])
-    expect(await store.deleteAccount(a)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(a)).toEqual({ kind: 'deleted', avatarKeys: [] })
     const { rows } = await pool.query<{ n: number }>(
       'SELECT count(*)::int AS n FROM blocks WHERE blocker_aci = $1 OR blocked_aci = $1',
       [a],
@@ -286,9 +287,39 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
 
   it('deleteAccount of an account that is already gone is not-found and changes nothing', async () => {
     const aci = await registered('+15550400023')
-    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKeys: [] })
     expect(await store.deleteAccount(aci)).toEqual({ kind: 'not-found' })
     expect(await store.deleteAccount(randomUUID())).toEqual({ kind: 'not-found' })
+  })
+
+  it('MSGR-2.2-SERVER: deleteAccount erases the profile and unclaimed upload rows and returns every avatar key for the object-store delete', async () => {
+    const aci = await registered('+15550400025')
+    const other = await registered('+15550400026')
+    const avatarKey = `avatars/${aci}/AAAAAAAAAAAAAAAAAAAAAA`
+    const pendingKey = `avatars/${aci}/BBBBBBBBBBBBBBBBBBBBBB`
+    const otherPending = `avatars/${other}/CCCCCCCCCCCCCCCCCCCCCC`
+    await pool.query(
+      `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key) VALUES ($1, '\\x01', '\\x02', $2), ($3, '\\x03', '\\x04', NULL)`,
+      [aci, avatarKey, other],
+    )
+    await pool.query('INSERT INTO avatar_uploads (avatar_key, aci) VALUES ($1, $2), ($3, $4)', [pendingKey, aci, otherPending, other])
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKeys: [avatarKey, pendingKey] })
+    // Each key's upload URL may still be live, so each gets a deferred
+    // re-delete about 600 s out that survives the account cascade.
+    const { rows: deferred } = await pool.query<{ avatar_key: string, secs: number }>(
+      'SELECT avatar_key, round(extract(epoch FROM delete_after - now()))::int AS secs FROM avatar_deletions ORDER BY avatar_key',
+    )
+    expect(deferred.map((r) => r.avatar_key)).toEqual([avatarKey, pendingKey])
+    for (const { secs } of deferred) {
+      expect(secs).toBeGreaterThan(AVATAR_DELETION_DELAY_SECONDS - 30)
+      expect(secs).toBeLessThanOrEqual(AVATAR_DELETION_DELAY_SECONDS)
+    }
+    expect(await count('profiles', aci)).toBe(0)
+    expect(await count('avatar_uploads', aci)).toBe(0)
+    expect(await count('avatar_uploads', other)).toBe(1)
+    // Another account's profile stays; deleting it reports only its own unclaimed upload.
+    expect(await count('profiles', other)).toBe(1)
+    expect(await store.deleteAccount(other)).toEqual({ kind: 'deleted', avatarKeys: [otherPending] })
   })
 
   it('two concurrent deletes of one account: exactly one deletes, the other is not-found', async () => {

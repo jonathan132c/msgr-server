@@ -208,6 +208,39 @@ describe('log redaction of contact-discovery fields (MSGR-2.3-SERVER)', () => {
   })
 })
 
+describe('log redaction of profile fields (MSGR-2.2-SERVER)', () => {
+  it('redacts the profile ciphertexts and the presigned avatar URLs wherever a handler logs them', async () => {
+    const capture = new LogCapture()
+    app = buildApp(config, { logStream: capture })
+    app.put(
+      '/profile-log',
+      {
+        schema: {
+          body: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['nameCiphertext', 'aboutCiphertext'],
+            properties: { nameCiphertext: { type: 'string' }, aboutCiphertext: { type: 'string' } },
+          },
+        },
+      },
+      async (request) => {
+        request.log.info({ body: request.body, upload: { uploadUrl: 'url-leak-3' }, avatarUrl: 'url-leak-4' }, 'handling profile')
+        return { ok: true }
+      },
+    )
+    const res = await app.inject({ method: 'PUT', url: '/profile-log', payload: { nameCiphertext: 'name-leak-1', aboutCiphertext: 'about-leak-2' } })
+    expect(res.statusCode).toBe(200)
+
+    const handled = await capture.waitFor('handling profile', (l) => l['msg'] === 'handling profile')
+    expect(handled['body']).toEqual({ nameCiphertext: '[Redacted]', aboutCiphertext: '[Redacted]' })
+    expect(handled['upload']).toEqual({ uploadUrl: '[Redacted]' })
+    expect(handled['avatarUrl']).toBe('[Redacted]')
+    const all = capture.raw.join('\n')
+    for (const leak of ['name-leak-1', 'about-leak-2', 'url-leak-3', 'url-leak-4']) expect(all).not.toContain(leak)
+  })
+})
+
 describe('GET /metrics (ticket MSGR-1.7): counters behind a config CIDR', () => {
   // app.inject's socket peer is 127.0.0.1; with one trusted hop the rightmost
   // X-Forwarded-For entry (what the edge proxy appends) is the caller.

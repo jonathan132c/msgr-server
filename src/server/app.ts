@@ -26,6 +26,10 @@ import { MessageStore } from '../messages/message-store.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { registerMessageRoutes } from '../messages/routes.js'
 import { DeliveryMetrics, METRICS_CONTENT_TYPE, MetricsRegistry } from '../metrics/registry.js'
+import { createObjectStore } from '../profiles/object-store.js'
+import type { ObjectStore } from '../profiles/object-store.js'
+import { ProfileStore } from '../profiles/profile-store.js'
+import { registerProfileRoutes } from '../profiles/routes.js'
 import { PushMetrics } from '../push/metrics.js'
 import { createPushSenders } from '../push/push-sender.js'
 import type { PushSenders } from '../push/push-sender.js'
@@ -45,9 +49,11 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * verification codes, (MSGR-2.1) the nickname a username is reserved for
  * and the reservation token that confirms it, (MSGR-1.8) a push token,
  * which addresses one phone through Apple or Google, (MSGR-2.4) a username
- * link's ciphertext, which must not linger in log storage, and
- * (MSGR-2.3-SERVER) the discovery pepper and the number hashes a caller
- * looks up — an address book the relay must not keep, in a log or anywhere else.
+ * link's ciphertext, which must not linger in log storage, (MSGR-2.3-SERVER)
+ * the discovery pepper and the number hashes a caller looks up — an address
+ * book the relay must not keep, in a log or anywhere else, and
+ * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
+ * whose signatures are bearer credentials for the object until they expire.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -62,6 +68,10 @@ export const REDACTED_FIELDS: readonly string[] = [
   'pepper',
   'hashes',
   'numberHash',
+  'nameCiphertext',
+  'aboutCiphertext',
+  'uploadUrl',
+  'avatarUrl',
   // MSGR-7.1: a link code, and every field of the provisioning envelope the server relays but must never keep.
   'linkCode',
   'ephemeralPublicKey',
@@ -143,6 +153,12 @@ export interface BuildAppOptions {
   readonly heartbeatMs?: number
   /** Push wake on new mail (MSGR-1.8), wired with opts.accounts; production defaults when absent. */
   readonly push?: PushDeps
+  /**
+   * The avatar object store (MSGR-2.2-SERVER), wired with opts.accounts;
+   * createObjectStore(config) (S3, or one answering 503 when OBJECT_STORE_* is
+   * unset) when absent. Tests pass an InMemoryObjectStore.
+   */
+  readonly objectStore?: ObjectStore
   /** Provisioning sockets waiting for a linking envelope (MSGR-7.1), wired with opts.accounts; a fresh registry when absent. */
   readonly provisioning?: ProvisioningRegistry
 }
@@ -199,7 +215,8 @@ export const errorEnvelopeSchema = {
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
  * DELETE /v1/messages/:guid, the /v1/accounts/username routes, POST/DELETE
  * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
- * PUT /v1/accounts/discoverability, the /v1/discovery routes,
+ * PUT /v1/accounts/discoverability, the /v1/discovery routes, PUT /v1/profile,
+ * GET /v1/profile/:aci, POST /v1/profile/avatar/upload-url,
  * POST /v1/devices/link-code, GET /v1/devices, DELETE /v1/devices/:deviceId
  * and PUT /v1/provisioning/:address), the unauthenticated
  * GET /v1/accounts/username/link/:linkId and PUT /v1/devices/link, plus
@@ -341,6 +358,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       ...(now === undefined ? {} : { now }),
       ...(opts.heartbeatMs === undefined ? {} : { heartbeatMs: opts.heartbeatMs }),
     })
+    const objects = opts.objectStore ?? createObjectStore(config)
     // preClose for the same reason as delivery's: the HTTP server only finishes
     // closing once its upgraded sockets are gone.
     app.addHook('preClose', async () => {
@@ -390,7 +408,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
-      registerAccountRoutes(scope, { accounts, connections })
+      registerAccountRoutes(scope, { accounts, connections, objects })
       registerPushRoutes(scope, { tokens: pushTokens })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
@@ -412,6 +430,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         numberHashPepper: config.numberHashPepper,
         ...(now === undefined ? {} : { now }),
       })
+      registerProfileRoutes(scope, { profiles: new ProfileStore(pool), objects })
       registerDeviceRoutes(scope, {
         devices,
         closeDevice: (aci, deviceId, code, reason) => {
