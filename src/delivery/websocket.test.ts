@@ -349,6 +349,43 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     expect(connections.size).toBe(0)
   })
 
+  it('an upgrade already past auth when its device is unlinked is closed with 4403 instead of registering (MSGR-7.1)', async () => {
+    // Hold the upgrade inside device auth (its credential read predates the unlink), unlink, then let it finish.
+    let entered!: () => void
+    const inAuth = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const port = await fakeApp(undefined, async () => {
+      entered()
+      await released
+    })
+    const pending = connect(port, basic(aci, 2, PASSWORD))
+    await within('upgrade enters device auth', 5000, inAuth)
+
+    // No live socket yet, so nothing is closed now; the unlink must still refuse the late socket.
+    expect(connections.closeDevice(aci, 2, 4403, 'device unlinked')).toBe(false)
+    release()
+
+    const result = await pending
+    if (result.kind !== 'open') throw new Error(`expected the upgrade to complete, got ${JSON.stringify(result)}`)
+    track(result.client)
+    expect((await within('late socket close', 5000, result.client.closed)).code).toBe(4403)
+    expect(connections.has(aci, 2)).toBe(false)
+    expect(connections.size).toBe(0)
+  })
+
+  it('an upgrade that starts after an unlink (a relinked device reusing the id) registers (MSGR-7.1)', async () => {
+    const port = await fakeApp()
+    expect(connections.closeDevice(aci, 2, 4403, 'device unlinked')).toBe(false)
+    const relinked = track(await open(port, basic(aci, 2, PASSWORD)))
+    await capture.waitFor('the relinked device registered', () => connections.has(aci, 2))
+    expect(relinked.socket.readyState).toBe(WebSocket.OPEN)
+  })
+
   it('pauses at MAX_IN_FLIGHT unacked frames and resumes one frame per ack', async () => {
     const port = await fakeApp()
     const all = Array.from({ length: MAX_IN_FLIGHT + 5 }, () => messages.add())

@@ -35,6 +35,12 @@ export const CLOSE_ACCOUNT_DELETED = 4401
  */
 export const DELETED_ACCOUNT_TOMBSTONE_MS = 60_000
 
+/**
+ * How long an unlinked device refuses sockets whose auth began before the
+ * unlink, in ms (ticket MSGR-7.1). Same reasoning as the account tombstone.
+ */
+export const UNLINKED_DEVICE_TOMBSTONE_MS = DELETED_ACCOUNT_TOMBSTONE_MS
+
 /** Server ping interval in ms (ticket MSGR-1.7: "heartbeat ping every 30 s"). */
 export const HEARTBEAT_INTERVAL_MS = 30_000
 
@@ -122,6 +128,8 @@ class DeviceConnection {
     readonly socket: WebSocket,
     readonly aci: string,
     readonly deviceId: number,
+    /** ConnectionRegistry.epoch() read before this socket's device auth began. */
+    readonly authEpoch: number,
     private readonly deps: WebsocketDeliveryDeps,
     private readonly log: FastifyBaseLogger,
   ) {
@@ -217,6 +225,12 @@ class DeviceConnection {
   }
 }
 
+/** What ConnectionRegistry.add did with a new connection. */
+export type AddResult =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'account-deleted' }
+  | { readonly kind: 'device-unlinked', readonly code: number, readonly reason: string }
+
 /**
  * The live delivery sockets, one per device. A newer connection for a device
  * closes the older one with CLOSE_REPLACED. MSGR-1.8 asks has() before a push
@@ -226,6 +240,10 @@ export class ConnectionRegistry {
   private readonly live = new Map<string, DeviceConnection>()
   /** Lowercase aci of a recently deleted account -> when its tombstone expires (ms). */
   private readonly deleted = new Map<string, number>()
+  /** Bumped by every closeDevice, so an unlink is ordered against upgrades whose auth began before it. */
+  private seq = 0
+  /** Device key of a recently unlinked device -> the unlink's seq, its close, and when it expires (ms). */
+  private readonly unlinked = new Map<string, { seq: number, code: number, reason: string, expires: number }>()
 
   /** now: milliseconds clock for the deletion tombstones; Date.now when absent. */
   constructor(private readonly now: () => number = Date.now) {}
@@ -233,6 +251,14 @@ export class ConnectionRegistry {
   /** Whether the device has a live delivery socket. */
   has(aci: string, deviceId: number): boolean {
     return this.live.has(deviceKey(aci, deviceId))
+  }
+
+  /**
+   * @internal The unlink sequence now. An upgrade reads it before device auth;
+   * add() refuses it when its device was unlinked after that read.
+   */
+  epoch(): number {
+    return this.seq
   }
 
   /** How many devices have a live socket. */
@@ -243,10 +269,19 @@ export class ConnectionRegistry {
   /**
    * Close one device's live socket with code and stop its delivery (MSGR-7.1:
    * an unlinked device must not keep receiving on a socket it opened before).
-   * False when the device has no live socket.
+   * False when the device has no live socket. Either way the unlink is
+   * tombstoned: a socket whose auth began before this call (its credential read
+   * predates the unlink) is refused by add() with the same code, while a device
+   * relinked into the same id authenticates afterwards and is accepted.
    */
   closeDevice(aci: string, deviceId: number, code: number, reason = ''): boolean {
-    const connection = this.live.get(deviceKey(aci, deviceId))
+    const now = this.now()
+    for (const [tombstoned, entry] of this.unlinked) {
+      if (entry.expires <= now) this.unlinked.delete(tombstoned)
+    }
+    const key = deviceKey(aci, deviceId)
+    this.unlinked.set(key, { seq: ++this.seq, code, reason, expires: now + UNLINKED_DEVICE_TOMBSTONE_MS })
+    const connection = this.live.get(key)
     if (connection === undefined) return false
     this.live.delete(connection.key)
     connection.stop()
@@ -293,10 +328,15 @@ export class ConnectionRegistry {
 
   /**
    * @internal Track a new connection, replacing (and closing) the device's
-   * previous one. False, and nothing tracked, when its account was just deleted.
+   * previous one. Nothing is tracked when its account was just deleted, or its
+   * device was unlinked after its auth began; the result says which close to send.
    */
-  add(connection: DeviceConnection): boolean {
-    if (this.isDeleted(connection.aci)) return false
+  add(connection: DeviceConnection): AddResult {
+    if (this.isDeleted(connection.aci)) return { kind: 'account-deleted' }
+    const unlinked = this.unlinked.get(connection.key)
+    if (unlinked !== undefined && unlinked.expires > this.now() && unlinked.seq > connection.authEpoch) {
+      return { kind: 'device-unlinked', code: unlinked.code, reason: unlinked.reason }
+    }
     const previous = this.live.get(connection.key)
     if (previous !== undefined) {
       // Stop first, so the old socket sends nothing more while its close handshake runs.
@@ -304,7 +344,7 @@ export class ConnectionRegistry {
       previous.socket.close(CLOSE_REPLACED, 'replaced by a newer connection')
     }
     this.live.set(connection.key, connection)
-    return true
+    return { kind: 'ok' }
   }
 
   /** @internal Forget a closed connection, unless a newer one already holds its device. */
@@ -373,8 +413,8 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
   const log = app.log
   let closing = false
 
-  function onConnection(socket: WebSocket, aci: string, deviceId: number): void {
-    const connection = new DeviceConnection(socket, aci, deviceId, deps, log)
+  function onConnection(socket: WebSocket, aci: string, deviceId: number, authEpoch: number): void {
+    const connection = new DeviceConnection(socket, aci, deviceId, authEpoch, deps, log)
     socket.on('error', () => {
       log.warn({ deviceId }, 'websocket error')
     })
@@ -383,10 +423,17 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
       deps.connections.remove(connection)
       log.info({ deviceId, code }, 'websocket closed')
     })
-    if (!deps.connections.add(connection)) {
+    const added = deps.connections.add(connection)
+    if (added.kind === 'account-deleted') {
       // Authenticated before DELETE /v1/accounts/me committed, upgraded after it closed the account's sockets.
       log.info({ deviceId }, 'websocket for a deleted account; closing')
       socket.close(CLOSE_ACCOUNT_DELETED, 'account deleted')
+      return
+    }
+    if (added.kind === 'device-unlinked') {
+      // Authenticated before the unlink (DELETE /v1/devices/:id or the idle sweep) committed, upgraded after it.
+      log.info({ deviceId }, 'websocket for an unlinked device; closing')
+      socket.close(added.code, added.reason)
       return
     }
     log.info({ deviceId }, 'websocket connected')
@@ -396,13 +443,15 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
   async function authenticate(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const credential = parseDeviceCredential(request.headers.authorization)
     if (credential === undefined) return refuse(socket, 401, UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE)
+    // Before the credential read, so an unlink that lands while it runs refuses this socket in add().
+    const authEpoch = deps.connections.epoch()
     const check = await deps.verifier.verifyDevice(credential.aci, credential.deviceId, credential.password)
     if (check.kind !== 'ok') return refuse(socket, 401, UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE)
     await deps.verifier.touchLastSeen(credential.aci, credential.deviceId)
     if (closing) return refuse(socket, 503, 'UNAVAILABLE', 'server is shutting down')
     if (socket.destroyed) return
     wss.handleUpgrade(request, socket, head, (ws) => {
-      onConnection(ws, credential.aci, credential.deviceId)
+      onConnection(ws, credential.aci, credential.deviceId, authEpoch)
     })
   }
 

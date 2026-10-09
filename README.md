@@ -352,7 +352,9 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   - `GET /v1/devices` → `{devices: [{deviceId, name, created, lastSeen}]}`
     (primary only; epoch milliseconds). `DELETE /v1/devices/{deviceId}` → 204
     unlinks a linked device, deleting its prekeys, push token and pending mail
-    and closing its live socket with code 4403. Only the primary may unlink
+    and closing its live socket with code 4403 (a socket whose upgrade was
+    already authenticating when the unlink landed is closed with 4403 too).
+    Only the primary may unlink
     another device; a linked device may unlink itself; anything else is 403
     `NOT_PRIMARY_DEVICE`, and device 1 is never unlinked (403
     `CANNOT_UNLINK_PRIMARY`; delete or re-register the account instead).
