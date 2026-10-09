@@ -177,6 +177,23 @@ describe('websocket upgrade: path, query and auth before any database work (no d
     const port = await listen(app)
     expect((await connect(port, basic(aci, 1, PASSWORD))).kind).not.toBe('open')
   })
+
+  it('routes the provisioning path past auth (MSGR-7.1) while the delivery path still demands a credential', async () => {
+    const port = await idleApp()
+    const provisioning = await connect(port, undefined, '/v1/provisioning/address')
+    expect(provisioning.kind).toBe('open')
+    if (provisioning.kind === 'open') clients.push(provisioning.client)
+    expect(await connect(port, undefined, '/v1/websocket')).toMatchObject({ kind: 'refused', status: 401 })
+    expect(await connect(port, undefined, '/v1/provisioning/address/extra')).toMatchObject({ kind: 'refused', status: 404 })
+  })
+})
+
+describe('ConnectionRegistry.closeDevice (MSGR-7.1)', () => {
+  it('is false and closes nothing for a device without a live socket', () => {
+    const registry = new ConnectionRegistry()
+    expect(registry.closeDevice('7c3f2a0e-1b2c-4d5e-8f90-123456789abc', 2, 4403, 'device unlinked')).toBe(false)
+    expect(registry.size).toBe(0)
+  })
 })
 
 /** A mailbox fake: listPending can be held open, and every call is recorded. */
@@ -332,6 +349,43 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     expect(connections.size).toBe(0)
   })
 
+  it('an upgrade already past auth when its device is unlinked is closed with 4403 instead of registering (MSGR-7.1)', async () => {
+    // Hold the upgrade inside device auth (its credential read predates the unlink), unlink, then let it finish.
+    let entered!: () => void
+    const inAuth = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const port = await fakeApp(undefined, async () => {
+      entered()
+      await released
+    })
+    const pending = connect(port, basic(aci, 2, PASSWORD))
+    await within('upgrade enters device auth', 5000, inAuth)
+
+    // No live socket yet, so nothing is closed now; the unlink must still refuse the late socket.
+    expect(connections.closeDevice(aci, 2, 4403, 'device unlinked')).toBe(false)
+    release()
+
+    const result = await pending
+    if (result.kind !== 'open') throw new Error(`expected the upgrade to complete, got ${JSON.stringify(result)}`)
+    track(result.client)
+    expect((await within('late socket close', 5000, result.client.closed)).code).toBe(4403)
+    expect(connections.has(aci, 2)).toBe(false)
+    expect(connections.size).toBe(0)
+  })
+
+  it('an upgrade that starts after an unlink (a relinked device reusing the id) registers (MSGR-7.1)', async () => {
+    const port = await fakeApp()
+    expect(connections.closeDevice(aci, 2, 4403, 'device unlinked')).toBe(false)
+    const relinked = track(await open(port, basic(aci, 2, PASSWORD)))
+    await capture.waitFor('the relinked device registered', () => connections.has(aci, 2))
+    expect(relinked.socket.readyState).toBe(WebSocket.OPEN)
+  })
+
   it('pauses at MAX_IN_FLIGHT unacked frames and resumes one frame per ack', async () => {
     const port = await fakeApp()
     const all = Array.from({ length: MAX_IN_FLIGHT + 5 }, () => messages.add())
@@ -372,6 +426,23 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
     // The rerun excluded the first, in-flight frame rather than sending it twice.
     expect(messages.listCalls[1]?.exclude).toEqual([frames[0]?.guid])
     expect(metrics.pushed.value).toBe(2)
+  })
+
+  it('closeDevice closes only that device\'s socket with the given code and stops its delivery (MSGR-7.1 unlink)', async () => {
+    const port = await fakeApp()
+    const linked = track(await open(port, basic(aci, 2, PASSWORD)))
+    const primary = track(await open(port, basic(aci, 1, PASSWORD)))
+    await messages.waitForListCalls(2)
+    expect(connections.closeDevice(aci, 2, 4403, 'device unlinked')).toBe(true)
+    expect((await within('the unlinked socket to close', 5000, linked.closed)).code).toBe(4403)
+    expect(connections.has(aci, 2)).toBe(false)
+    expect(connections.has(aci, 1)).toBe(true)
+    // A stopped connection no longer drains on notify: only the primary's read follows.
+    messages.add()
+    mailbox.notify(aci, 2)
+    mailbox.notify(aci, 1)
+    await primary.waitForFrames(1)
+    expect(messages.listCalls).toHaveLength(3)
   })
 
   it('ignores a malformed frame and keeps delivering; an ack of an unknown guid still frees its slot', async () => {

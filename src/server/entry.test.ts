@@ -87,14 +87,17 @@ describe('entry.ts (container entrypoint)', () => {
   it('never echoes a driver error (which can carry the connection string), only its message', async () => {
     stubEnv(TEST_ENV)
     const written = captureStderr()
+    // MSGR-11.3: the error must actually carry the connection string, as a pg
+    // driver error can, or the not.toContain checks below could never fail.
     mockDatabase(async () => {
-      throw new Error('connect ECONNREFUSED')
+      throw Object.assign(new Error('connect ECONNREFUSED'), { connectionString: TEST_ENV['DATABASE_URL'] })
     })
     vi.resetModules()
     await importEntry()
     expect(process.exitCode).toBe(1)
     expect(written.join('')).toContain('migrate: error: connect ECONNREFUSED')
     expect(written.join('')).not.toContain('secret@db')
+    expect(written.join('')).not.toContain(TEST_ENV['DATABASE_URL'])
     expect(mainImported).toBe(false)
   })
 

@@ -13,7 +13,9 @@ awk -v file="$file" '
   function indent(s) { match(s, /[^ ]/); return RSTART - 1 }
   /^[ \t]*#/ || /^[ \t]*$/ { next }
   /^[ ]*env_file:/ { printf "%s:%d: env_file is not allowed (pass an explicit environment: map)\n", file, NR; bad = 1; next }
-  inenv && indent($0) <= envindent { inenv = 0 }
+  # MSGR-11.3: YAML allows a block sequence at its parent key'"'"'s own indent, so a
+  # `- KEY=...` item at exactly envindent is still inside environment:.
+  inenv && (indent($0) < envindent || (indent($0) == envindent && $0 !~ /^[ ]*-([ ]|$)/)) { inenv = 0 }
   inenv {
     if ($0 !~ /^[ ]*-?[ ]*[A-Za-z_][A-Za-z0-9_]*[:=][ ]*\$\{[A-Za-z_][A-Za-z0-9_]*(:-|:\?[^}]*)?\}[ ]*$/) {
       printf "%s:%d: environment value is not a ${VAR} interpolation: %s\n", file, NR, $0; bad = 1
