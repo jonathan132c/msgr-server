@@ -136,4 +136,18 @@ describe('SlidingWindowLimiter', () => {
     expect(limiter.take('live-1').allowed).toBe(false)
     expect(limiter.take('live-0').allowed).toBe(true)
   })
+
+  it('with evictLiveKeys false, keeps every live key past the cap but still sweeps stale ones (MSGR-11.2-SERVER review)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now, SLIDING_WINDOW_MS, { evictLiveKeys: false })
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) limiter.take(`acct-${i}`)
+    limiter.take('newcomer')
+    // No live window was dropped: the map grew instead, and the oldest account is still refused.
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS + 1)
+    expect(limiter.take('acct-0').allowed).toBe(false)
+    clock.advance(SLIDING_WINDOW_MS)
+    limiter.take('late')
+    // Everything aged out, so making room swept the whole stale prefix.
+    expect(limiter.size).toBe(1)
+  })
 })
