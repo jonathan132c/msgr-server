@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../db/pool.js'
 import { AVATAR_UPLOAD_URL_TTL_SECONDS } from './object-store.js'
 
@@ -15,6 +15,35 @@ export const AVATAR_MAX_PENDING_UPLOADS = 3
 
 /** Most expired avatar keys one sweep removes, so a single upload-url call does bounded work. */
 export const AVATAR_SWEEP_BATCH = 32
+
+/**
+ * How long after a key stops being tracked its deferred re-delete waits:
+ * AVATAR_UPLOAD_CLAIM_SECONDS, which outlasts any upload URL for the key (it
+ * was issued before now, and each URL lives AVATAR_UPLOAD_URL_TTL_SECONDS)
+ * with room for clock skew between this server and the object store.
+ */
+export const AVATAR_DELETION_DELAY_SECONDS = AVATAR_UPLOAD_CLAIM_SECONDS
+
+/**
+ * Record a deferred re-delete for each key, inside the caller's transaction.
+ * Call it wherever a key's last tracking row goes away (a replaced or removed
+ * avatar, account deletion): the caller still deletes the object at once, but
+ * an upload URL issued for the key may be live and can re-create the object
+ * afterwards, with no row left to find it. The avatar_deletions row (no
+ * foreign key, so it survives the account cascade) makes the upload-url sweep
+ * delete it again once every such URL is dead. A key already pending keeps
+ * the later of the two deadlines.
+ */
+export async function recordAvatarDeletions(tx: PoolClient, avatarKeys: readonly string[]): Promise<void> {
+  for (const avatarKey of avatarKeys) {
+    await tx.query(
+      `INSERT INTO avatar_deletions (avatar_key, delete_after)
+       VALUES ($1, now() + make_interval(secs => $2))
+       ON CONFLICT (avatar_key) DO UPDATE SET delete_after = GREATEST(avatar_deletions.delete_after, EXCLUDED.delete_after)`,
+      [avatarKey, AVATAR_DELETION_DELAY_SECONDS],
+    )
+  }
+}
 
 /** One PUT /v1/profile write, already decoded and validated. Ciphertexts are opaque bytes the server cannot open. */
 export interface ProfileWrite {
@@ -55,7 +84,9 @@ export class ProfileStore {
 
   /**
    * Create or replace the account's profile and return the avatar key it
-   * replaced, so the caller can delete that object once this commits.
+   * replaced, so the caller can delete that object once this commits. The
+   * replaced key also gets a deferred re-delete (recordAvatarDeletions) in
+   * this transaction, since its upload URL may still be live.
    *
    * The accounts row is locked first (FOR NO KEY UPDATE, which conflicts with
    * itself and with deleteAccount's FOR UPDATE), so two writes for one account
@@ -99,6 +130,9 @@ export class ProfileStore {
            updated_at = now()`,
         [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey],
       )
+      if (previousAvatarKey !== null && previousAvatarKey !== write.avatarKey) {
+        await recordAvatarDeletions(tx, [previousAvatarKey])
+      }
       return { kind: 'saved', previousAvatarKey }
     })
   }
@@ -140,6 +174,26 @@ export class ProfileStore {
          FOR UPDATE SKIP LOCKED)
        RETURNING avatar_key`,
       [AVATAR_UPLOAD_CLAIM_SECONDS, AVATAR_SWEEP_BATCH],
+    )
+    return rows.map((row) => row.avatar_key)
+  }
+
+  /**
+   * Remove up to AVATAR_SWEEP_BATCH deferred re-deletes (recordAvatarDeletions)
+   * whose delete_after has passed and return their keys, so the caller deletes
+   * those objects again: by now every upload URL for them is dead, so this
+   * delete is final. Same locking shape as sweepExpiredAvatarUploads.
+   */
+  async sweepDueAvatarDeletions(): Promise<string[]> {
+    const { rows } = await this.pool.query<{ avatar_key: string }>(
+      `DELETE FROM avatar_deletions WHERE avatar_key IN (
+         SELECT avatar_key FROM avatar_deletions
+         WHERE delete_after < now()
+         ORDER BY delete_after
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED)
+       RETURNING avatar_key`,
+      [AVATAR_SWEEP_BATCH],
     )
     return rows.map((row) => row.avatar_key)
   }

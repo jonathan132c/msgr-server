@@ -18,7 +18,7 @@ export const PROFILE_CIPHERTEXT_MAX_BYTES = 4096
 
 /** What the profile routes need from the composition root. */
 export interface ProfileRouteDeps {
-  readonly profiles: Pick<ProfileStore, 'upsertProfile' | 'getProfile' | 'issueAvatarUpload' | 'sweepExpiredAvatarUploads'>
+  readonly profiles: Pick<ProfileStore, 'upsertProfile' | 'getProfile' | 'issueAvatarUpload' | 'sweepExpiredAvatarUploads' | 'sweepDueAvatarDeletions'>
   readonly objects: ObjectStore
 }
 
@@ -128,7 +128,9 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
       if (result.kind === 'not-found') return sendError(request, reply, 404, 'NOT_FOUND', 'account not found')
       if (result.kind === 'avatar-not-issued') return avatarNotIssued(request, reply)
       // Replacing or removing the avatar removes the old object, after the
-      // commit that dropped its last reference.
+      // commit that dropped its last reference. Its upload URL may still be
+      // live and re-create it; the commit also recorded a deferred re-delete
+      // (avatar_deletions) that the upload-url sweep runs once the URL is dead.
       if (result.previousAvatarKey !== null && result.previousAvatarKey !== avatarKey) {
         await deleteReplacedAvatar(deps.objects, result.previousAvatarKey, request.log)
       }
@@ -231,6 +233,11 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
       // before the pending count below, so this account's own expired keys
       // never hold it at the cap.
       for (const key of await deps.profiles.sweepExpiredAvatarUploads()) {
+        await deleteReplacedAvatar(deps.objects, key, request.log)
+      }
+      // Keys replaced, removed or account-deleted while an upload URL for them
+      // may have been live: every such URL is dead now, so delete them again.
+      for (const key of await deps.profiles.sweepDueAvatarDeletions()) {
         await deleteReplacedAvatar(deps.objects, key, request.log)
       }
       // Server-minted, never client-chosen: the key carries its owner, and a

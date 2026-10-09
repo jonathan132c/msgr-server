@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { hashCode, verifyCode } from '../crypto/code-hash.js'
 import { withTransaction } from '../db/pool.js'
+import { recordAvatarDeletions } from '../profiles/profile-store.js'
 import { claimVerifiedSession, markSessionConsumed, spendSessionAttempt } from '../registration/session-store.js'
 import type { ClaimResult } from '../registration/session-store.js'
 
@@ -43,7 +44,8 @@ export type RegisterResult =
  * deleteAccount's outcome: 'not-found' when the account was already gone (a
  * concurrent delete). 'deleted' carries every avatar object key the account
  * owned (MSGR-2.2-SERVER): its profile's avatar plus each issued-but-unclaimed
- * upload, which the caller deletes from the object store after the commit.
+ * upload, which the caller deletes from the object store after the commit
+ * (each also has a deferred re-delete recorded, see deleteAccount).
  */
 export type DeleteAccountResult =
   | { readonly kind: 'deleted', readonly avatarKeys: readonly string[] }
@@ -166,7 +168,10 @@ export class AccountStore {
    * devices (and through them every prekey table and push_tokens), its
    * identity key, its username reservation, its profile and its unclaimed
    * avatar uploads (MSGR-2.2-SERVER, whose object keys are read first and
-   * returned: the object store is outside this transaction); the username and its hash are
+   * returned: the object store is outside this transaction, and each gets a
+   * deferred re-delete row in avatar_deletions, which has no foreign key and
+   * so outlives the cascade, because an upload URL for it may still be live
+   * and re-create the object after the caller deletes it); the username and its hash are
    * columns of that row, and so is the UNIQUE number_hash, which is therefore
    * free for an immediate re-registration (as a fresh aci). messages has no
    * foreign key, so every envelope queued FOR the account is deleted
@@ -201,9 +206,11 @@ export class AccountStore {
          SELECT avatar_key FROM avatar_uploads WHERE aci = $1`,
         [aci],
       )
+      const avatarKeys = avatars.map((row) => row.avatar_key).sort()
+      await recordAvatarDeletions(tx, avatarKeys)
       await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
       await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
-      return { kind: 'deleted', avatarKeys: avatars.map((row) => row.avatar_key).sort() }
+      return { kind: 'deleted', avatarKeys }
     })
   }
 

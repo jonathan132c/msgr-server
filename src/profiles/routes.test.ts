@@ -97,6 +97,8 @@ describe('profile routes: wiring and validation (no database)', () => {
     readonly issue?: IssueAvatarUploadResult
     /** What each sweep returns, as expired keys. */
     readonly expired?: readonly string[]
+    /** What each deferred re-delete sweep returns, as due keys. */
+    readonly due?: readonly string[]
   }
 
   /** The routes over a stub profile store, with buildApp's strict ajv; records every write, issue and sweep. */
@@ -104,6 +106,7 @@ describe('profile routes: wiring and validation (no database)', () => {
     const writes: Array<{ aci: string, write: ProfileWrite }> = []
     const issued: Array<{ aci: string, avatarKey: string }> = []
     let sweeps = 0
+    let deletionSweeps = 0
     const built = Fastify({
       logger: false,
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
@@ -130,11 +133,15 @@ describe('profile routes: wiring and validation (no database)', () => {
             sweeps += 1
             return [...(stub.expired ?? [])]
           },
+          sweepDueAvatarDeletions: async () => {
+            deletionSweeps += 1
+            return [...(stub.due ?? [])]
+          },
         },
         objects,
       })
     })
-    return { app: built, writes, issued, sweeps: () => sweeps }
+    return { app: built, writes, issued, sweeps: () => sweeps, deletionSweeps: () => deletionSweeps }
   }
 
   const authorization = basic(ACI, PRIMARY_DEVICE_ID, PASSWORD)
@@ -258,6 +265,18 @@ describe('profile routes: wiring and validation (no database)', () => {
     expect(objects.keys()).toEqual([])
   })
 
+  it('POST upload-url deletes again the objects of the due deferred re-deletes the sweep returns', async () => {
+    const objects = new InMemoryObjectStore()
+    const dropped = newAvatarKey(OTHER_ACI)
+    expect(objects.putViaUploadUrl(objects.signedUploadUrl(dropped, 3, 60).url, Buffer.from('old'))).toBe('stored')
+    const h = harness(objects, { due: [dropped] })
+    app = h.app
+    const res = await app.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 10 }, headers: { authorization } })
+    expect(res.statusCode).toBe(200)
+    expect(h.deletionSweeps()).toBe(1)
+    expect(objects.keys()).toEqual([])
+  })
+
   it('POST upload-url returns a fresh caller-owned key and a PUT URL whose signed length is the declared size', async () => {
     const objects = new InMemoryObjectStore()
     app = harness(objects).app
@@ -319,7 +338,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
     objects = new InMemoryObjectStore()
     app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool }, objectStore: objects })
   })
@@ -446,6 +465,52 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: fresh })).toBe(204)
     const { rows } = await pool.query('SELECT 1 FROM avatar_uploads WHERE aci = $1', [aci])
     expect(rows).toEqual([])
+  })
+
+  /** Issue a key, upload through its URL and return both: the URL stays usable until it expires. */
+  async function issueAndUpload(aci: string, bytes: Buffer): Promise<{ avatarKey: string, uploadUrl: string }> {
+    const res = await app?.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: bytes.length }, headers: { authorization: basic(aci, 1, PASSWORD) } })
+    expect(res?.statusCode).toBe(200)
+    const upload = res?.json() as UploadBody
+    expect(objects.putViaUploadUrl(upload.uploadUrl, bytes)).toBe('stored')
+    return { avatarKey: upload.avatarKey, uploadUrl: upload.uploadUrl }
+  }
+
+  it.each([
+    ['replaced', true],
+    ['removed', false],
+  ])('an avatar %s while its upload URL is still live is deleted again once the URL is dead, even if re-uploaded', async (_label, replace) => {
+    const aci = await account(replace ? '+15550700011' : '+15550700012')
+    const bytes = Buffer.from('avatar-k')
+    const k = await issueAndUpload(aci, bytes)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: k.avatarKey })).toBe(204)
+    const next = replace ? await uploadAvatar(aci, Buffer.from('avatar-k2')) : undefined
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', ...(next === undefined ? {} : { avatarKey: next }) })).toBe(204)
+    expect(objects.keys()).not.toContain(k.avatarKey)
+    // The presigned PUT is reusable until it expires: the object comes back,
+    // and neither profiles nor avatar_uploads points at it any more.
+    expect(objects.putViaUploadUrl(k.uploadUrl, bytes)).toBe('stored')
+    expect(objects.keys()).toContain(k.avatarKey)
+    // The deferred re-delete runs once every URL for the key is dead.
+    await pool.query(`UPDATE avatar_deletions SET delete_after = now() - interval '1 second' WHERE avatar_key = $1`, [k.avatarKey])
+    await uploadAvatar(aci, Buffer.from('trigger'))
+    expect(objects.keys()).not.toContain(k.avatarKey)
+    const { rows } = await pool.query('SELECT 1 FROM avatar_deletions WHERE avatar_key = $1', [k.avatarKey])
+    expect(rows).toEqual([])
+    if (next !== undefined) expect(objects.keys()).toContain(next)
+  })
+
+  it('a deferred re-delete waits for the upload URL to die: before delete_after the re-uploaded object stays', async () => {
+    const aci = await account('+15550700013')
+    const bytes = Buffer.from('avatar-k')
+    const k = await issueAndUpload(aci, bytes)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: k.avatarKey })).toBe(204)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==' })).toBe(204)
+    expect(objects.putViaUploadUrl(k.uploadUrl, bytes)).toBe('stored')
+    await uploadAvatar(aci, Buffer.from('trigger'))
+    expect(objects.keys()).toContain(k.avatarKey)
+    const { rows } = await pool.query('SELECT 1 FROM avatar_deletions WHERE avatar_key = $1', [k.avatarKey])
+    expect(rows).toHaveLength(1)
   })
 
   it('deleting the account removes uploaded objects that never became its avatar', async () => {

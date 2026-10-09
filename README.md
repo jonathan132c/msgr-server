@@ -130,7 +130,9 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   and `about_ciphertext` (bytea, 1-4096 bytes each, CHECKed) and the avatar's
   object key `avatar_key`. There is no plaintext name or about column;
   `src/db/schema.test.ts` fails a migration that declares one. The row
-  cascades with the account.
+  cascades with the account. `avatar_deletions` (0009) holds avatar keys no
+  row tracks any more (replaced, removed or account-deleted) with a
+  `delete_after` deadline; it has no foreign key, so it outlives the account.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -324,6 +326,10 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     write (else 400 `VALIDATION_FAILED`); re-sending the current key is
     allowed, omitting it removes the avatar. When the write replaces or
     removes an avatar key, the old object is deleted after the commit.
+    A replaced, removed or account-deleted avatar key is deleted again once
+    its upload URL has expired (10 minutes later, by the next `upload-url`
+    call): the presigned PUT is reusable until it expires, so the object
+    could otherwise be re-created with nothing left tracking it.
   - `GET /v1/profile/{aci}` → 200 `{nameCiphertext, aboutCiphertext,
     identityKey, avatarUrl?}`: the stored ciphertexts byte for byte, the
     account's public identity key, and, when it has an avatar, a presigned GET
@@ -338,7 +344,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     write claims it: an account may hold at most 3 unclaimed keys (else 429
     `RATE_LIMITED`, `retryAfter` 600), each call first deletes the objects of
     up to 32 keys left unclaimed past 10 minutes, and deleting the account
-    deletes the objects of its unclaimed keys along with its avatar.
+    deletes the objects of its unclaimed keys along with its avatar. Each
+    call also re-deletes up to 32 keys whose deferred re-delete is due.
 - `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
   `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
   `msgr_envelopes_redelivered_total`, plus `msgr_push_attempts_total` and

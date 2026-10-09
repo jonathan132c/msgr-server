@@ -3,7 +3,7 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runMigrations } from '../db/migrate.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
-import { AVATAR_MAX_PENDING_UPLOADS, AVATAR_UPLOAD_CLAIM_SECONDS, ProfileStore } from './profile-store.js'
+import { AVATAR_DELETION_DELAY_SECONDS, AVATAR_MAX_PENDING_UPLOADS, AVATAR_UPLOAD_CLAIM_SECONDS, ProfileStore } from './profile-store.js'
 
 const DB_SUITE = 'profile store (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -25,7 +25,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE accounts CASCADE')
+    await pool.query('TRUNCATE accounts, avatar_deletions CASCADE')
   })
 
   /** A bare account row plus its identity key; registration itself is covered by the account suites. */
@@ -49,6 +49,14 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   async function pending(aci: string): Promise<string[]> {
     const { rows } = await pool.query<{ avatar_key: string }>('SELECT avatar_key FROM avatar_uploads WHERE aci = $1 ORDER BY avatar_key', [aci])
     return rows.map((r) => r.avatar_key)
+  }
+
+  /** Each deferred re-delete row as [key, seconds from now until delete_after, rounded]. */
+  async function deletions(): Promise<Array<[string, number]>> {
+    const { rows } = await pool.query<{ avatar_key: string, secs: number }>(
+      'SELECT avatar_key, round(extract(epoch FROM delete_after - now()))::int AS secs FROM avatar_deletions ORDER BY avatar_key',
+    )
+    return rows.map((r) => [r.avatar_key, r.secs])
   }
 
   const write = (avatarKey: string | null, name = 'n') => ({
@@ -141,5 +149,31 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await pending(a)).toEqual(['a-fresh'])
     expect(await pending(b)).toEqual([])
     expect(await store.sweepExpiredAvatarUploads()).toEqual([])
+  })
+
+  it('MSGR-2.2-SERVER: a replaced or removed avatar key gets a deferred re-delete about AVATAR_DELETION_DELAY_SECONDS out; a kept key does not', async () => {
+    expect(AVATAR_DELETION_DELAY_SECONDS).toBe(600)
+    const aci = await account()
+    await issue(aci, 'k1', 'k2')
+    expect(await store.upsertProfile(aci, write('k1'))).toEqual({ kind: 'saved', previousAvatarKey: null })
+    expect(await store.upsertProfile(aci, write('k1', 'renamed'))).toEqual({ kind: 'saved', previousAvatarKey: 'k1' })
+    expect(await deletions()).toEqual([])
+    await store.upsertProfile(aci, write('k2'))
+    await store.upsertProfile(aci, write(null))
+    const rows = await deletions()
+    expect(rows.map(([key]) => key)).toEqual(['k1', 'k2'])
+    for (const [, secs] of rows) {
+      expect(secs).toBeGreaterThan(AVATAR_DELETION_DELAY_SECONDS - 30)
+      expect(secs).toBeLessThanOrEqual(AVATAR_DELETION_DELAY_SECONDS)
+    }
+  })
+
+  it('MSGR-2.2-SERVER: sweepDueAvatarDeletions removes and returns only rows past delete_after', async () => {
+    await pool.query(
+      `INSERT INTO avatar_deletions (avatar_key, delete_after) VALUES ('due', now() - interval '1 second'), ('later', now() + interval '1 minute')`,
+    )
+    expect(await store.sweepDueAvatarDeletions()).toEqual(['due'])
+    expect((await deletions()).map(([key]) => key)).toEqual(['later'])
+    expect(await store.sweepDueAvatarDeletions()).toEqual([])
   })
 })

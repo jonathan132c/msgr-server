@@ -3,6 +3,7 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hashCode, verifyCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
+import { AVATAR_DELETION_DELAY_SECONDS } from '../profiles/profile-store.js'
 import { MAX_VERIFY_ATTEMPTS } from '../registration/session-store.js'
 import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { AccountStore, PRIMARY_DEVICE_ID, REGISTRATION_LOCK_DAYS } from './account-store.js'
@@ -36,7 +37,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
   })
 
   function registration(sessionId: string, extra: Partial<NewRegistration> = {}): NewRegistration {
@@ -280,6 +281,16 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     )
     await pool.query('INSERT INTO avatar_uploads (avatar_key, aci) VALUES ($1, $2), ($3, $4)', [pendingKey, aci, otherPending, other])
     expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKeys: [avatarKey, pendingKey] })
+    // Each key's upload URL may still be live, so each gets a deferred
+    // re-delete about 600 s out that survives the account cascade.
+    const { rows: deferred } = await pool.query<{ avatar_key: string, secs: number }>(
+      'SELECT avatar_key, round(extract(epoch FROM delete_after - now()))::int AS secs FROM avatar_deletions ORDER BY avatar_key',
+    )
+    expect(deferred.map((r) => r.avatar_key)).toEqual([avatarKey, pendingKey])
+    for (const { secs } of deferred) {
+      expect(secs).toBeGreaterThan(AVATAR_DELETION_DELAY_SECONDS - 30)
+      expect(secs).toBeLessThanOrEqual(AVATAR_DELETION_DELAY_SECONDS)
+    }
     expect(await count('profiles', aci)).toBe(0)
     expect(await count('avatar_uploads', aci)).toBe(0)
     expect(await count('avatar_uploads', other)).toBe(1)

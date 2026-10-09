@@ -255,7 +255,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
     objects = new InMemoryObjectStore()
   })
 
@@ -495,6 +495,38 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(capture.raw.join('\n')).not.toContain('5550600010')
     // The deleted credential no longer authenticates.
     expect((await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(aci, 1, PASSWORD) } })).statusCode).toBe(401)
+  })
+
+  it('MSGR-2.2-SERVER: an avatar object re-uploaded through a still-live URL after account deletion is deleted again once the URL is dead', async () => {
+    const aci = await account('+15550600013')
+    const other = await account('+15550600014')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool }, objectStore: objects })
+    const authorization = basic(aci, 1, PASSWORD)
+    const issue = async (who: string, bytes: Buffer): Promise<{ avatarKey: string, uploadUrl: string }> => {
+      const res = await app?.inject({ method: 'POST', url: '/v1/profile/avatar/upload-url', payload: { contentLength: bytes.length }, headers: { authorization: basic(who, 1, PASSWORD) } })
+      expect(res?.statusCode).toBe(200)
+      return res?.json() as { avatarKey: string, uploadUrl: string }
+    }
+    const avatar = Buffer.from('encrypted-avatar-bytes')
+    const claimed = await issue(aci, avatar)
+    expect(objects.putViaUploadUrl(claimed.uploadUrl, avatar)).toBe('stored')
+    const profile = await app.inject({ method: 'PUT', url: '/v1/profile', payload: { nameCiphertext: 'bmFtZQ==', aboutCiphertext: 'YWJvdXQ=', avatarKey: claimed.avatarKey }, headers: { authorization } })
+    expect(profile.statusCode).toBe(204)
+    const pending = await issue(aci, avatar)
+    expect(objects.putViaUploadUrl(pending.uploadUrl, avatar)).toBe('stored')
+
+    expect((await app.inject({ method: 'DELETE', url: ME, headers: { authorization } })).statusCode).toBe(204)
+    expect(objects.keys()).toEqual([])
+    // Both URLs are still valid: the objects come back with no row left to track them.
+    for (const { uploadUrl } of [claimed, pending]) expect(objects.putViaUploadUrl(uploadUrl, avatar)).toBe('stored')
+    expect(objects.keys()).toHaveLength(2)
+
+    await pool.query(`UPDATE avatar_deletions SET delete_after = now() - interval '1 second'`)
+    // Any account's upload-url call runs the deferred re-deletes.
+    await issue(other, avatar)
+    expect(objects.keys()).toEqual([])
+    const { rows } = await pool.query('SELECT 1 FROM avatar_deletions')
+    expect(rows).toEqual([])
   })
 
   it('MSGR-2.10 AC3: device 2 calling DELETE /v1/accounts/me is 403 and nothing is deleted', async () => {

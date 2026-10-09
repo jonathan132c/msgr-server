@@ -14,7 +14,12 @@ export const AVATAR_MAX_BYTES = 1_048_576
 /** How long a presigned avatar GET URL is valid (ticket MSGR-2.2-SERVER: "valid 10 minutes"). */
 export const AVATAR_GET_URL_TTL_SECONDS = 600
 
-/** How long a presigned avatar upload URL is valid: long enough for a slow phone upload, short enough to be single-use in practice. */
+/**
+ * How long a presigned avatar upload URL is valid: long enough for a slow
+ * phone upload. The URL is reusable until it expires (nothing revokes it), so
+ * a key the server stops tracking while its URL is live gets a deferred
+ * re-delete (avatar_deletions) that runs after every URL for it is dead.
+ */
 export const AVATAR_UPLOAD_URL_TTL_SECONDS = 300
 
 /** A presigned upload: the client sends exactly `headers` with a PUT of the object's bytes to `url`. */
