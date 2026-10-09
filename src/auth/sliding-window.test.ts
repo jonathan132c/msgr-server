@@ -26,6 +26,31 @@ describe('SlidingWindowLimiter', () => {
     expect(limiter.take('acct').allowed).toBe(false)
   })
 
+  it('takes the window length as a parameter: 100 per hour, the 101st refused until the oldest ages out (MSGR-5.1-SERVER)', () => {
+    const clock = fakeClock()
+    const hour = 3_600_000
+    const limiter = new SlidingWindowLimiter(100, clock.now, hour)
+    for (let i = 0; i < 100; i += 1) {
+      expect(limiter.take('acct').allowed, `request ${i + 1}`).toBe(true)
+      clock.advance(30_000)
+    }
+    // 50 minutes in: the default 60 s window would have long admitted again.
+    expect(limiter.take('acct')).toEqual({ allowed: false, retryAfter: 600 })
+    clock.advance(599_999)
+    expect(limiter.take('acct')).toEqual({ allowed: false, retryAfter: 1 })
+    clock.advance(1)
+    expect(limiter.take('acct').allowed).toBe(true)
+    expect(limiter.take('acct').allowed).toBe(false)
+  })
+
+  it('keeps SLIDING_WINDOW_MS as the default window', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now)
+    expect(limiter.take('k').allowed).toBe(true)
+    clock.advance(SLIDING_WINDOW_MS)
+    expect(limiter.take('k').allowed).toBe(true)
+  })
+
   it('is stricter than a 2/min TokenBuckets, which would admit the third at 30 s', () => {
     const clock = fakeClock()
     const window = new SlidingWindowLimiter(2, clock.now)
