@@ -28,10 +28,19 @@ export const CLOSE_PROVISIONED = 1000
 /** Largest client frame accepted: the new device never sends one, so anything is refused early. */
 export const MAX_PROVISIONING_CLIENT_FRAME_BYTES = 128
 
-/** What a registry needs; tests shorten the timeout. */
+/**
+ * Most sockets waiting to be provisioned at once, process-wide (ticket MSGR-11.4-SERVER, MSGR-7.1 review).
+ * WHY: the upgrade is unauthenticated and the per-IP bucket bounds one address,
+ * not the total across many, so without it waiting sockets grow without end.
+ */
+export const PROVISIONING_MAX_WAITING = 10_000
+
+/** What a registry needs; tests shorten the timeout and shrink the cap. */
 export interface ProvisioningRegistryOptions {
   /** Idle socket lifetime; PROVISIONING_TIMEOUT_MS when absent. */
   readonly timeoutMs?: number
+  /** Waiting-socket cap; PROVISIONING_MAX_WAITING when absent. Tests shrink it. */
+  readonly maxWaiting?: number
 }
 
 interface Waiting {
@@ -42,8 +51,10 @@ interface Waiting {
 /**
  * The new devices waiting to be provisioned, by ephemeral address, in process
  * memory ONLY: the server never writes an address or an envelope anywhere
- * (ticket MSGR-7.1 AC1), so a restart simply drops the waiting sockets and
- * the new device asks for a fresh address.
+ * (ticket MSGR-7.1 AC1; routes.ts drops the PUT route's access lines, whose
+ * URL would carry the address), so a restart simply drops the waiting sockets
+ * and the new device asks for a fresh address. At most maxWaiting sockets
+ * wait at once; the upgrade listener refuses the rest with 503.
  *
  * The first frame a provisioning socket receives is {"address": "..."}; the
  * second, if any, is the phone's envelope exactly as PUT
@@ -59,14 +70,21 @@ export class ProvisioningRegistry {
     clientTracking: false,
   })
   private readonly timeoutMs: number
+  private readonly maxWaiting: number
 
   constructor(options: ProvisioningRegistryOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? PROVISIONING_TIMEOUT_MS
+    this.maxWaiting = options.maxWaiting ?? PROVISIONING_MAX_WAITING
   }
 
   /** How many sockets are waiting for an envelope. */
   get size(): number {
     return this.waiting.size
+  }
+
+  /** Whether another socket may wait; the upgrade listener refuses with 503 when false. */
+  hasCapacity(): boolean {
+    return this.waiting.size < this.maxWaiting
   }
 
   /** Whether an address has a waiting socket. */
@@ -79,6 +97,12 @@ export class ProvisioningRegistry {
    * caller's job), allocate a fresh address and send it as the first frame.
    */
   accept(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Defensive: a caller that skipped hasCapacity() still cannot grow the map
+    // past the cap; nothing (ws, timer, address) is allocated for the socket.
+    if (!this.hasCapacity()) {
+      socket.destroy()
+      return
+    }
     this.wss.handleUpgrade(request, socket, head, (ws) => {
       this.register(ws)
     })
