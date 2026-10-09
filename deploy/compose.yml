@@ -5,6 +5,13 @@
 # keys). This file carries NO literal secret: every environment value is a
 # ${VAR} interpolation, which scripts/ci/compose-no-literal-secrets.sh (run in
 # CI) and src/deploy/compose.test.ts both enforce.
+#
+# The server connects as APP_DB_USER, never as the POSTGRES_USER superuser
+# (MSGR-11.3): deploy/initdb/10-app-role.sh, mounted into the postgres init
+# directory, creates that role on first boot of an empty volume and makes it
+# the database owner. Only postgres receives the APP_DB_* keys (the server
+# gets them inside DATABASE_URL). deploy/ is in .dockerignore, so the script
+# never enters the server image.
 name: msgr
 
 services:
@@ -15,8 +22,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
+      APP_DB_USER: ${APP_DB_USER:?set APP_DB_USER in deploy/.env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in deploy/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       # $$ defers expansion to the container shell, so no value is baked in here.
       test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']

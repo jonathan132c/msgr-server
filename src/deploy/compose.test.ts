@@ -21,6 +21,30 @@ function service(name: string): YamlNode {
 // ${VAR}, ${VAR:-} or ${VAR:?message}: an interpolation, never a literal.
 const INTERPOLATION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(:-|:\?[^}]*)?\}$/
 
+// Every way a compose file can hand a service a literal value through its
+// environment (MSGR-1.9, widened by MSGR-11.3). List-form environment is
+// refused at ANY indent rather than parsed: written deeper than the key, each
+// `-` item's value is '' and fails INTERPOLATION; written at the key's own
+// indent (legal YAML), parseYaml closes `environment` and the `-` items land
+// directly under the service, which is a mapping and never has a bare `-`
+// child, so that shape is reported here instead of passing as an empty map.
+function environmentProblems(nodes: readonly YamlNode[]): string[] {
+  const problems: string[] = []
+  for (const svc of yamlAt(nodes, 'services')?.children ?? []) {
+    if (yamlAt(svc.children, 'env_file') !== undefined) problems.push(`${svc.key} uses env_file`)
+    for (const stray of svc.children.filter((child) => child.key === '-')) {
+      problems.push(`${svc.key} has a list item at line ${stray.line} outside any key (a same-indent list-form environment?)`)
+    }
+    const environment = yamlAt(svc.children, 'environment')
+    if (environment === undefined) continue
+    if (environment.children.length === 0) problems.push(`${svc.key}.environment is empty or not a block map`)
+    for (const entry of environment.children) {
+      if (!INTERPOLATION.test(entry.value)) problems.push(`${svc.key}.environment.${entry.key} (line ${entry.line}) is not a \${VAR} interpolation`)
+    }
+  }
+  return problems
+}
+
 describe('deploy/compose.yml', () => {
   it('runs postgres:16 on a named volume with a pg_isready healthcheck (MSGR-1.9 AC3)', () => {
     const postgres = service('postgres')
@@ -29,6 +53,15 @@ describe('deploy/compose.yml', () => {
     expect(volumes).toContain('pgdata:/var/lib/postgresql/data')
     expect(yamlAt(compose, 'volumes', 'pgdata')).toBeDefined()
     expect(yamlAt(postgres.children, 'healthcheck', 'test')?.value).toContain('pg_isready')
+  })
+
+  it('creates a least-privilege app role on first boot and keeps every Postgres credential away from the server (MSGR-11.3)', () => {
+    const postgres = service('postgres')
+    expect(yamlListValues(yamlAt(postgres.children, 'volumes'))).toContain('./initdb:/docker-entrypoint-initdb.d:ro')
+    expect(yamlAt(postgres.children, 'environment', 'APP_DB_USER')?.value).toMatch(/^\$\{APP_DB_USER:\?/)
+    expect(yamlAt(postgres.children, 'environment', 'APP_DB_PASSWORD')?.value).toMatch(/^\$\{APP_DB_PASSWORD:\?/)
+    const serverKeys = (yamlAt(service('server').children, 'environment')?.children ?? []).map((entry) => entry.key)
+    expect(serverKeys.filter((key) => key.startsWith('APP_DB_') || key.startsWith('POSTGRES_'))).toEqual([])
   })
 
   it('starts the server only once postgres is healthy (MSGR-1.9 AC3)', () => {
@@ -62,14 +95,20 @@ describe('deploy/compose.yml', () => {
   })
 
   it('carries no literal secret: every environment value is a ${VAR} interpolation, and no env_file', () => {
-    const services = yamlAt(compose, 'services')?.children ?? []
-    expect(services.length).toBeGreaterThan(0)
-    for (const svc of services) {
-      expect(yamlAt(svc.children, 'env_file'), `${svc.key} uses env_file`).toBeUndefined()
-      for (const entry of yamlAt(svc.children, 'environment')?.children ?? []) {
-        expect(entry.value, `${svc.key}.environment.${entry.key}`).toMatch(INTERPOLATION)
-      }
-    }
+    expect((yamlAt(compose, 'services')?.children ?? []).length).toBeGreaterThan(0)
+    expect(environmentProblems(compose)).toEqual([])
+  })
+
+  it('refuses a list-form environment written at the key\'s own indent instead of reading it as empty (MSGR-11.3)', () => {
+    const problems = environmentProblems(parseYaml('services:\n  s:\n    environment:\n    - POSTGRES_PASSWORD=literal\n'))
+    expect(problems).not.toEqual([])
+    expect(problems.join('\n')).toContain('line 4')
+  })
+
+  it('still refuses a deeper-indented list-form environment and env_file (MSGR-11.3)', () => {
+    expect(environmentProblems(parseYaml('services:\n  s:\n    environment:\n      - A=${A}\n'))).not.toEqual([])
+    expect(environmentProblems(parseYaml('services:\n  s:\n    env_file: .env\n'))).not.toEqual([])
+    expect(environmentProblems(parseYaml('services:\n  s:\n    environment:\n      A: ${A}\n'))).toEqual([])
   })
 
   it('treats only an empty :- default as an interpolation, never ${VAR:-literal}', () => {
@@ -152,6 +191,28 @@ describe('scripts/ci/compose-no-literal-secrets.sh (the CI secret grep)', () => 
 
   it('still accepts ${VAR}, ${VAR:-} and ${VAR:?message}', () => {
     withCompose('services:\n  s:\n    environment:\n      A: ${A}\n      B: ${B:-}\n      C: ${C:?set C in deploy/.env}\n', (file) => {
+      expect(run(file).status).toBe(0)
+    })
+  })
+
+  // MSGR-11.3: YAML allows a block sequence at its parent key's own indent, so
+  // `environment:` followed by `- KEY=...` at the same column is still its value.
+  it('fails on a literal in a list-form environment written at the key\'s own indent', () => {
+    withCompose('services:\n  s:\n    environment:\n    - POSTGRES_PASSWORD=literal\n', (file) => {
+      const result = run(file)
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain(':4:')
+    })
+  })
+
+  it('accepts a same-indent list-form environment of interpolations', () => {
+    withCompose('services:\n  s:\n    environment:\n    - A=${A}\n    - B=${B:?set B}\n', (file) => {
+      expect(run(file).status).toBe(0)
+    })
+  })
+
+  it('ends the environment block at the next sibling key, so a later same-indent list is not swept in', () => {
+    withCompose('services:\n  s:\n    environment:\n    - A=${A}\n    volumes:\n    - pgdata:/data\n', (file) => {
       expect(run(file).status).toBe(0)
     })
   })
