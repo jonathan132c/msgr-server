@@ -100,7 +100,8 @@ describe('readMigrationSet', () => {
       '0006_messages_client_timestamp.sql',
       '0007_username_hash_reservations.sql',
       '0008_push_tokens.sql',
-      '0009_profiles.sql',
+      '0009_username_links.sql',
+      '0010_profiles.sql',
     ])
   })
 })
@@ -159,14 +160,16 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
         '0006_messages_client_timestamp.sql',
         '0007_username_hash_reservations.sql',
         '0008_push_tokens.sql',
-        '0009_profiles.sql',
+        '0009_username_links.sql',
+        '0010_profiles.sql',
       ],
       skipped: 0,
     })
     const second = await runMigrations(pool)
-    expect(second).toEqual({ applied: [], skipped: 9 })
-    expect(await appliedRows()).toBe(9)
+    expect(second).toEqual({ applied: [], skipped: 10 })
+    expect(await appliedRows()).toBe(10)
     expect(await tableExists('profiles')).toBe(true)
+    expect(await tableExists('username_links')).toBe(true)
     expect(await tableExists('messages')).toBe(true)
     expect(await tableExists('registration_sessions')).toBe(true)
   })

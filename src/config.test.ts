@@ -5,6 +5,7 @@ import {
   DEFAULT_BUNDLE_FETCH_PER_MIN,
   DEFAULT_DISCOVERY_HASHES_PER_DAY,
   DEFAULT_DISCOVERY_LOOKUPS_PER_MIN,
+  DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN,
   DEFAULT_USERNAME_LOOKUP_PER_MIN,
   SECRET_KEYS,
   configDigest,
@@ -25,6 +26,7 @@ const valid: NodeJS.ProcessEnv = {
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '30',
   USERNAME_LOOKUP_PER_MIN: '20',
+  USERNAME_LINK_RESOLVE_PER_MIN: '25',
   DISCOVERY_LOOKUPS_PER_MIN: '3',
   DISCOVERY_HASHES_PER_DAY: '5000',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
@@ -58,6 +60,7 @@ describe('loadConfig', () => {
       rateLimitPerMin: 60,
       bundleFetchPerMin: 30,
       usernameLookupPerMin: 20,
+      usernameLinkResolvePerMin: 25,
       discoveryLookupsPerMin: 3,
       discoveryHashesPerDay: 5000,
       numberHashPepper: 'test-pepper-not-a-real-secret',
@@ -81,6 +84,12 @@ describe('loadConfig', () => {
     expect(DEFAULT_USERNAME_LOOKUP_PER_MIN).toBe(30)
     expect(loadConfig(without('USERNAME_LOOKUP_PER_MIN')).usernameLookupPerMin).toBe(30)
     expect(loadConfig({ ...valid, USERNAME_LOOKUP_PER_MIN: '' }).usernameLookupPerMin).toBe(30)
+  })
+
+  it('defaults USERNAME_LINK_RESOLVE_PER_MIN to 30 when unset or empty (ticket MSGR-2.4-SERVER)', () => {
+    expect(DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN).toBe(30)
+    expect(loadConfig(without('USERNAME_LINK_RESOLVE_PER_MIN')).usernameLinkResolvePerMin).toBe(30)
+    expect(loadConfig({ ...valid, USERNAME_LINK_RESOLVE_PER_MIN: '' }).usernameLinkResolvePerMin).toBe(30)
   })
 
   it('defaults DISCOVERY_LOOKUPS_PER_MIN to 2 and DISCOVERY_HASHES_PER_DAY to 20,000 when unset or empty (ticket MSGR-2.3-SERVER)', () => {
@@ -153,6 +162,8 @@ describe('loadConfig', () => {
     ['BUNDLE_FETCH_PER_MIN', 'sixty'],
     ['USERNAME_LOOKUP_PER_MIN', '0'],
     ['USERNAME_LOOKUP_PER_MIN', 'thirty'],
+    ['USERNAME_LINK_RESOLVE_PER_MIN', '0'],
+    ['USERNAME_LINK_RESOLVE_PER_MIN', 'thirty'],
     ['DISCOVERY_LOOKUPS_PER_MIN', '0'],
     ['DISCOVERY_LOOKUPS_PER_MIN', 'two'],
     ['DISCOVERY_HASHES_PER_DAY', '-5'],
@@ -454,6 +465,7 @@ describe('configDigest', () => {
   })
 
   it.each([
+    ['USERNAME_LINK_RESOLVE_PER_MIN', '31'],
     ['DISCOVERY_LOOKUPS_PER_MIN', '4'],
     ['DISCOVERY_HASHES_PER_DAY', '5001'],
   ])('covers %s (a non-secret tuning key)', (key, value) => {

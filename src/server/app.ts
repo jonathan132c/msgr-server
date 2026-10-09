@@ -5,6 +5,8 @@ import type { FastifyError, FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { AccountStore } from '../accounts/account-store.js'
 import { registerAccountRoutes } from '../accounts/routes.js'
+import { registerUsernameLinkOwnerRoutes, registerUsernameLinkResolveRoute } from '../accounts/username-link-routes.js'
+import { UsernameLinkStore } from '../accounts/username-link-store.js'
 import { registerUsernameRoutes } from '../accounts/username-routes.js'
 import { UsernameStore } from '../accounts/username-store.js'
 import { installDeviceAuth } from '../auth/device-auth.js'
@@ -40,7 +42,8 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * Field names that must never reach a log line: phone number, credentials,
  * verification codes, (MSGR-2.1) the nickname a username is reserved for
  * and the reservation token that confirms it, (MSGR-1.8) a push token,
- * which addresses one phone through Apple or Google, and (MSGR-2.3-SERVER)
+ * which addresses one phone through Apple or Google, (MSGR-2.4) a username
+ * link's ciphertext, which must not linger in log storage, (MSGR-2.3-SERVER)
  * the discovery pepper and the number hashes a caller looks up — an address
  * book the relay must not keep, in a log or anywhere else, and
  * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
@@ -55,6 +58,7 @@ export const REDACTED_FIELDS: readonly string[] = [
   'nickname',
   'reservationToken',
   'token',
+  'usernameCiphertext',
   'pepper',
   'hashes',
   'numberHash',
@@ -196,10 +200,11 @@ export const errorEnvelopeSchema = {
  * when opts.accounts is given, POST /v1/registration and every authenticated
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
- * DELETE /v1/messages/:guid, the /v1/accounts/username routes,
- * PUT/DELETE /v1/accounts/push, PUT /v1/accounts/discoverability, the
- * /v1/discovery routes, PUT /v1/profile, GET /v1/profile/:aci and
- * POST /v1/profile/avatar/upload-url) plus WebSocket delivery on /v1/websocket and
+ * DELETE /v1/messages/:guid, the /v1/accounts/username routes, POST/DELETE
+ * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
+ * PUT /v1/accounts/discoverability, the /v1/discovery routes, PUT /v1/profile,
+ * GET /v1/profile/:aci and POST /v1/profile/avatar/upload-url), the
+ * unauthenticated GET /v1/accounts/username/link/:linkId, plus WebSocket delivery on /v1/websocket and
  * /websocket and push wake for devices without a live socket. GET /metrics is always
  * registered, answering only callers inside config.metricsAllowCidrs.
  */
@@ -336,6 +341,14 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     })
     const objects = opts.objectStore ?? createObjectStore(config)
     const pushTokens = new PushTokenStore(pool)
+    const usernameLinks = new UsernameLinkStore(pool)
+    // Root app, outside device auth: a link holder has no credential. It carries
+    // its own per-IP limiter (USERNAME_LINK_RESOLVE_PER_MIN) instead.
+    registerUsernameLinkResolveRoute(app, {
+      links: usernameLinks,
+      resolvePerMin: config.usernameLinkResolvePerMin,
+      ...(now === undefined ? {} : { now }),
+    })
     const senders = opts.push?.senders ?? createPushSenders(config)
     const pushNow = opts.push?.now ?? now
     const debounceMs = opts.push?.debounceMs
@@ -380,6 +393,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         lookupPerMin: config.usernameLookupPerMin,
         ...(now === undefined ? {} : { now }),
       })
+      registerUsernameLinkOwnerRoutes(scope, { links: usernameLinks })
       registerDiscoveryRoutes(scope, {
         discovery: new DiscoveryStore(pool),
         lookupsPerMin: config.discoveryLookupsPerMin,
