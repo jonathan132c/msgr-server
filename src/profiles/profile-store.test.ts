@@ -3,7 +3,7 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runMigrations } from '../db/migrate.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
-import { ProfileStore } from './profile-store.js'
+import { AVATAR_MAX_PENDING_UPLOADS, AVATAR_UPLOAD_CLAIM_SECONDS, ProfileStore } from './profile-store.js'
 
 const DB_SUITE = 'profile store (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -36,6 +36,21 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return aci
   }
 
+  /** Issue each key to `aci`, as upload-url would, so a write can claim it. */
+  async function issue(aci: string, ...keys: string[]): Promise<void> {
+    for (const key of keys) expect(await store.issueAvatarUpload(aci, key)).toEqual({ kind: 'issued' })
+  }
+
+  /** Age an issued key past the claim window. */
+  async function expire(key: string): Promise<void> {
+    await pool.query(`UPDATE avatar_uploads SET issued_at = now() - make_interval(secs => $2 + 1) WHERE avatar_key = $1`, [key, AVATAR_UPLOAD_CLAIM_SECONDS])
+  }
+
+  async function pending(aci: string): Promise<string[]> {
+    const { rows } = await pool.query<{ avatar_key: string }>('SELECT avatar_key FROM avatar_uploads WHERE aci = $1 ORDER BY avatar_key', [aci])
+    return rows.map((r) => r.avatar_key)
+  }
+
   const write = (avatarKey: string | null, name = 'n') => ({
     nameCiphertext: Buffer.from(name),
     aboutCiphertext: Buffer.from('a'),
@@ -44,6 +59,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
 
   it('creates, then replaces, returning the avatar key each write replaced', async () => {
     const aci = await account()
+    await issue(aci, 'k1', 'k2')
     expect(await store.upsertProfile(aci, write('k1'))).toEqual({ kind: 'saved', previousAvatarKey: null })
     expect(await store.upsertProfile(aci, write('k2', 'renamed'))).toEqual({ kind: 'saved', previousAvatarKey: 'k1' })
     expect(await store.upsertProfile(aci, write(null))).toEqual({ kind: 'saved', previousAvatarKey: 'k2' })
@@ -54,6 +70,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const identityKey = Buffer.from([5, 1, 2, 3])
     const aci = await account(identityKey)
     const name = Buffer.from([0, 255, 1, 254])
+    await issue(aci, 'k')
     await store.upsertProfile(aci, { nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k' })
     expect(await store.getProfile(aci)).toEqual({ nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k', identityKey })
     expect(await store.getProfile(await account())).toBeUndefined()
@@ -68,6 +85,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
 
   it('serializes concurrent writes for one account, so no replaced avatar key is lost', async () => {
     const aci = await account()
+    await issue(aci, 'first', 'b', 'c')
     await store.upsertProfile(aci, write('first'))
     const results = await Promise.all([store.upsertProfile(aci, write('b')), store.upsertProfile(aci, write('c'))])
     const previous = results.map((r) => (r.kind === 'saved' ? r.previousAvatarKey : 'not-found')).sort()
@@ -77,5 +95,51 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     // survivor is never reported as replaced (it would be deleted).
     const loser = winner === 'b' ? 'c' : 'b'
     expect(previous).toEqual(['first', loser].sort())
+  })
+
+  it('MSGR-2.2-SERVER: a write claims an issued key once; a never-issued, another account\'s, reused or expired key is avatar-not-issued and writes nothing', async () => {
+    const aci = await account()
+    const other = await account()
+    await issue(aci, 'mine', 'old')
+    await issue(other, 'theirs')
+    await expire('old')
+    for (const key of ['never-issued', 'theirs', 'old']) {
+      expect(await store.upsertProfile(aci, write(key)), key).toEqual({ kind: 'avatar-not-issued' })
+    }
+    expect(await store.getProfile(aci)).toBeUndefined()
+    expect(await store.upsertProfile(aci, write('mine'))).toEqual({ kind: 'saved', previousAvatarKey: null })
+    expect(await pending(aci)).toEqual(['old'])
+    // Re-sending the current key needs no claim; claiming it again elsewhere is refused.
+    expect(await store.upsertProfile(aci, write('mine', 'renamed'))).toEqual({ kind: 'saved', previousAvatarKey: 'mine' })
+    expect(await store.upsertProfile(aci, write(null))).toEqual({ kind: 'saved', previousAvatarKey: 'mine' })
+    expect(await store.upsertProfile(aci, write('mine'))).toEqual({ kind: 'avatar-not-issued' })
+    expect(await pending(other)).toEqual(['theirs'])
+  })
+
+  it('MSGR-2.2-SERVER: issueAvatarUpload caps unclaimed keys per account and is not-found for a missing account', async () => {
+    const aci = await account()
+    const keys = Array.from({ length: AVATAR_MAX_PENDING_UPLOADS }, (_, i) => `p${i}`)
+    await issue(aci, ...keys)
+    expect(await store.issueAvatarUpload(aci, 'one-too-many')).toEqual({ kind: 'too-many-pending' })
+    expect(await pending(aci)).toEqual(keys)
+    // Another account is not held by this one's cap.
+    await issue(await account(), 'elsewhere')
+    // Claiming one frees a slot.
+    await store.upsertProfile(aci, write('p0'))
+    expect(await store.issueAvatarUpload(aci, 'next')).toEqual({ kind: 'issued' })
+    expect(await store.issueAvatarUpload(randomUUID(), 'ghost')).toEqual({ kind: 'not-found' })
+  })
+
+  it('MSGR-2.2-SERVER: the sweep removes and returns only keys past the claim window, across accounts', async () => {
+    const a = await account()
+    const b = await account()
+    await issue(a, 'a-fresh', 'a-stale')
+    await issue(b, 'b-stale')
+    await expire('a-stale')
+    await expire('b-stale')
+    expect((await store.sweepExpiredAvatarUploads()).sort()).toEqual(['a-stale', 'b-stale'])
+    expect(await pending(a)).toEqual(['a-fresh'])
+    expect(await pending(b)).toEqual([])
+    expect(await store.sweepExpiredAvatarUploads()).toEqual([])
   })
 })

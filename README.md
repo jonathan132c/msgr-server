@@ -319,9 +319,11 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   - `PUT /v1/profile` `{nameCiphertext, aboutCiphertext, avatarKey?}` → 204
     creates or replaces the caller's profile. Both ciphertexts are standard
     base64 of 1-4096 DECODED bytes; a longer one is 400 `VALIDATION_FAILED`
-    naming the field. `avatarKey` must be a key `upload-url` issued to the
-    caller (else 400); omitting it removes the avatar. When the write replaces
-    or removes an avatar key, the old object is deleted after the commit.
+    naming the field. A new `avatarKey` must be a key `upload-url` issued
+    to the caller within the last 10 minutes and not yet used by a profile
+    write (else 400 `VALIDATION_FAILED`); re-sending the current key is
+    allowed, omitting it removes the avatar. When the write replaces or
+    removes an avatar key, the old object is deleted after the commit.
   - `GET /v1/profile/{aci}` → 200 `{nameCiphertext, aboutCiphertext,
     identityKey, avatarUrl?}`: the stored ciphertexts byte for byte, the
     account's public identity key, and, when it has an avatar, a presigned GET
@@ -332,7 +334,11 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     minutes. `content-length` is inside the SigV4 signature, so the store
     refuses any body of another size; the client uploads the avatar already
     encrypted, sending `uploadHeaders` unchanged. 503 `UNAVAILABLE` when no
-    object store is configured.
+    object store is configured. Every issued key is recorded until a profile
+    write claims it: an account may hold at most 3 unclaimed keys (else 429
+    `RATE_LIMITED`, `retryAfter` 600), each call first deletes the objects of
+    up to 32 keys left unclaimed past 10 minutes, and deleting the account
+    deletes the objects of its unclaimed keys along with its avatar.
 - `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
   `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
   `msgr_envelopes_redelivered_total`, plus `msgr_push_attempts_total` and

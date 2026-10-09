@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { authenticatedDevice } from '../auth/device-auth.js'
-import { API_PREFIX, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
+import { API_PREFIX, errorSchema, noQuery, rateLimitedSchema, sendError, sendRateLimited } from '../server/http.js'
 import {
   AVATAR_GET_URL_TTL_SECONDS,
   AVATAR_MAX_BYTES,
@@ -10,6 +10,7 @@ import {
   deleteReplacedAvatar,
 } from './object-store.js'
 import type { ObjectStore } from './object-store.js'
+import { AVATAR_UPLOAD_CLAIM_SECONDS } from './profile-store.js'
 import type { ProfileStore } from './profile-store.js'
 
 /** Largest decoded nameCiphertext / aboutCiphertext: 4 KiB (ticket MSGR-2.2-SERVER). */
@@ -17,7 +18,7 @@ export const PROFILE_CIPHERTEXT_MAX_BYTES = 4096
 
 /** What the profile routes need from the composition root. */
 export interface ProfileRouteDeps {
-  readonly profiles: Pick<ProfileStore, 'upsertProfile' | 'getProfile'>
+  readonly profiles: Pick<ProfileStore, 'upsertProfile' | 'getProfile' | 'issueAvatarUpload' | 'sweepExpiredAvatarUploads'>
   readonly objects: ObjectStore
 }
 
@@ -25,12 +26,14 @@ export interface ProfileRouteDeps {
 const ACI_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 
 /**
- * avatarKey as the server mints it: avatars/<owner aci>/<128 random bits,
- * base64url>. The owner segment is what lets PUT /v1/profile refuse a key
- * minted for someone else — accepting one would let a caller make the
- * server delete another account's avatar when it later replaces its own.
+ * avatarKey as the server mints it: avatars/<owner aci, lower-case>/<128
+ * random bits, base64url>. The shape check is only the cheap first refusal:
+ * PUT /v1/profile also requires the key to be one upload-url issued to the
+ * caller and nobody has claimed yet (ProfileStore.upsertProfile), which is
+ * what keeps a caller from making the server delete another account's
+ * avatar, or store a key whose object nothing tracks.
  */
-const AVATAR_KEY_PATTERN = `^avatars/${ACI_PATTERN}/[A-Za-z0-9_-]{22}$`
+const AVATAR_KEY_PATTERN = '^avatars/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[A-Za-z0-9_-]{22}$'
 
 // Loose bound so a hostile body cannot carry megabytes; the exact limit is on
 // the DECODED length, checked in the handler so the 400 can name the field.
@@ -71,6 +74,10 @@ function decodeCiphertext(value: string, field: string): Buffer {
 /** A fresh avatar object key owned by `aci`. */
 export function newAvatarKey(aci: string): string {
   return `avatars/${aci.toLowerCase()}/${randomBytes(16).toString('base64url')}`
+}
+
+function avatarNotIssued(request: FastifyRequest, reply: FastifyReply): FastifyReply {
+  return sendError(request, reply, 400, 'VALIDATION_FAILED', 'avatarKey must be an unclaimed key upload-url issued to this account')
 }
 
 function storeUnavailable(request: FastifyRequest, reply: FastifyReply): FastifyReply {
@@ -116,11 +123,10 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
         throw err
       }
       const avatarKey = body.avatarKey ?? null
-      if (avatarKey !== null && avatarKey.split('/')[1]?.toLowerCase() !== aci.toLowerCase()) {
-        return sendError(request, reply, 400, 'VALIDATION_FAILED', 'avatarKey must be a key issued to this account')
-      }
+      if (avatarKey !== null && avatarKey.split('/')[1] !== aci.toLowerCase()) return avatarNotIssued(request, reply)
       const result = await deps.profiles.upsertProfile(aci, { nameCiphertext, aboutCiphertext, avatarKey })
       if (result.kind === 'not-found') return sendError(request, reply, 404, 'NOT_FOUND', 'account not found')
+      if (result.kind === 'avatar-not-issued') return avatarNotIssued(request, reply)
       // Replacing or removing the avatar removes the old object, after the
       // commit that dropped its last reference.
       if (result.previousAvatarKey !== null && result.previousAvatarKey !== avatarKey) {
@@ -212,15 +218,24 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
               },
             },
           },
+          404: errorSchema,
           503: errorSchema,
           ...authedErrors,
         },
       },
     },
     async (request, reply) => {
+      const { aci } = authenticatedDevice(request)
+      // Issued keys nobody claimed in time: their upload URLs are long dead,
+      // so their objects are final and nothing references them. Swept here,
+      // before the pending count below, so this account's own expired keys
+      // never hold it at the cap.
+      for (const key of await deps.profiles.sweepExpiredAvatarUploads()) {
+        await deleteReplacedAvatar(deps.objects, key, request.log)
+      }
       // Server-minted, never client-chosen: the key carries its owner, and a
       // fresh one per upload means a replaced avatar never overwrites in place.
-      const avatarKey = newAvatarKey(authenticatedDevice(request).aci)
+      const avatarKey = newAvatarKey(aci)
       let upload
       try {
         upload = deps.objects.signedUploadUrl(avatarKey, request.body.contentLength, AVATAR_UPLOAD_URL_TTL_SECONDS)
@@ -228,6 +243,12 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
         if (err instanceof ObjectStoreUnavailableError) return storeUnavailable(request, reply)
         throw err
       }
+      // Recorded before the URL leaves the server: every object the store can
+      // receive is one a row tracks, until a profile claims it or a sweep or
+      // account deletion removes it.
+      const issued = await deps.profiles.issueAvatarUpload(aci, avatarKey)
+      if (issued.kind === 'not-found') return sendError(request, reply, 404, 'NOT_FOUND', 'account not found')
+      if (issued.kind === 'too-many-pending') return sendRateLimited(request, reply, AVATAR_UPLOAD_CLAIM_SECONDS)
       return { avatarKey, uploadUrl: upload.url, uploadHeaders: { 'content-length': upload.headers['content-length'] ?? '' } }
     },
   )

@@ -194,7 +194,7 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
 
   it('MSGR-11.1: a delete that erased the account logs "account deleted" with the aci', async () => {
     const logs = new LogCapture()
-    const harness = appDeleting({ kind: 'deleted', avatarKey: null }, logs)
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [] }, logs)
     app = harness.app
     const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
     expect(res.statusCode).toBe(204)
@@ -209,7 +209,7 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
   const AVATAR = `avatars/${ACI}/AAAAAAAAAAAAAAAAAAAAAA`
 
   it('MSGR-2.2-SERVER: a delete whose profile had an avatar deletes that object before the 204', async () => {
-    const harness = appDeleting({ kind: 'deleted', avatarKey: AVATAR }, new LogCapture())
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [AVATAR] }, new LogCapture())
     app = harness.app
     const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
     expect(res.statusCode).toBe(204)
@@ -218,7 +218,7 @@ describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
 
   it('MSGR-2.2-SERVER: a failed object delete still answers 204 (the rows are gone) and logs the orphaned key', async () => {
     const logs = new LogCapture()
-    const harness = appDeleting({ kind: 'deleted', avatarKey: AVATAR }, logs, async () => {
+    const harness = appDeleting({ kind: 'deleted', avatarKeys: [AVATAR] }, logs, async () => {
       throw new Error('store down')
     })
     app = harness.app

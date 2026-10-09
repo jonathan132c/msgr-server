@@ -13,7 +13,7 @@ export interface AccountRouteDeps {
   readonly accounts: Pick<AccountStore, 'setLock' | 'clearLock' | 'setDiscoverability' | 'deleteAccount'>
   /** The live delivery sockets (MSGR-1.7); account deletion closes the account's sockets through it. */
   readonly connections: Pick<ConnectionRegistry, 'closeAccount'>
-  /** The avatar object store (MSGR-2.2-SERVER); account deletion removes the profile's avatar object through it. */
+  /** The avatar object store (MSGR-2.2-SERVER); account deletion removes the profile's avatar and unclaimed upload objects through it. */
   readonly objects: Pick<ObjectStore, 'deleteObject'>
 }
 
@@ -86,9 +86,10 @@ export function registerAccountRoutes(scope: FastifyInstance, deps: AccountRoute
       if (result.kind === 'deleted') {
         // The event and the aci only: the number is never logged, not even hashed.
         request.log.info({ aci }, 'account deleted')
-        // After the commit that erased the profile row, like an avatar replace:
-        // the object store cannot join the transaction (deleteReplacedAvatar).
-        if (result.avatarKey !== null) await deleteReplacedAvatar(deps.objects, result.avatarKey, request.log)
+        // After the commit that erased the profile and upload rows, like an
+        // avatar replace: the object store cannot join the transaction
+        // (deleteReplacedAvatar), and the rows were the only references.
+        for (const key of result.avatarKeys) await deleteReplacedAvatar(deps.objects, key, request.log)
       }
       // 204 first, then the sockets: closing them before the response is
       // flushed could let the caller see its socket drop before the 204 arrives.

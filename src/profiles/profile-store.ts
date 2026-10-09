@@ -1,5 +1,20 @@
 import type { Pool } from 'pg'
 import { withTransaction } from '../db/pool.js'
+import { AVATAR_UPLOAD_URL_TTL_SECONDS } from './object-store.js'
+
+/**
+ * How long an issued avatar key stays claimable by PUT /v1/profile: twice the
+ * upload URL's life, so an upload started just before the URL expired still
+ * has time to finish and be claimed. Past it the key is swept and its object
+ * deleted; no upload can land after that, because the URL died first.
+ */
+export const AVATAR_UPLOAD_CLAIM_SECONDS = AVATAR_UPLOAD_URL_TTL_SECONDS * 2
+
+/** Most issued-but-unclaimed avatar keys one account may hold at once; upload-url answers 429 past it. */
+export const AVATAR_MAX_PENDING_UPLOADS = 3
+
+/** Most expired avatar keys one sweep removes, so a single upload-url call does bounded work. */
+export const AVATAR_SWEEP_BATCH = 32
 
 /** One PUT /v1/profile write, already decoded and validated. Ciphertexts are opaque bytes the server cannot open. */
 export interface ProfileWrite {
@@ -12,6 +27,13 @@ export interface ProfileWrite {
 /** upsertProfile's outcome: the avatar key the write replaced (null when there was none), or 'not-found' when the account is gone. */
 export type UpsertProfileResult =
   | { readonly kind: 'saved', readonly previousAvatarKey: string | null }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'avatar-not-issued' }
+
+/** issueAvatarUpload's outcome: 'too-many-pending' when the account already holds AVATAR_MAX_PENDING_UPLOADS unclaimed keys. */
+export type IssueAvatarUploadResult =
+  | { readonly kind: 'issued' }
+  | { readonly kind: 'too-many-pending' }
   | { readonly kind: 'not-found' }
 
 /** A stored profile as GET /v1/profile/:aci serves it, with the account's public identity key. */
@@ -40,6 +62,11 @@ export class ProfileStore {
    * serialize: each reads the key the other wrote, and no replaced key is ever
    * lost (which would orphan its object). It also makes a write racing account
    * deletion either land before it (and be erased with it) or see 'not-found'.
+   *
+   * A NEW avatar key must be one upload-url issued to this account and is
+   * claimed here (its avatar_uploads row deleted, in this transaction):
+   * otherwise 'avatar-not-issued' and nothing is written. Re-sending the
+   * profile's current key needs no claim.
    */
   async upsertProfile(aci: string, write: ProfileWrite): Promise<UpsertProfileResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -49,6 +76,19 @@ export class ProfileStore {
         'SELECT avatar_key FROM profiles WHERE aci = $1',
         [aci],
       )
+      const previousAvatarKey = previous[0]?.avatar_key ?? null
+      if (write.avatarKey !== null && write.avatarKey !== previousAvatarKey) {
+        // Never-issued, another account's, already claimed, or past the claim
+        // window (and so swept, or about to be): a key nothing tracks would
+        // be an object only this profile row could ever delete.
+        const { rows: claimed } = await tx.query(
+          `DELETE FROM avatar_uploads
+           WHERE avatar_key = $1 AND aci = $2 AND issued_at >= now() - make_interval(secs => $3)
+           RETURNING 1`,
+          [write.avatarKey, aci, AVATAR_UPLOAD_CLAIM_SECONDS],
+        )
+        if (claimed.length === 0) return { kind: 'avatar-not-issued' }
+      }
       await tx.query(
         `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key)
          VALUES ($1, $2, $3, $4)
@@ -59,8 +99,49 @@ export class ProfileStore {
            updated_at = now()`,
         [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey],
       )
-      return { kind: 'saved', previousAvatarKey: previous[0]?.avatar_key ?? null }
+      return { kind: 'saved', previousAvatarKey }
     })
+  }
+
+  /**
+   * Record `avatarKey` as issued to `aci`, before upload-url hands out its
+   * presigned PUT. Locks the accounts row like upsertProfile, so it
+   * serializes with account deletion: an issue either lands first (and its
+   * row is read and erased with the account) or sees 'not-found'.
+   */
+  async issueAvatarUpload(aci: string, avatarKey: string): Promise<IssueAvatarUploadResult> {
+    return withTransaction(this.pool, async (tx) => {
+      const { rows: account } = await tx.query('SELECT 1 FROM accounts WHERE aci = $1 FOR NO KEY UPDATE', [aci])
+      if (account.length === 0) return { kind: 'not-found' }
+      const { rows: pending } = await tx.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM avatar_uploads WHERE aci = $1',
+        [aci],
+      )
+      if ((pending[0]?.n ?? 0) >= AVATAR_MAX_PENDING_UPLOADS) return { kind: 'too-many-pending' }
+      await tx.query('INSERT INTO avatar_uploads (avatar_key, aci) VALUES ($1, $2)', [avatarKey, aci])
+      return { kind: 'issued' }
+    })
+  }
+
+  /**
+   * Remove up to AVATAR_SWEEP_BATCH issued keys (any account) that went
+   * unclaimed past AVATAR_UPLOAD_CLAIM_SECONDS and return them, so the caller
+   * deletes their objects. One statement in its own transaction, taking no
+   * lock but the rows it removes (SKIP LOCKED: a concurrent claim or sweep
+   * keeps its row), so it cannot deadlock with account deletion or a claim.
+   */
+  async sweepExpiredAvatarUploads(): Promise<string[]> {
+    const { rows } = await this.pool.query<{ avatar_key: string }>(
+      `DELETE FROM avatar_uploads WHERE avatar_key IN (
+         SELECT avatar_key FROM avatar_uploads
+         WHERE issued_at < now() - make_interval(secs => $1)
+         ORDER BY issued_at
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED)
+       RETURNING avatar_key`,
+      [AVATAR_UPLOAD_CLAIM_SECONDS, AVATAR_SWEEP_BATCH],
+    )
+    return rows.map((row) => row.avatar_key)
   }
 
   /** The account's profile and identity key, or undefined when it has no profile. */

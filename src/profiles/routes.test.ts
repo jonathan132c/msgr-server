@@ -13,7 +13,8 @@ import { LogCapture } from '../testing/log-capture.js'
 import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { AVATAR_GET_URL_TTL_SECONDS, AVATAR_MAX_BYTES, InMemoryObjectStore, UnconfiguredObjectStore } from './object-store.js'
 import type { ObjectStore } from './object-store.js'
-import type { ProfileWrite, StoredProfile, UpsertProfileResult } from './profile-store.js'
+import { AVATAR_UPLOAD_CLAIM_SECONDS } from './profile-store.js'
+import type { IssueAvatarUploadResult, ProfileWrite, StoredProfile, UpsertProfileResult } from './profile-store.js'
 import { PROFILE_CIPHERTEXT_MAX_BYTES, newAvatarKey, registerProfileRoutes } from './routes.js'
 
 const DB_SUITE = 'profile routes (database: MSGR_TEST_DATABASE_URL)'
@@ -90,9 +91,19 @@ describe('profile routes: wiring and validation (no database)', () => {
     },
   }
 
-  /** The routes over a stub profile store, with buildApp's strict ajv; records every write. */
-  function harness(objects: ObjectStore = new InMemoryObjectStore(), stored?: StoredProfile) {
+  interface StubOptions {
+    readonly stored?: StoredProfile
+    readonly upsert?: UpsertProfileResult
+    readonly issue?: IssueAvatarUploadResult
+    /** What each sweep returns, as expired keys. */
+    readonly expired?: readonly string[]
+  }
+
+  /** The routes over a stub profile store, with buildApp's strict ajv; records every write, issue and sweep. */
+  function harness(objects: ObjectStore = new InMemoryObjectStore(), stub: StubOptions = {}) {
     const writes: Array<{ aci: string, write: ProfileWrite }> = []
+    const issued: Array<{ aci: string, avatarKey: string }> = []
+    let sweeps = 0
     const built = Fastify({
       logger: false,
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
@@ -108,14 +119,22 @@ describe('profile routes: wiring and validation (no database)', () => {
         profiles: {
           upsertProfile: async (aci: string, write: ProfileWrite): Promise<UpsertProfileResult> => {
             writes.push({ aci, write })
-            return { kind: 'saved', previousAvatarKey: null }
+            return stub.upsert ?? { kind: 'saved', previousAvatarKey: null }
           },
-          getProfile: async () => stored,
+          getProfile: async () => stub.stored,
+          issueAvatarUpload: async (aci: string, avatarKey: string): Promise<IssueAvatarUploadResult> => {
+            issued.push({ aci, avatarKey })
+            return stub.issue ?? { kind: 'issued' }
+          },
+          sweepExpiredAvatarUploads: async () => {
+            sweeps += 1
+            return [...(stub.expired ?? [])]
+          },
         },
         objects,
       })
     })
-    return { app: built, writes }
+    return { app: built, writes, issued, sweeps: () => sweeps }
   }
 
   const authorization = basic(ACI, PRIMARY_DEVICE_ID, PASSWORD)
@@ -172,6 +191,7 @@ describe('profile routes: wiring and validation (no database)', () => {
     ['a nameCiphertext far over the cap', { nameCiphertext: 'A'.repeat(6000), aboutCiphertext: 'AA==' }],
     ['a non-canonical base64 nameCiphertext', { nameCiphertext: 'AB==', aboutCiphertext: 'AA==' }],
     ['a client-made avatarKey', { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', avatarKey: 'mine.jpg' }],
+    ['an avatarKey under the upper-cased caller aci (never minted)', { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', avatarKey: newAvatarKey(ACI).replace(ACI, ACI.toUpperCase()) }],
   ])('rejects PUT /v1/profile with %s as 400', async (_what, payload) => {
     const h = harness()
     app = h.app
@@ -192,6 +212,50 @@ describe('profile routes: wiring and validation (no database)', () => {
     expect(res.statusCode).toBe(400)
     expect((res.json() as ErrorBody).error.message).toContain('avatarKey')
     expect(h.writes).toEqual([])
+  })
+
+  it('PUT answers 400 naming avatarKey when the store finds no unclaimed issued key to claim', async () => {
+    const h = harness(new InMemoryObjectStore(), { upsert: { kind: 'avatar-not-issued' } })
+    app = h.app
+    const res = await app.inject({
+      method: 'PUT',
+      url: PROFILE,
+      payload: { nameCiphertext: 'AA==', aboutCiphertext: 'AA==', avatarKey: newAvatarKey(ACI) },
+      headers: { authorization },
+    })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.message).toContain('avatarKey')
+  })
+
+  it('POST upload-url records the key as issued to the caller before handing out its URL', async () => {
+    const h = harness()
+    app = h.app
+    const res = await app.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 10 }, headers: { authorization } })
+    expect(res.statusCode).toBe(200)
+    expect(h.issued).toEqual([{ aci: ACI, avatarKey: (res.json() as UploadBody).avatarKey }])
+  })
+
+  it('POST upload-url answers 429 RATE_LIMITED with retryAfter when the account holds too many unclaimed keys', async () => {
+    const h = harness(new InMemoryObjectStore(), { issue: { kind: 'too-many-pending' } })
+    app = h.app
+    const res = await app.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 10 }, headers: { authorization } })
+    expect(res.statusCode).toBe(429)
+    const body = res.json() as ErrorBody & { retryAfter: number }
+    expect(body.error.code).toBe('RATE_LIMITED')
+    expect(body.retryAfter).toBe(AVATAR_UPLOAD_CLAIM_SECONDS)
+  })
+
+  it('POST upload-url deletes the objects of the expired keys the sweep returns, before issuing', async () => {
+    const objects = new InMemoryObjectStore()
+    const stale = newAvatarKey(OTHER_ACI)
+    const staleUpload = objects.signedUploadUrl(stale, 3, 60)
+    expect(objects.putViaUploadUrl(staleUpload.url, Buffer.from('old'))).toBe('stored')
+    const h = harness(objects, { expired: [stale] })
+    app = h.app
+    const res = await app.inject({ method: 'POST', url: UPLOAD_URL, payload: { contentLength: 10 }, headers: { authorization } })
+    expect(res.statusCode).toBe(200)
+    expect(h.sweeps()).toBe(1)
+    expect(objects.keys()).toEqual([])
   })
 
   it('POST upload-url returns a fresh caller-owned key and a PUT URL whose signed length is the declared size', async () => {
@@ -358,5 +422,42 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await putProfile(other, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: ownerKey })).toBe(400)
     expect(await putProfile(other, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==' })).toBe(204)
     expect(objects.keys()).toEqual([ownerKey])
+  })
+
+  it('PUT refuses an avatarKey upload-url never issued, even under the caller\'s own prefix or an upper-case aci', async () => {
+    const aci = await account('+15550700008')
+    const issued = await uploadAvatar(aci, Buffer.from('issued'))
+    const suffix = issued.split('/')[2] ?? ''
+    for (const avatarKey of [newAvatarKey(aci), `avatars/${aci.toUpperCase()}/${suffix}`]) {
+      expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey }), avatarKey).toBe(400)
+    }
+    const { rows } = await pool.query('SELECT 1 FROM profiles WHERE aci = $1', [aci])
+    expect(rows).toEqual([])
+  })
+
+  it('an upload never claimed within the claim window is swept (row and object) by the next upload-url call', async () => {
+    const aci = await account('+15550700010')
+    const abandoned = await uploadAvatar(aci, Buffer.from('abandoned'))
+    await pool.query(`UPDATE avatar_uploads SET issued_at = now() - make_interval(secs => $2 + 1) WHERE avatar_key = $1`, [abandoned, AVATAR_UPLOAD_CLAIM_SECONDS])
+    const fresh = await uploadAvatar(aci, Buffer.from('fresh'))
+    expect(objects.keys()).toEqual([fresh])
+    // The swept key can no longer become the avatar.
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: abandoned })).toBe(400)
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: fresh })).toBe(204)
+    const { rows } = await pool.query('SELECT 1 FROM avatar_uploads WHERE aci = $1', [aci])
+    expect(rows).toEqual([])
+  })
+
+  it('deleting the account removes uploaded objects that never became its avatar', async () => {
+    const aci = await account('+15550700009')
+    const current = await uploadAvatar(aci, Buffer.from('current'))
+    expect(await putProfile(aci, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey: current })).toBe(204)
+    // A client that crashed between uploading and writing its profile, twice.
+    await uploadAvatar(aci, Buffer.from('abandoned-1'))
+    await uploadAvatar(aci, Buffer.from('abandoned-2'))
+    expect(objects.keys()).toHaveLength(3)
+    const res = await app?.inject({ method: 'DELETE', url: '/v1/accounts/me', headers: { authorization: basic(aci, 1, PASSWORD) } })
+    expect(res?.statusCode).toBe(204)
+    expect(objects.keys()).toEqual([])
   })
 })
