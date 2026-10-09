@@ -182,6 +182,26 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       })
     })
 
+    it('MSGR-6.1: a group-tagged row carries groupId; a 1:1 row has no groupId key at all', async () => {
+      const sender = await account({ 1: 1 })
+      const aci = await account({ 1: 10 })
+      const stored = await store.storeBatch(to(aci, sender, [out(1, 10)]))
+      expect(stored.kind).toBe('stored')
+      const groupId = randomUUID()
+      const tagged = await pending(aci, 1, 30)
+      await pool.query('UPDATE messages SET group_id = $2 WHERE guid = $1', [tagged, groupId])
+      const page = await store.listPending(aci, 1, 10)
+      expect(page.messages).toHaveLength(2)
+      expect(page.messages[0]?.guid).toBe(tagged)
+      expect(page.messages[0]?.groupId).toBe(groupId)
+      expect(page.messages[1]).not.toHaveProperty('groupId')
+      const { rows: direct } = await pool.query<{ group_id: string | null }>(
+        'SELECT group_id FROM messages WHERE destination_aci = $1 AND guid <> $2',
+        [aci, tagged],
+      )
+      expect(direct).toEqual([{ group_id: null }])
+    })
+
     it('breaks a server-timestamp tie by guid', async () => {
       const aci = await account({ 1: 10 })
       const high = await pending(aci, 1, 5, { guid: 'ffffffff-0000-4000-8000-000000000000' })

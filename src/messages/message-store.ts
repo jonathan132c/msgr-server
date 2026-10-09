@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../db/pool.js'
 import { ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, envelopeTypeOf } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
@@ -10,12 +10,16 @@ export const MESSAGE_TTL_DAYS = 30
 /** Most pending envelopes kept per recipient device; past it the oldest are dropped (ticket MSGR-1.6). */
 export const MAILBOX_CAP = 10_000
 
-// pg_advisory_xact_lock class for one recipient account's mailbox, beside
-// session-store's 7_340_101/7_340_102, account-store's 7_340_103 and
-// key-store's 7_340_104. Taken alone (no other advisory lock is held while it
-// is), so it cannot deadlock against those — nor against device-store's
-// 7_340_106 (MSGR-7.1 link/unlink), which is also only ever taken alone.
-const LOCK_CLASS_MAILBOX = 7_340_105
+/**
+ * pg_advisory_xact_lock class for one recipient account's mailbox (key:
+ * hashtext(aci)), beside session-store's 7_340_101/7_340_102, account-store's
+ * 7_340_103, key-store's 7_340_104 and device-store's 7_340_106. A 1:1 batch
+ * takes one; a group batch (MSGR-6.1, src/groups/group-store.ts) takes one per
+ * addressed account, in ascending key order, before any row lock. No other
+ * advisory class is ever held alongside it, and every holder of several takes
+ * them in the same order, so it cannot deadlock against itself or the others.
+ */
+export const LOCK_CLASS_MAILBOX = 7_340_105
 
 /** One envelope of a batch, already validated (decoded content, known type code, unique device). */
 export interface OutgoingEnvelope {
@@ -41,6 +45,88 @@ export interface MessageBatch {
 export interface DroppedCount {
   readonly destinationDeviceId: number
   readonly dropped: number
+}
+
+/** One row insertEnvelopes writes: a validated envelope plus the account it is for. */
+export interface EnvelopeRow {
+  readonly guid: string
+  readonly destinationAci: string
+  readonly destinationDeviceId: number
+  /** messages.type code (envelope-type.ts). */
+  readonly type: number
+  readonly content: Buffer
+}
+
+/** What every row of one insertEnvelopes call shares. */
+export interface EnvelopeOrigin {
+  readonly sourceAci: string
+  readonly sourceDeviceId: number
+  readonly clientTimestamp: number
+  /** The group the batch was fanned out for (MSGR-6.1); null for 1:1 mail. */
+  readonly groupId: string | null
+}
+
+/** One mailbox: an (account, device) pair. */
+export interface MailboxAddress {
+  readonly aci: string
+  readonly deviceId: number
+}
+
+/** Envelopes dropped from one mailbox (any account) to hold it at MAILBOX_CAP. */
+export interface MailboxTrim extends MailboxAddress {
+  readonly dropped: number
+}
+
+/**
+ * Insert every row in one statement, each expiring MESSAGE_TTL_DAYS from now.
+ * The caller holds the mailbox lock of every destination account and has
+ * already checked the rows against the device lists.
+ */
+export async function insertEnvelopes(tx: PoolClient, origin: EnvelopeOrigin, rows: readonly EnvelopeRow[]): Promise<void> {
+  await tx.query(
+    `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
+                           type, content, client_timestamp, group_id, server_timestamp, expires_at)
+     SELECT g, a, d, $1, $2, t, c, $3, $4::uuid, now(), now() + make_interval(days => $5)
+     FROM unnest($6::uuid[], $7::uuid[], $8::smallint[], $9::smallint[], $10::bytea[]) AS m (g, a, d, t, c)`,
+    [
+      origin.sourceAci,
+      origin.sourceDeviceId,
+      origin.clientTimestamp,
+      origin.groupId,
+      MESSAGE_TTL_DAYS,
+      rows.map((r) => r.guid),
+      rows.map((r) => r.destinationAci),
+      rows.map((r) => r.destinationDeviceId),
+      rows.map((r) => r.type),
+      rows.map((r) => r.content),
+    ],
+  )
+}
+
+/**
+ * Trim each listed mailbox back to MAILBOX_CAP, oldest first. Per mailbox, so
+ * one device's backlog never evicts another's mail; the newest rows (the batch
+ * just inserted) rank first, so only older envelopes go. Sorted by (aci, deviceId).
+ */
+export async function trimMailboxes(tx: PoolClient, mailboxes: readonly MailboxAddress[]): Promise<MailboxTrim[]> {
+  const { rows } = await tx.query<{ destination_aci: string, destination_device_id: number, dropped: number }>(
+    `WITH target AS (
+       SELECT DISTINCT a, d FROM unnest($1::uuid[], $2::smallint[]) AS t (a, d)
+     ), ranked AS (
+       SELECT m.guid,
+              row_number() OVER (PARTITION BY m.destination_aci, m.destination_device_id
+                                 ORDER BY m.server_timestamp DESC, m.guid DESC) AS rn
+       FROM messages m JOIN target ON m.destination_aci = target.a AND m.destination_device_id = target.d
+     ), gone AS (
+       DELETE FROM messages m USING ranked r
+       WHERE m.guid = r.guid AND r.rn > $3
+       RETURNING m.destination_aci, m.destination_device_id
+     )
+     SELECT destination_aci, destination_device_id, count(*)::int AS dropped FROM gone
+     GROUP BY destination_aci, destination_device_id ORDER BY destination_aci, destination_device_id`,
+    [mailboxes.map((m) => m.aci), mailboxes.map((m) => m.deviceId), MAILBOX_CAP],
+  )
+  return rows.map((row) => ({ aci: row.destination_aci, deviceId: row.destination_device_id, dropped: row.dropped }))
 }
 
 export type StoreBatchResult =
@@ -70,6 +156,12 @@ export interface DeliveredEnvelope {
   readonly timestamp: number
   /** The client-encrypted bytes, base64; never interpreted. */
   readonly content: string
+  /**
+   * MSGR-6.1: the group this envelope was fanned out for, so the client routes
+   * it to that conversation. Absent (not null) on 1:1 mail, so 1:1 frames and
+   * GET items keep their exact pre-groups shape.
+   */
+  readonly groupId?: string
 }
 
 /** A page of one device's pending envelopes, oldest first; more says older-than-the-rest ones remain. */
@@ -96,6 +188,7 @@ export const deliveredEnvelopeSchema = {
     sourceDeviceId: { type: ['integer', 'null'] },
     timestamp: { type: 'integer' },
     content: { type: 'string' },
+    groupId: { type: 'string' },
   },
 } as const
 
@@ -106,6 +199,7 @@ interface PendingRow {
   source_device_id: number | null
   client_timestamp: string
   content: Buffer
+  group_id: string | null
 }
 
 // Only codes this build can name are handed out: a row written by a newer
@@ -125,6 +219,7 @@ function toDelivered(row: PendingRow): DeliveredEnvelope {
     // bigint arrives as a string; every stored value is a safe integer (the PUT schema caps it).
     timestamp: Number(row.client_timestamp),
     content: row.content.toString('base64'),
+    ...(row.group_id === null ? {} : { groupId: row.group_id }),
   }
 }
 
@@ -202,43 +297,21 @@ export class MessageStore {
         if (blocked.length > 0) return { kind: 'blocked' }
       }
 
-      const guids = batch.messages.map(() => randomUUID())
-      await tx.query(
-        `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
-                               type, content, client_timestamp, server_timestamp, expires_at)
-         SELECT g, $1, d, $2, $3, t, c, $4, now(), now() + make_interval(days => $5)
-         FROM unnest($6::uuid[], $7::smallint[], $8::smallint[], $9::bytea[]) AS m (g, d, t, c)`,
-        [
-          batch.destinationAci,
-          batch.sourceAci,
-          batch.sourceDeviceId,
-          batch.clientTimestamp,
-          MESSAGE_TTL_DAYS,
-          guids,
-          batch.messages.map((m) => m.destinationDeviceId),
-          batch.messages.map((m) => m.type),
-          batch.messages.map((m) => m.content),
-        ],
+      const rows = batch.messages.map((m) => ({
+        guid: randomUUID(),
+        destinationAci: batch.destinationAci,
+        destinationDeviceId: m.destinationDeviceId,
+        type: m.type,
+        content: m.content,
+      }))
+      await insertEnvelopes(
+        tx,
+        { sourceAci: batch.sourceAci, sourceDeviceId: batch.sourceDeviceId, clientTimestamp: batch.clientTimestamp, groupId: null },
+        rows,
       )
-
-      // Per device, so one device's backlog never evicts another's mail; the
-      // newest rows of this batch rank first, so only older envelopes go.
-      const { rows: trimmed } = await tx.query<{ destination_device_id: number, dropped: number }>(
-        `WITH ranked AS (
-           SELECT guid, destination_device_id,
-                  row_number() OVER (PARTITION BY destination_device_id ORDER BY server_timestamp DESC, guid DESC) AS rn
-           FROM messages
-           WHERE destination_aci = $1 AND destination_device_id = ANY ($2::smallint[])
-         ), gone AS (
-           DELETE FROM messages m USING ranked r
-           WHERE m.guid = r.guid AND r.rn > $3
-           RETURNING m.destination_device_id
-         )
-         SELECT destination_device_id, count(*)::int AS dropped FROM gone
-         GROUP BY destination_device_id ORDER BY destination_device_id`,
-        [batch.destinationAci, [...submitted], MAILBOX_CAP],
-      )
-      const dropped = trimmed.map((row) => ({ destinationDeviceId: row.destination_device_id, dropped: row.dropped }))
+      const guids = rows.map((row) => row.guid)
+      const trimmed = await trimMailboxes(tx, [...submitted].map((deviceId) => ({ aci: batch.destinationAci, deviceId })))
+      const dropped = trimmed.map((row) => ({ destinationDeviceId: row.deviceId, dropped: row.dropped }))
       return { kind: 'stored', guids, dropped }
     })
   }
@@ -252,7 +325,7 @@ export class MessageStore {
    */
   async listPending(aci: string, deviceId: number, limit: number, exclude: readonly string[] = []): Promise<PendingPage> {
     const { rows } = await this.pool.query<PendingRow>(
-      `SELECT guid, type, source_aci, source_device_id, client_timestamp, content
+      `SELECT guid, type, source_aci, source_device_id, client_timestamp, content, group_id
        FROM messages
        WHERE destination_aci = $1 AND destination_device_id = $2 AND expires_at > now()
          AND type = ANY ($3::smallint[]) AND NOT (guid = ANY ($4::uuid[]))

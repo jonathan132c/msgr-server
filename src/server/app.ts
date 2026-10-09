@@ -20,6 +20,8 @@ import { DeviceStore } from '../devices/device-store.js'
 import { registerDeviceLinkRoute, registerDeviceRoutes } from '../devices/routes.js'
 import { DiscoveryStore } from '../discovery/discovery-store.js'
 import { registerDiscoveryRoutes } from '../discovery/routes.js'
+import { GroupStore } from '../groups/group-store.js'
+import { registerGroupRoutes } from '../groups/routes.js'
 import { KeyStore } from '../keys/key-store.js'
 import { registerKeyRoutes } from '../keys/routes.js'
 import { MessageStore } from '../messages/message-store.js'
@@ -405,6 +407,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       })
       registerUsernameLinkOwnerRoutes(scope, { links: usernameLinks })
       registerBlockRoutes(scope, { blocks: new BlockStore(pool) })
+      registerGroupRoutes(scope, { groups: new GroupStore(pool), notifier: mailbox })
       registerDiscoveryRoutes(scope, {
         discovery: new DiscoveryStore(pool),
         lookupsPerMin: config.discoveryLookupsPerMin,

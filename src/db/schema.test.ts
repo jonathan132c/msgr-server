@@ -171,6 +171,34 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.map((c) => c.name)).not.toContain('link_code')
   })
 
+  it('adds groups holding a revision, the state only as CIPHERTEXT and four permission levels; rosters as (group, aci, role) (0012, MSGR-6.1)', async () => {
+    const columns = await repoColumns()
+    expect(columns.filter((c) => c.table === 'groups')).toEqual([
+      { table: 'groups', name: 'id', type: 'uuid' },
+      { table: 'groups', name: 'revision', type: 'integer' },
+      { table: 'groups', name: 'state_ciphertext', type: 'bytea' },
+      { table: 'groups', name: 'perm_add_members', type: 'text' },
+      { table: 'groups', name: 'perm_send_messages', type: 'text' },
+      { table: 'groups', name: 'perm_edit_info', type: 'text' },
+      { table: 'groups', name: 'perm_pin_messages', type: 'text' },
+      { table: 'groups', name: 'invite_link_approval', type: 'boolean' },
+      { table: 'groups', name: 'created_at', type: 'timestamptz' },
+    ])
+    expect(columns.filter((c) => c.table === 'group_members')).toEqual([
+      { table: 'group_members', name: 'group_id', type: 'uuid' },
+      { table: 'group_members', name: 'aci', type: 'uuid' },
+      { table: 'group_members', name: 'role', type: 'text' },
+      { table: 'group_members', name: 'joined_at', type: 'timestamptz' },
+    ])
+    // A raw link id column would let a leaked table join anyone's group.
+    expect(columns.filter((c) => c.table === 'group_invite_links')).toEqual([
+      { table: 'group_invite_links', name: 'group_id', type: 'uuid' },
+      { table: 'group_invite_links', name: 'link_hash', type: 'bytea' },
+      { table: 'group_invite_links', name: 'created_at', type: 'timestamptz' },
+    ])
+    expect(columns).toContainEqual({ table: 'messages', name: 'group_id', type: 'uuid' })
+  })
+
   it('adds blocks holding only (blocker_aci, blocked_aci) pairs and a timestamp (0011, MSGR-2.5)', async () => {
     const columns = (await repoColumns()).filter((c) => c.table === 'blocks')
     expect(columns).toEqual([
@@ -286,6 +314,43 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     expect(held).toEqual([])
     const { rows: others } = await pool.query('SELECT 1 FROM blocks WHERE blocker_aci = $1', [other])
     expect(others).toHaveLength(1)
+  })
+
+  it('bounds the group state to 64 KiB, checks roles and the 32-byte link hash, and cascades with group and member (0012)', async () => {
+    const admin = 'ac3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    const member = 'bc3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    const group = 'dc3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x09'), ($2, '\\x0a')`, [admin, member])
+    const create = (id: string, state: Buffer) => pool.query(
+      `INSERT INTO groups (id, state_ciphertext, perm_add_members, perm_send_messages, perm_edit_info, perm_pin_messages)
+       VALUES ($1, $2, 'admins', 'members', 'members', 'admins')`,
+      [id, state],
+    )
+    await expect(create(group, Buffer.alloc(65537, 1))).rejects.toThrow(/groups_state_ciphertext_len/)
+    await expect(create(group, Buffer.alloc(0))).rejects.toThrow(/groups_state_ciphertext_len/)
+    await create(group, Buffer.alloc(65536, 1))
+    await expect(
+      pool.query(`UPDATE groups SET perm_send_messages = 'everyone' WHERE id = $1`, [group]),
+    ).rejects.toThrow(/groups_perm_send_messages_check/)
+    const add = (aci: string, role: string) => pool.query('INSERT INTO group_members (group_id, aci, role) VALUES ($1, $2, $3)', [group, aci, role])
+    await expect(add(admin, 'owner')).rejects.toThrow(/group_members_role_check/)
+    await add(admin, 'admin')
+    await add(member, 'pending')
+    await expect(add(member, 'member')).rejects.toThrow(/group_members_pkey/)
+    const link = (hash: Buffer) => pool.query('INSERT INTO group_invite_links (group_id, link_hash) VALUES ($1, $2)', [group, hash])
+    await expect(link(Buffer.alloc(16, 1))).rejects.toThrow(/group_invite_links_hash_len/)
+    await link(Buffer.alloc(32, 1))
+    // Deleting a member's account removes its roster row (the backstop cascade).
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [member])
+    const { rows: members } = await pool.query('SELECT aci FROM group_members WHERE group_id = $1', [group])
+    expect(members).toEqual([{ aci: admin }])
+    // Deleting the group removes its roster and its link.
+    await pool.query('DELETE FROM groups WHERE id = $1', [group])
+    const { rows: left } = await pool.query(
+      'SELECT (SELECT count(*)::int FROM group_members WHERE group_id = $1) AS m, (SELECT count(*)::int FROM group_invite_links WHERE group_id = $1) AS l',
+      [group],
+    )
+    expect(left).toEqual([{ m: 0, l: 0 }])
   })
 
   it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {

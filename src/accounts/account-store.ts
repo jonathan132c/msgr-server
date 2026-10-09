@@ -175,8 +175,18 @@ export class AccountStore {
    * deadlocking. number_hash is read before the lock, so the row is
    * re-checked after it: a concurrent delete makes this one 'not-found'.
    *
+   * Group memberships (MSGR-6.1) are deleted explicitly, before the accounts
+   * row, and each affected group's revision goes up by one, so the remaining
+   * members see the roster change; a group left with no active member is
+   * deleted. No deadlock with the group routes (src/groups/group-store.ts):
+   * membership writers lock the group row first and lock accounts only for
+   * acis not yet on that group's roster, which can never be in this
+   * function's group set; a group send locks devices only after the group
+   * row, and this function reaches devices (through the accounts cascade)
+   * only after its group locks.
+   *
    * This is the ONE place account erasure lives: tickets that add per-account
-   * rows (profiles MSGR-2.2, group memberships MSGR-6.1; blocks MSGR-2.5
+   * rows (profiles MSGR-2.2; blocks MSGR-2.5 and group memberships MSGR-6.1
    * already did) extend this function, inside this transaction.
    */
   async deleteAccount(aci: string): Promise<DeleteAccountResult> {
@@ -187,6 +197,31 @@ export class AccountStore {
       await tx.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_ACCOUNT, numberHash.toString('hex')])
       const { rows: locked } = await tx.query('SELECT 1 FROM accounts WHERE aci = $1 FOR UPDATE', [aci])
       if (locked.length === 0) return { kind: 'not-found' }
+      // MSGR-6.1: leave every group BEFORE the accounts delete, so each group
+      // the account was in moves to a new revision (its other members refetch)
+      // rather than losing the row silently to group_members' cascade.
+      const { rows: groups } = await tx.query<{ id: string }>(
+        'SELECT id FROM groups WHERE id IN (SELECT group_id FROM group_members WHERE aci = $1) ORDER BY id FOR UPDATE',
+        [aci],
+      )
+      if (groups.length > 0) {
+        const ids = groups.map((g) => g.id)
+        // Re-checked under the group locks: a PATCH that removed the account
+        // while this waited has already moved that group's revision.
+        await tx.query(
+          `UPDATE groups g SET revision = revision + 1
+           WHERE g.id = ANY ($1::uuid[]) AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.aci = $2)`,
+          [ids, aci],
+        )
+        await tx.query('DELETE FROM group_members WHERE aci = $1', [aci])
+        // A group with no active member left has no one to fan out to or to
+        // approve a pending join: it goes, as when its last member leaves by PATCH.
+        await tx.query(
+          `DELETE FROM groups g WHERE g.id = ANY ($1::uuid[])
+             AND NOT EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.role <> 'pending')`,
+          [ids],
+        )
+      }
       await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
       await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
       // MSGR-2.5: blocks the account HOLDS went with the accounts row (0011's

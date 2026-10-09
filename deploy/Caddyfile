@@ -40,6 +40,18 @@
 		reverse_proxy server:8080
 	}
 
+	# PUT /v1/groups/{id}/messages (MSGR-6.1) fans one batch out to every
+	# device of up to 1,000 members; its per-route limit is
+	# GROUP_MESSAGES_BODY_LIMIT (src/groups/routes.ts), the same ~16.8 MiB, so
+	# it gets the same 17 MiB edge limit. fastify still enforces the exact bound
+	# per route, and the other group routes keep fastify's 1 MiB default.
+	handle /v1/groups/* {
+		request_body {
+			max_size 17MiB
+		}
+		reverse_proxy server:8080
+	}
+
 	# Every other request: 1 MiB. reverse_proxy passes WebSocket upgrades
 	# (/websocket, /v1/websocket) through natively; the server trusts exactly
 	# this one proxy hop (TRUSTED_PROXY_HOPS in src/server/app.ts).
