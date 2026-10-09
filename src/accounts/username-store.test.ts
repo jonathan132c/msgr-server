@@ -3,6 +3,7 @@ import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { canonicalUsername, usernameHash } from '../crypto/username-hash.js'
 import { runMigrations } from '../db/migrate.js'
+import { UsernameLinkStore } from './username-link-store.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
 import { RESERVATION_MINUTES, UsernameStore } from './username-store.js'
 import type { ReserveResult } from './username-store.js'
@@ -184,5 +185,30 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     await store.deleteUsername(aci)
     await store.deleteUsername(aci)
     expect(await store.confirm(aci, reservationToken)).toEqual({ kind: 'expired' })
+  })
+
+  /** Mint a username link (MSGR-2.4) for an account that holds a username; returns the raw id. */
+  async function linkFor(aci: string): Promise<Buffer> {
+    const result = await new UsernameLinkStore(pool).setLink(aci, Buffer.from('ciphertext'))
+    if (result.kind !== 'created') throw new Error(`expected created, got ${result.kind}`)
+    return Buffer.from(result.linkId, 'hex')
+  }
+
+  it('deleting a username also revokes its username link (MSGR-2.4)', async () => {
+    const store = new UsernameStore(pool)
+    const aci = await account()
+    await store.confirm(aci, reserved(await store.reserve(aci, 'rowan')).reservationToken)
+    const linkId = await linkFor(aci)
+    await store.deleteUsername(aci)
+    expect(await new UsernameLinkStore(pool).resolve(linkId)).toEqual({ kind: 'not-found' })
+  })
+
+  it('confirming a new username revokes the link that carried the old one (MSGR-2.4)', async () => {
+    const store = new UsernameStore(pool)
+    const aci = await account()
+    await store.confirm(aci, reserved(await store.reserve(aci, 'rowan')).reservationToken)
+    const linkId = await linkFor(aci)
+    await store.confirm(aci, reserved(await store.reserve(aci, 'ember')).reservationToken)
+    expect(await new UsernameLinkStore(pool).resolve(linkId)).toEqual({ kind: 'not-found' })
   })
 })

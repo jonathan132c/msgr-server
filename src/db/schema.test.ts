@@ -151,6 +151,16 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'push_tokens', name: 'updated_at', type: 'timestamptz' },
     ])
   })
+
+  it('adds username_links holding one link id and a username CIPHERTEXT per account, never a plaintext username (0009)', async () => {
+    const columns = (await repoColumns()).filter((c) => c.table === 'username_links')
+    expect(columns).toEqual([
+      { table: 'username_links', name: 'aci', type: 'uuid' },
+      { table: 'username_links', name: 'link_id', type: 'bytea' },
+      { table: 'username_links', name: 'username_ciphertext', type: 'bytea' },
+      { table: 'username_links', name: 'created_at', type: 'timestamptz' },
+    ])
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
@@ -215,6 +225,24 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     ).rejects.toThrow(/push_tokens_platform_check/)
     await pool.query('DELETE FROM devices WHERE aci = $1', [aci])
     const { rows } = await pool.query('SELECT 1 FROM push_tokens WHERE aci = $1', [aci])
+    expect(rows).toEqual([])
+  })
+
+  it('keeps one 16-byte link per account, a unique link id, a bounded ciphertext, and cascades with the account (0009)', async () => {
+    const aci = '5c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    const other = '4c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x04'), ($2, '\\x05')`, [aci, other])
+    const link = (owner: string, id: Buffer, ct: Buffer) =>
+      pool.query('INSERT INTO username_links (aci, link_id, username_ciphertext) VALUES ($1, $2, $3)', [owner, id, ct])
+    await expect(link(aci, Buffer.alloc(15, 1), Buffer.from('c'))).rejects.toThrow(/username_links_link_id_len/)
+    await expect(link(aci, Buffer.alloc(17, 1), Buffer.from('c'))).rejects.toThrow(/username_links_link_id_len/)
+    await expect(link(aci, Buffer.alloc(16, 1), Buffer.alloc(0))).rejects.toThrow(/username_links_ciphertext_len/)
+    await expect(link(aci, Buffer.alloc(16, 1), Buffer.alloc(129, 7))).rejects.toThrow(/username_links_ciphertext_len/)
+    await link(aci, Buffer.alloc(16, 1), Buffer.alloc(128, 7))
+    await expect(link(aci, Buffer.alloc(16, 2), Buffer.from('c'))).rejects.toThrow(/username_links_pkey/)
+    await expect(link(other, Buffer.alloc(16, 1), Buffer.from('c'))).rejects.toThrow(/username_links_link_id_key/)
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
+    const { rows } = await pool.query('SELECT 1 FROM username_links WHERE aci = $1', [aci])
     expect(rows).toEqual([])
   })
 
