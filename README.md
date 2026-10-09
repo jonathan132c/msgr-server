@@ -14,6 +14,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 ## Layout
 
     src/server/main.ts   entrypoint; loads config fail-closed, then listens on PORT (default 8080)
+    src/server/entry.ts  container entrypoint: config check, migrations, then main.ts (fails the container on either)
     src/server/app.ts    buildApp(config, opts): redacting JSON logger, strict schemas, error envelope, GET /healthz,
                          the registration routes when opts.registration is given, and POST /v1/registration plus
                          the device-authenticated scope when opts.accounts is given (main.ts always gives both)
@@ -38,6 +39,9 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/version.ts       buildSha from MSGR_BUILD_SHA ("dev" fallback)
     src/**/*.test.ts     vitest tests, colocated with the code they cover
     dist/                tsc output (gitignored)
+    Dockerfile           production image (node:22 build, distroless nodejs22 runtime, non-root)
+    deploy/              production compose stack (postgres, server, Caddy TLS edge); see deploy/README.md
+    docs/manual-tests.md human-only verification steps (live deploy, running stack)
     .env.example         the env keys the server reads; copy to .env locally
 
 ## The gate
@@ -358,3 +362,5 @@ definition, whatever it fixes.
   before any handler runs.
 - **TLS terminates at the edge.** The server speaks plain HTTP/WS behind a
   TLS-terminating proxy and is never exposed to the internet directly.
+  The production stack (`deploy/`, see `deploy/README.md`) puts a Caddy edge
+  in front and publishes no host port for the server.
