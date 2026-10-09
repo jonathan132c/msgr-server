@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { ConfigError, DEFAULT_BUNDLE_FETCH_PER_MIN, DEFAULT_USERNAME_LOOKUP_PER_MIN, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
+import { ConfigError, DEFAULT_BUNDLE_FETCH_PER_MIN, DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN, DEFAULT_USERNAME_LOOKUP_PER_MIN, SECRET_KEYS, configDigest, loadConfig, loadConfigOrReport } from './config.js'
 import { buildSha } from './version.js'
 import { apnsTestEnv, fcmTestEnv, testPushKeys } from './testing/fixtures.js'
 
@@ -15,6 +15,7 @@ const valid: NodeJS.ProcessEnv = {
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '30',
   USERNAME_LOOKUP_PER_MIN: '20',
+  USERNAME_LINK_RESOLVE_PER_MIN: '25',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 }
 
@@ -45,6 +46,7 @@ describe('loadConfig', () => {
       rateLimitPerMin: 60,
       bundleFetchPerMin: 30,
       usernameLookupPerMin: 20,
+      usernameLinkResolvePerMin: 25,
       numberHashPepper: 'test-pepper-not-a-real-secret',
       metricsAllowCidrs: [],
       buildSha,
@@ -65,6 +67,12 @@ describe('loadConfig', () => {
     expect(DEFAULT_USERNAME_LOOKUP_PER_MIN).toBe(30)
     expect(loadConfig(without('USERNAME_LOOKUP_PER_MIN')).usernameLookupPerMin).toBe(30)
     expect(loadConfig({ ...valid, USERNAME_LOOKUP_PER_MIN: '' }).usernameLookupPerMin).toBe(30)
+  })
+
+  it('defaults USERNAME_LINK_RESOLVE_PER_MIN to 30 when unset or empty (ticket MSGR-2.4-SERVER)', () => {
+    expect(DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN).toBe(30)
+    expect(loadConfig(without('USERNAME_LINK_RESOLVE_PER_MIN')).usernameLinkResolvePerMin).toBe(30)
+    expect(loadConfig({ ...valid, USERNAME_LINK_RESOLVE_PER_MIN: '' }).usernameLinkResolvePerMin).toBe(30)
   })
 
   it('accepts the known MSGR_BUILD_SHA key', () => {
@@ -117,6 +125,8 @@ describe('loadConfig', () => {
     ['BUNDLE_FETCH_PER_MIN', 'sixty'],
     ['USERNAME_LOOKUP_PER_MIN', '0'],
     ['USERNAME_LOOKUP_PER_MIN', 'thirty'],
+    ['USERNAME_LINK_RESOLVE_PER_MIN', '0'],
+    ['USERNAME_LINK_RESOLVE_PER_MIN', 'thirty'],
     ['DATABASE_URL', 'mysql://u:p@h/db'],
   ])('rejects a malformed %s (%s) by name', (key, value) => {
     expect(errorOf({ ...valid, [key]: value }).message).toContain(key)
@@ -349,6 +359,11 @@ describe('configDigest', () => {
 
   it('covers USERNAME_LOOKUP_PER_MIN (a non-secret tuning key)', () => {
     const other = { ...valid, USERNAME_LOOKUP_PER_MIN: '31' }
+    expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
+  })
+
+  it('covers USERNAME_LINK_RESOLVE_PER_MIN (a non-secret tuning key)', () => {
+    const other = { ...valid, USERNAME_LINK_RESOLVE_PER_MIN: '31' }
     expect(configDigest(loadConfig(other))).not.toBe(configDigest(loadConfig(valid)))
   })
 })

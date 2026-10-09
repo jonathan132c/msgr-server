@@ -96,9 +96,11 @@ export class UsernameStore {
 
   /**
    * Spend a live reservation: set the account's username and username_hash
-   * (replacing any previous one, which frees its discriminator) and delete
-   * the reservation. An unknown token, an expired one and another account's
-   * all answer 'expired' and change nothing, so the reply is no oracle.
+   * (replacing any previous one, which frees its discriminator), delete the
+   * reservation, and revoke the account's username link (MSGR-2.4): it holds
+   * the OLD username's ciphertext, and a link must not outlive its subject.
+   * An unknown token, an expired one and another account's all answer
+   * 'expired' and change nothing, so the reply is no oracle.
    */
   async confirm(aci: string, reservationToken: string): Promise<ConfirmResult> {
     const hash = tokenHash(reservationToken)
@@ -126,18 +128,23 @@ export class UsernameStore {
         username,
         usernameHash(username),
       ])
+      // After the accounts UPDATE: that row lock is the one setLink takes FOR
+      // UPDATE, so no mint can land between this delete and the commit.
+      await tx.query('DELETE FROM username_links WHERE aci = $1', [aci])
       return { kind: 'confirmed', username }
     })
   }
 
   /**
-   * Remove the account's username, its hash and any pending reservation.
+   * Remove the account's username, its hash, any pending reservation and its
+   * username link (MSGR-2.4), so a shared link stops resolving with the name.
    * Idempotent: an account without a username is left as it is.
    */
   async deleteUsername(aci: string): Promise<void> {
     await withTransaction(this.pool, async (tx) => {
       await tx.query('DELETE FROM username_reservations WHERE aci = $1', [aci])
       await tx.query('UPDATE accounts SET username = NULL, username_hash = NULL WHERE aci = $1', [aci])
+      await tx.query('DELETE FROM username_links WHERE aci = $1', [aci])
     })
   }
 

@@ -20,6 +20,7 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '60',
   USERNAME_LOOKUP_PER_MIN: '30',
+  USERNAME_LINK_RESOLVE_PER_MIN: '30',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
 }
 
