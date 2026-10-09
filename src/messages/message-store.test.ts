@@ -113,6 +113,32 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     })
   })
 
+  it('MSGR-2.5: a batch from a sender the recipient has blocked is blocked, writing nothing and trimming nothing', async () => {
+    const sender = await account({ 1: 1 })
+    const recipient = await account({ 1: 10 })
+    // An envelope already queued from someone else must survive untouched.
+    expect((await store.storeBatch(to(recipient, await account({ 1: 2 }), [out(1, 10)]))).kind).toBe('stored')
+    await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2)', [recipient, sender])
+    expect(await store.storeBatch(to(recipient, sender, [out(1, 10)]))).toEqual({ kind: 'blocked' })
+    expect(await rows(recipient)).toBe(1)
+    // The block runs one way only: the recipient can still write to the sender.
+    expect((await store.storeBatch(to(sender, recipient, [out(1, 1)]))).kind).toBe('stored')
+  })
+
+  it('MSGR-2.5: a blocked sender still gets the same mismatch and stale answers as an unblocked one', async () => {
+    const blocked = await account({ 1: 1 })
+    const unblocked = await account({ 1: 2 })
+    const recipient = await account({ 1: 10, 2: 20 })
+    await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2)', [recipient, blocked])
+    for (const messages of [[out(1, 10)], [out(1, 10), out(2, 21)]]) {
+      const a = await store.storeBatch(to(recipient, blocked, messages))
+      const b = await store.storeBatch(to(recipient, unblocked, messages))
+      expect(a.kind).not.toBe('blocked')
+      expect(a).toEqual(b)
+    }
+    expect(await rows(recipient)).toBe(0)
+  })
+
   /**
    * One row written directly, so server_timestamp, type and expiry are under
    * the test's control. server_timestamp is a fixed instant minus secondsAgo

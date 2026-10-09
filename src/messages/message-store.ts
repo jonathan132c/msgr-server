@@ -52,6 +52,8 @@ export type StoreBatchResult =
   | { readonly kind: 'device-mismatch', readonly missingDevices: readonly number[], readonly extraDevices: readonly number[] }
   /** Every device is addressed, but these registration ids are out of date; nothing was stored. Ascending. */
   | { readonly kind: 'stale-devices', readonly staleDevices: readonly number[] }
+  /** The recipient has blocked the sender (MSGR-2.5); nothing was stored, and the route must answer exactly as for 'stored'. */
+  | { readonly kind: 'blocked' }
 
 /**
  * One pending envelope as every delivery path hands it out — WebSocket frame,
@@ -148,6 +150,9 @@ export class MessageStore {
    *
    * When the sender writes to its own aci (own-device sync fan-out), its own
    * device is not expected: addressing it counts as an extra device.
+   *
+   * When the recipient has blocked the sender (MSGR-2.5) a batch that passes
+   * every check is 'blocked': nothing is inserted and nothing is trimmed.
    */
   async storeBatch(batch: MessageBatch): Promise<StoreBatchResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -181,6 +186,21 @@ export class MessageStore {
         .map((m) => m.destinationDeviceId)
         .sort((a, b) => a - b)
       if (staleDevices.length > 0) return { kind: 'stale-devices', staleDevices }
+
+      // MSGR-2.5: probed only AFTER the 404/409/410 checks, so a blocked sender
+      // gets, for every input, exactly the answer an unblocked one would: a
+      // probe before them would answer 200 to a wrong device set, which is
+      // itself the tell. The device set this still reveals is public through
+      // GET /v1/keys anyway. Read under the mailbox lock already held, taking
+      // no lock of its own. Remaining tell: the skipped INSERT makes a blocked
+      // PUT a little faster; masking latency is out of this ticket's scope.
+      if (!ownAci) {
+        const { rows: blocked } = await tx.query(
+          'SELECT 1 FROM blocks WHERE blocker_aci = $1 AND blocked_aci = $2',
+          [batch.destinationAci, batch.sourceAci],
+        )
+        if (blocked.length > 0) return { kind: 'blocked' }
+      }
 
       const guids = batch.messages.map(() => randomUUID())
       await tx.query(

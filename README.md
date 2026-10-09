@@ -23,6 +23,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/accounts/        AccountStore (create/re-register, registration lock, device verify, deleteAccount) and the
                          account routes (registration lock, DELETE /v1/accounts/me);
                          UsernameStore, the reserved-nickname list and the /v1/accounts/username routes
+                         BlockStore and the /v1/accounts/blocks routes (MSGR-2.5)
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
                          GET /v1/messages, DELETE /v1/messages/:guid, the post-commit MailboxNotifier and the sweep
@@ -133,6 +134,10 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - `link_codes` (0010) holds each device-link code only as `code_hash`
   (SHA-256), with who minted it, its expiry and `used_at`; 0010 also indexes
   linked devices by `last_seen_at` for the idle sweep.
+- `blocks` (0011) holds `(blocker_aci, blocked_aci)` pairs (primary key both,
+  CHECKed not equal). The blocker side cascades with the account; `blocked_aci`
+  has no foreign key (any well-formed aci can be blocked) and is indexed for
+  `deleteAccount`'s explicit delete of the rows naming a deleted account.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -203,7 +208,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     changes. One transaction (`AccountStore.deleteAccount`) removes the account
     row, every device, identity key, prekey of every kind, envelope queued for
     the account, push token, the username and its hash, and any username
-    reservation; envelopes the account sent to others are left to their
+    reservation, every block the account holds and every block naming it
+    (MSGR-2.5); envelopes the account sent to others are left to their
     recipients. The number_hash is free at once: registering the number again
     creates a fresh account with a new aci. After the 204 is written, every
     WebSocket of the account's devices is closed with code 4401. The log line
@@ -252,6 +258,11 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     in-process mailbox notification fires after the commit, never before.
     The route's body limit is ~17.6 MB so a full batch of maximum envelopes
     reaches validation instead of a 413.
+    When the recipient has blocked the sender (MSGR-2.5), a batch that passes
+    every check above is answered 200 `{}` exactly as if stored, but nothing is
+    stored, notified (no WebSocket drain, no push wake) or logged; a wrong
+    device set still gets the same 409/410, so the block is not detectable
+    from the response.
   - `GET /v1/messages` → `{messages: [{guid, type, sourceAci, sourceDeviceId,
     timestamp, content}], more}` (MSGR-1.7): the calling device's pending
     envelopes, oldest server timestamp first (guid breaks ties), at most 100;
@@ -297,6 +308,14 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     revoked id is the same 404 `NOT_FOUND`. `usernameCiphertext` is redacted
     from logs; the request URL (and so the `linkId`) is logged as for every
     route.
+  - Blocks (MSGR-2.5). `PUT /v1/accounts/blocks/{aci}` → 204 blocks an aci
+    for the calling account; `DELETE /v1/accounts/blocks/{aci}` → 204 unblocks
+    it; both are idempotent and accept any well-formed aci, account or not (no
+    existence oracle). Blocking oneself is 400 `VALIDATION_FAILED`; a new block
+    past 1024 is 409 `BLOCK_LIMIT_REACHED`. `GET /v1/accounts/blocks` →
+    `{blocks: [aci, ...]}` (lowercase, oldest first) for device sync. Neither
+    PUT nor DELETE writes an access-log line, since their URL names the blocked
+    aci. Message requests stay client-side; the relay keeps only this list.
   - Contact discovery (MSGR-2.3; hashed lookup, not private contact
     discovery — read `docs/discovery.md`). `PUT /v1/accounts/discoverability`
     `{byNumber: boolean}` → 204 sets `accounts.discoverable_by_number`

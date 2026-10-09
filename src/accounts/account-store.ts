@@ -162,6 +162,12 @@ export class AccountStore {
    * free for an immediate re-registration (as a fresh aci). messages has no
    * foreign key, so every envelope queued FOR the account is deleted
    * explicitly; envelopes it sent to others stay, like on re-registration.
+   * Blocks (MSGR-2.5) go in both directions: those the account holds cascade
+   * with the accounts row, those naming it (blocked_aci has no foreign key)
+   * are deleted explicitly. A block of this aci committed by another account
+   * concurrently, after that delete, can survive; it is inert, because a
+   * deleted aci is never issued again. Re-registration keeps the aci and so
+   * keeps its blocks, for the new primary device to sync through GET.
    *
    * Lock order copies register()'s re-registration branch (advisory lock on
    * the number_hash, then the accounts row FOR UPDATE), so a concurrent
@@ -170,8 +176,8 @@ export class AccountStore {
    * re-checked after it: a concurrent delete makes this one 'not-found'.
    *
    * This is the ONE place account erasure lives: tickets that add per-account
-   * rows (profiles MSGR-2.2, blocks MSGR-2.5, group memberships MSGR-6.1)
-   * extend this function, inside this transaction.
+   * rows (profiles MSGR-2.2, group memberships MSGR-6.1; blocks MSGR-2.5
+   * already did) extend this function, inside this transaction.
    */
   async deleteAccount(aci: string): Promise<DeleteAccountResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -183,6 +189,9 @@ export class AccountStore {
       if (locked.length === 0) return { kind: 'not-found' }
       await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
       await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
+      // MSGR-2.5: blocks the account HOLDS went with the accounts row (0011's
+      // cascade); blocks NAMING it have no foreign key, so they go here.
+      await tx.query('DELETE FROM blocks WHERE blocked_aci = $1', [aci])
       return { kind: 'deleted' }
     })
   }
