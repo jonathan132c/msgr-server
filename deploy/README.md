@@ -32,6 +32,8 @@ One command brings up the relay behind TLS on a fresh host
    - `PUBLIC_BASE_URL` is `https://<MSGR_DOMAIN>`.
    - Generate `NUMBER_HASH_PEPPER` once (e.g. `openssl rand -base64 48`) and
      store it in your secret store — see "Rotating the pepper" first.
+   - Generate `MSGR_DESTINATION_SEAL_SECRET` the same way; it must differ from
+     the pepper (the server refuses to boot when they are equal).
 2. `docker compose -f deploy/compose.yml up -d --build`
 3. Watch the server: `docker compose -f deploy/compose.yml logs -f server`.
    The entry script prints `applied NNNN_*.sql` per migration, then the server

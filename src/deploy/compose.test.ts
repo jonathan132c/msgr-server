@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { KNOWN_MSGR_KEYS } from '../config.js'
+import { KNOWN_MSGR_KEYS, loadConfig } from '../config.js'
+import { TEST_ENV } from '../testing/fixtures.js'
 import { parseYaml, readRepoFile, repoPath, yamlAt, yamlListValues } from '../testing/deploy-artifacts.js'
 import type { YamlNode } from '../testing/deploy-artifacts.js'
 
@@ -77,6 +78,14 @@ describe('deploy/compose.yml', () => {
     expect(keys).toContain('NUMBER_HASH_PEPPER')
     for (const key of keys.filter((k) => k.startsWith('MSGR_'))) expect(KNOWN_MSGR_KEYS).toContain(key)
     expect(keys).not.toContain('MSGR_DOMAIN')
+  })
+
+  it('passes the server every key src/config.ts requires, so the stack boots: a valid env cut down to the keys this map carries still loads', () => {
+    const keys = new Set((yamlAt(service('server').children, 'environment')?.children ?? []).map((entry) => entry.key))
+    const passed = Object.fromEntries(Object.entries(TEST_ENV).filter(([key]) => keys.has(key)))
+    expect(() => loadConfig(passed)).not.toThrow()
+    // And every optional tuning key is passed too, or setting it in deploy/.env silently does nothing.
+    for (const key of Object.keys(TEST_ENV)) expect(keys, `server.environment lacks ${key}`).toContain(key)
   })
 
   it('lists every interpolated key in deploy/.env.example, each with a one-line meaning', () => {
