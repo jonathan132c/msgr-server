@@ -14,6 +14,8 @@ import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
 import { ConnectionRegistry, installWebsocketDelivery } from '../delivery/websocket.js'
+import { DiscoveryStore } from '../discovery/discovery-store.js'
+import { registerDiscoveryRoutes } from '../discovery/routes.js'
 import { KeyStore } from '../keys/key-store.js'
 import { registerKeyRoutes } from '../keys/routes.js'
 import { MessageStore } from '../messages/message-store.js'
@@ -36,8 +38,10 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * Field names that must never reach a log line: phone number, credentials,
  * verification codes, (MSGR-2.1) the nickname a username is reserved for
  * and the reservation token that confirms it, (MSGR-1.8) a push token,
- * which addresses one phone through Apple or Google, and (MSGR-2.4) a
- * username link's ciphertext, which must not linger in log storage.
+ * which addresses one phone through Apple or Google, (MSGR-2.4) a username
+ * link's ciphertext, which must not linger in log storage, and
+ * (MSGR-2.3-SERVER) the discovery pepper and the number hashes a caller
+ * looks up — an address book the relay must not keep, in a log or anywhere else.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -49,6 +53,9 @@ export const REDACTED_FIELDS: readonly string[] = [
   'reservationToken',
   'token',
   'usernameCiphertext',
+  'pepper',
+  'hashes',
+  'numberHash',
 ]
 
 // pino's redact paths are literal with single-segment wildcards, so each field is
@@ -107,7 +114,8 @@ export interface BuildAppOptions {
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
    * rate limiter, which also holds the MSGR-1.5 prekey routes, the MSGR-1.6
-   * mailbox route and the MSGR-2.1 username routes on the same pool.
+   * mailbox route, the MSGR-2.1 username routes and the MSGR-2.3 discovery
+   * routes on the same pool.
    */
   readonly accounts?: AccountDeps
   /**
@@ -177,7 +185,8 @@ export const errorEnvelopeSchema = {
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
  * DELETE /v1/messages/:guid, the /v1/accounts/username routes, POST/DELETE
- * /v1/accounts/username/link and PUT/DELETE /v1/accounts/push), the
+ * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
+ * PUT /v1/accounts/discoverability and the /v1/discovery routes), the
  * unauthenticated GET /v1/accounts/username/link/:linkId, plus WebSocket delivery on /v1/websocket and
  * /websocket and push wake for devices without a live socket. GET /metrics is always
  * registered, answering only callers inside config.metricsAllowCidrs.
@@ -353,7 +362,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
-      registerAccountRoutes(scope, { accounts })
+      registerAccountRoutes(scope, { accounts, connections })
       registerPushRoutes(scope, { tokens: pushTokens })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
@@ -367,6 +376,13 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         ...(now === undefined ? {} : { now }),
       })
       registerUsernameLinkOwnerRoutes(scope, { links: usernameLinks })
+      registerDiscoveryRoutes(scope, {
+        discovery: new DiscoveryStore(pool),
+        lookupsPerMin: config.discoveryLookupsPerMin,
+        hashesPerDay: config.discoveryHashesPerDay,
+        numberHashPepper: config.numberHashPepper,
+        ...(now === undefined ? {} : { now }),
+      })
     })
   }
 
