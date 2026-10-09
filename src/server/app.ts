@@ -14,6 +14,8 @@ import type { Config } from '../config.js'
 import { ConnectionRegistry, installWebsocketDelivery } from '../delivery/websocket.js'
 import { DeviceStore } from '../devices/device-store.js'
 import { registerDeviceLinkRoute, registerDeviceRoutes } from '../devices/routes.js'
+import { DiscoveryStore } from '../discovery/discovery-store.js'
+import { registerDiscoveryRoutes } from '../discovery/routes.js'
 import { KeyStore } from '../keys/key-store.js'
 import { registerKeyRoutes } from '../keys/routes.js'
 import { MessageStore } from '../messages/message-store.js'
@@ -37,8 +39,10 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
 /**
  * Field names that must never reach a log line: phone number, credentials,
  * verification codes, (MSGR-2.1) the nickname a username is reserved for
- * and the reservation token that confirms it, and (MSGR-1.8) a push token,
- * which addresses one phone through Apple or Google.
+ * and the reservation token that confirms it, (MSGR-1.8) a push token,
+ * which addresses one phone through Apple or Google, and (MSGR-2.3-SERVER)
+ * the discovery pepper and the number hashes a caller looks up — an address
+ * book the relay must not keep, in a log or anywhere else.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -49,6 +53,9 @@ export const REDACTED_FIELDS: readonly string[] = [
   'nickname',
   'reservationToken',
   'token',
+  'pepper',
+  'hashes',
+  'numberHash',
   // MSGR-7.1: a link code, and every field of the provisioning envelope the server relays but must never keep.
   'linkCode',
   'ephemeralPublicKey',
@@ -112,7 +119,8 @@ export interface BuildAppOptions {
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
    * rate limiter, which also holds the MSGR-1.5 prekey routes, the MSGR-1.6
-   * mailbox route and the MSGR-2.1 username routes on the same pool.
+   * mailbox route, the MSGR-2.1 username routes and the MSGR-2.3 discovery
+   * routes on the same pool.
    */
   readonly accounts?: AccountDeps
   /**
@@ -183,8 +191,9 @@ export const errorEnvelopeSchema = {
  * when opts.accounts is given, POST /v1/registration and every authenticated
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
- * DELETE /v1/messages/:guid, the /v1/accounts/username routes and
- * PUT/DELETE /v1/accounts/push, POST /v1/devices/link-code, GET /v1/devices,
+ * DELETE /v1/messages/:guid, the /v1/accounts/username routes,
+ * PUT/DELETE /v1/accounts/push, PUT /v1/accounts/discoverability, the
+ * /v1/discovery routes, POST /v1/devices/link-code, GET /v1/devices,
  * DELETE /v1/devices/:deviceId and PUT /v1/provisioning/:address) plus the
  * unauthenticated PUT /v1/devices/link, WebSocket delivery on /v1/websocket and
  * /websocket, the provisioning socket on /v1/provisioning/address and
@@ -365,7 +374,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
       scope.addHook('preHandler', limits.perAccount)
-      registerAccountRoutes(scope, { accounts })
+      registerAccountRoutes(scope, { accounts, connections })
       registerPushRoutes(scope, { tokens: pushTokens })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
@@ -376,6 +385,13 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       registerUsernameRoutes(scope, {
         usernames: new UsernameStore(pool),
         lookupPerMin: config.usernameLookupPerMin,
+        ...(now === undefined ? {} : { now }),
+      })
+      registerDiscoveryRoutes(scope, {
+        discovery: new DiscoveryStore(pool),
+        lookupsPerMin: config.discoveryLookupsPerMin,
+        hashesPerDay: config.discoveryHashesPerDay,
+        numberHashPepper: config.numberHashPepper,
         ...(now === undefined ? {} : { now }),
       })
       registerDeviceRoutes(scope, {

@@ -1,18 +1,26 @@
+import { createHash } from 'node:crypto'
+import Fastify from 'fastify'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE } from '../auth/device-auth.js'
+import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE, installDeviceAuth } from '../auth/device-auth.js'
+import type { DeviceVerifier } from '../auth/device-auth.js'
+import { hashCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
-import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
-import { AccountStore } from './account-store.js'
+import { TEST_ENV, announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { AccountStore, PRIMARY_DEVICE_ID } from './account-store.js'
+import type { DeleteAccountResult, DeviceCheck } from './account-store.js'
+import { registerAccountRoutes } from './routes.js'
 
 const DB_SUITE = 'account routes and device auth (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
 
 const LOCK = '/v1/accounts/registration-lock'
+const ME = '/v1/accounts/me'
+const DISCOVERABILITY = '/v1/accounts/discoverability'
 const PASSWORD = 'device-password-0123456789abcdef'
 const UNKNOWN_ACI = '0b9e1c2d-3f4a-4b5c-8d6e-7f8091a2b3c4'
 
@@ -21,10 +29,12 @@ interface ErrorBody {
   retryAfter?: number
 }
 
-/** Every authenticated route this ticket adds; AC4 runs against each one. */
+/** Every authenticated account route (MSGR-1.4 and MSGR-2.10); AC4 runs against each one. */
 const AUTHENTICATED_ROUTES: ReadonlyArray<Pick<InjectOptions, 'method' | 'url' | 'payload'>> = [
   { method: 'PUT', url: LOCK, payload: { pin: '1234' } },
   { method: 'DELETE', url: LOCK },
+  { method: 'DELETE', url: ME },
+  { method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: false } },
 ]
 
 function basic(aci: string, deviceId: number, password: string): string {
@@ -94,10 +104,96 @@ describe('authenticated routes: wiring, auth and rate limit before any database 
     expect((await from('203.0.113.10'))?.statusCode).toBe(401)
   })
 
+  it('rejects a query string on DELETE /v1/accounts/me with 400 before auth runs any password work', async () => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    expect((await app.inject({ method: 'DELETE', url: `${ME}?confirm=1` })).statusCode).toBe(400)
+  })
+
   it('rejects an unknown body key on PUT with 400', async () => {
     app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
     const res = await app.inject({ method: 'PUT', url: LOCK, payload: { pin: '1234', extra: true } })
     expect(res.statusCode).toBe(400)
+  })
+
+  it.each([
+    ['a string', { byNumber: 'false' }],
+    ['a number', { byNumber: 0 }],
+    ['null', { byNumber: null }],
+    ['a missing byNumber', {}],
+    ['an unknown key', { byNumber: true, extra: true }],
+  ])('rejects PUT /v1/accounts/discoverability with %s as 400 VALIDATION_FAILED', async (_what, payload) => {
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
+    const res = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload })
+    expect(res.statusCode).toBe(400)
+    expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
+  })
+})
+
+describe('DELETE /v1/accounts/me event log (no database, stub store)', () => {
+  const ACI = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+
+  /** Accepts device 1 of ACI with PASSWORD; the route under test is all that matters here. */
+  const verifier: DeviceVerifier = {
+    async verifyDevice(aci: string, deviceId: number, password: string): Promise<DeviceCheck> {
+      return aci === ACI && deviceId === PRIMARY_DEVICE_ID && password === PASSWORD ? { kind: 'ok' } : { kind: 'unauthorized' }
+    },
+    async touchLastSeen(): Promise<boolean> {
+      return true
+    },
+  }
+
+  /** A bare app with real device auth and the account routes over a deleteAccount that answers `result`. */
+  function appDeleting(result: DeleteAccountResult, logs: LogCapture) {
+    const deleted: string[] = []
+    let closed!: (aci: string) => void
+    const socketsClosed = new Promise<string>((resolve) => {
+      closed = resolve
+    })
+    const built = Fastify({ logger: { level: 'info', stream: logs } })
+    void built.register(async (scope) => {
+      installDeviceAuth(scope, verifier)
+      registerAccountRoutes(scope, {
+        accounts: {
+          setLock: async () => true,
+          clearLock: async () => true,
+          setDiscoverability: async () => true,
+          deleteAccount: async (aci: string) => {
+            deleted.push(aci)
+            return result
+          },
+        },
+        connections: { closeAccount: (aci: string) => closed(aci) },
+      })
+    })
+    return { app: built, deleted, socketsClosed }
+  }
+
+  const accountDeleted = (line: Record<string, unknown>) => line['msg'] === 'account deleted'
+
+  it('MSGR-11.1: a delete that lost the concurrent-delete race (not-found) logs no "account deleted", still 204 and closes the sockets', async () => {
+    const logs = new LogCapture()
+    const harness = appDeleting({ kind: 'not-found' }, logs)
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    // The 204 proves the request reached deleteAccount (a 401 would also log nothing).
+    expect(res.statusCode).toBe(204)
+    expect(harness.deleted).toEqual([ACI])
+    // Unchanged by the fix: the sockets are still closed after the response.
+    expect(await harness.socketsClosed).toBe(ACI)
+    // The info line is emitted synchronously before reply.send, so it would already be here.
+    expect(logs.lines().filter(accountDeleted)).toEqual([])
+  })
+
+  it('MSGR-11.1: a delete that erased the account logs "account deleted" with the aci', async () => {
+    const logs = new LogCapture()
+    const harness = appDeleting({ kind: 'deleted' }, logs)
+    app = harness.app
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(ACI, PRIMARY_DEVICE_ID, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    const line = await logs.waitFor('account deleted', accountDeleted)
+    expect(line['aci']).toBe(ACI)
+    expect(await harness.socketsClosed).toBe(ACI)
+    expect(logs.lines().filter(accountDeleted)).toHaveLength(1)
   })
 })
 
@@ -162,6 +258,28 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await lockState(aci)).toEqual({ locked: false, stamped: false })
   })
 
+  it('PUT /v1/accounts/discoverability persists byNumber on the caller\'s account only (MSGR-2.3-SERVER)', async () => {
+    const aci = await account('+15550600002')
+    const other = await account('+15550600003')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    const authorization = basic(aci, 1, PASSWORD)
+    const flag = async (who: string): Promise<boolean | undefined> => {
+      const { rows } = await pool.query<{ d: boolean }>('SELECT discoverable_by_number AS d FROM accounts WHERE aci = $1', [who])
+      return rows[0]?.d
+    }
+    expect(await flag(aci)).toBe(true)
+
+    const off = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: false }, headers: { authorization } })
+    expect(off.statusCode).toBe(204)
+    expect(off.body).toBe('')
+    expect(await flag(aci)).toBe(false)
+    expect(await flag(other)).toBe(true)
+
+    const on = await app.inject({ method: 'PUT', url: DISCOVERABILITY, payload: { byNumber: true }, headers: { authorization } })
+    expect(on.statusCode).toBe(204)
+    expect(await flag(aci)).toBe(true)
+  })
+
   it('AC4: a wrong password answers every authenticated route with a body identical to the unknown-account case', async () => {
     const aci = await account('+15550600002')
     app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
@@ -224,5 +342,115 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       [aci],
     )
     expect(rows[0]?.fresh).toBe(true)
+  })
+
+  /** Every table holding a per-account row, with the column naming the account. */
+  const ACCOUNT_TABLES: ReadonlyArray<readonly [string, string]> = [
+    ['accounts', 'aci'],
+    ['devices', 'aci'],
+    ['identity_keys', 'aci'],
+    ['signed_prekeys', 'aci'],
+    ['pq_last_resort_prekeys', 'aci'],
+    ['one_time_prekeys', 'aci'],
+    ['pq_one_time_prekeys', 'aci'],
+    ['messages', 'destination_aci'],
+    ['push_tokens', 'aci'],
+    ['username_reservations', 'aci'],
+  ]
+
+  async function rowCounts(aci: string): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {}
+    for (const [table, column] of ACCOUNT_TABLES) {
+      const { rows } = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${column} = $1`, [aci])
+      counts[table] = rows[0]?.n ?? 0
+    }
+    return counts
+  }
+
+  /**
+   * The AC1 account: device 1 (registered) and device 2, a key of every prekey
+   * kind on both, 10 queued envelopes, a push token, a confirmed username and a
+   * pending reservation. Returns the username's lookup path.
+   */
+  async function fullyPopulated(aci: string): Promise<string> {
+    const passwordHash = await hashCode(PASSWORD, Number(TEST_ENV['ARGON2_MEMORY_KIB']))
+    await pool.query('INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 2, $2, 2)', [aci, passwordHash])
+    for (const deviceId of [1, 2]) {
+      await pool.query(`INSERT INTO signed_prekeys (aci, device_id, key_id, public_key, signature) VALUES ($1, $2, 1, '\\x01', '\\x01')`, [aci, deviceId])
+      await pool.query(`INSERT INTO pq_last_resort_prekeys (aci, device_id, key_id, public_key, signature) VALUES ($1, $2, 1, '\\x01', '\\x01')`, [aci, deviceId])
+      await pool.query(`INSERT INTO one_time_prekeys (aci, device_id, key_id, public_key) VALUES ($1, $2, 1, '\\x01')`, [aci, deviceId])
+      await pool.query(`INSERT INTO pq_one_time_prekeys (aci, device_id, key_id, public_key, signature) VALUES ($1, $2, 1, '\\x01', '\\x01')`, [aci, deviceId])
+    }
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, expires_at)
+       SELECT gen_random_uuid(), $1, 1 + i % 2, 1, '\\x00', now() + interval '1 day' FROM generate_series(1, 10) AS i`,
+      [aci],
+    )
+    const authorization = basic(aci, 1, PASSWORD)
+    const push = await app?.inject({ method: 'PUT', url: '/v1/accounts/push', payload: { platform: 'fcm', token: 'fcm-token-for-deletion' }, headers: { authorization } })
+    expect(push?.statusCode).toBe(204)
+    const reserved = await app?.inject({ method: 'PUT', url: '/v1/accounts/username/reserve', payload: { nickname: 'leaver' }, headers: { authorization } })
+    expect(reserved?.statusCode).toBe(200)
+    const { username, reservationToken } = reserved?.json() as { username: string, reservationToken: string }
+    const confirmed = await app?.inject({ method: 'PUT', url: '/v1/accounts/username/confirm', payload: { reservationToken }, headers: { authorization } })
+    expect(confirmed?.statusCode).toBe(204)
+    // A second reserve leaves a pending reservation row beside the confirmed username.
+    expect((await app?.inject({ method: 'PUT', url: '/v1/accounts/username/reserve', payload: { nickname: 'leaving' }, headers: { authorization } }))?.statusCode).toBe(200)
+    return `/v1/accounts/username/${createHash('sha256').update(username).digest('hex')}`
+  }
+
+  it('MSGR-2.10 AC1: device 1 deleting the account erases every row of it and its username hash looks up 404', async () => {
+    const aci = await account('+15550600010')
+    const caller = await account('+15550600011')
+    const capture = new LogCapture()
+    app = buildApp(testConfig(), { logStream: capture, accounts: { pool } })
+    const lookupPath = await fullyPopulated(aci)
+    expect(await rowCounts(aci)).toEqual({
+      accounts: 1,
+      devices: 2,
+      identity_keys: 1,
+      signed_prekeys: 2,
+      pq_last_resort_prekeys: 2,
+      one_time_prekeys: 2,
+      pq_one_time_prekeys: 2,
+      messages: 10,
+      push_tokens: 1,
+      username_reservations: 1,
+    })
+    expect((await app.inject({ method: 'GET', url: lookupPath, headers: { authorization: basic(caller, 1, PASSWORD) } })).statusCode).toBe(200)
+
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(aci, 1, PASSWORD) } })
+    expect(res.statusCode).toBe(204)
+    expect(res.body).toBe('')
+    expect(Object.values(await rowCounts(aci)).every((n) => n === 0), JSON.stringify(await rowCounts(aci))).toBe(true)
+
+    const lookup = await app.inject({ method: 'GET', url: lookupPath, headers: { authorization: basic(caller, 1, PASSWORD) } })
+    expect(lookup.statusCode).toBe(404)
+    expect((lookup.json() as ErrorBody).error.code).toBe('NOT_FOUND')
+    // The other account is untouched.
+    expect((await rowCounts(caller))['accounts']).toBe(1)
+    // The event and the aci are logged; the number never is.
+    const line = capture.lines().find((l) => l['msg'] === 'account deleted')
+    expect(line?.['aci']).toBe(aci)
+    expect(capture.raw.join('\n')).not.toContain('5550600010')
+    // The deleted credential no longer authenticates.
+    expect((await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(aci, 1, PASSWORD) } })).statusCode).toBe(401)
+  })
+
+  it('MSGR-2.10 AC3: device 2 calling DELETE /v1/accounts/me is 403 and nothing is deleted', async () => {
+    const aci = await account('+15550600012')
+    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool } })
+    await fullyPopulated(aci)
+    const before = await rowCounts(aci)
+    const { rows: usernameBefore } = await pool.query('SELECT username, username_hash FROM accounts WHERE aci = $1', [aci])
+
+    const res = await app.inject({ method: 'DELETE', url: ME, headers: { authorization: basic(aci, 2, PASSWORD) } })
+    expect(res.statusCode).toBe(403)
+    const body = res.json() as ErrorBody
+    expect(body.error.code).toBe('FORBIDDEN')
+    expect(typeof body.error.requestId).toBe('string')
+    expect(await rowCounts(aci)).toEqual(before)
+    const { rows: usernameAfter } = await pool.query('SELECT username, username_hash FROM accounts WHERE aci = $1', [aci])
+    expect(usernameAfter).toEqual(usernameBefore)
   })
 })

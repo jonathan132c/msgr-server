@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest'
+import { MAX_TRACKED_BUCKETS, TokenBuckets } from './rate-limit.js'
+import { SLIDING_WINDOW_MS, SlidingWindowLimiter } from './sliding-window.js'
+
+/** A clock the test moves by hand. */
+function fakeClock(start = 1_000_000): { now: () => number, advance: (ms: number) => void } {
+  let t = start
+  return { now: () => t, advance: (ms) => { t += ms } }
+}
+
+describe('SlidingWindowLimiter', () => {
+  it('admits 2 per minute and refuses a third ANYWHERE inside the minute (MSGR-2.3-SERVER)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(2, clock.now)
+    expect(limiter.take('acct').allowed).toBe(true)
+    clock.advance(1_000)
+    expect(limiter.take('acct').allowed).toBe(true)
+    // 45 s after the first: a token bucket at 2/min has refilled a token by now; the window has not moved on.
+    clock.advance(44_000)
+    expect(limiter.take('acct')).toEqual({ allowed: false, retryAfter: 15 })
+    clock.advance(14_999)
+    expect(limiter.take('acct')).toEqual({ allowed: false, retryAfter: 1 })
+    // The first request ages out at exactly one window.
+    clock.advance(1)
+    expect(limiter.take('acct').allowed).toBe(true)
+    expect(limiter.take('acct').allowed).toBe(false)
+  })
+
+  it('is stricter than a 2/min TokenBuckets, which would admit the third at 30 s', () => {
+    const clock = fakeClock()
+    const window = new SlidingWindowLimiter(2, clock.now)
+    const bucket = new TokenBuckets(2, clock.now)
+    for (let i = 0; i < 2; i += 1) {
+      window.take('k')
+      bucket.take('k')
+    }
+    clock.advance(30_000)
+    expect(bucket.take('k').allowed).toBe(true)
+    expect(window.take('k').allowed).toBe(false)
+  })
+
+  it('refused requests do not extend the window', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now)
+    limiter.take('k')
+    for (let i = 0; i < 5; i += 1) {
+      clock.advance(10_000)
+      expect(limiter.take('k').allowed).toBe(false)
+    }
+    clock.advance(SLIDING_WINDOW_MS - 50_000)
+    expect(limiter.take('k').allowed).toBe(true)
+  })
+
+  it('keeps one window per key', () => {
+    const limiter = new SlidingWindowLimiter(1, fakeClock().now)
+    expect(limiter.take('a').allowed).toBe(true)
+    expect(limiter.take('a').allowed).toBe(false)
+    expect(limiter.take('b').allowed).toBe(true)
+  })
+
+  it('prunes only keys whose requests all aged out once the tracking bound is reached', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now)
+    for (let i = 0; i < MAX_TRACKED_BUCKETS - 1; i += 1) limiter.take(`idle-${i}`)
+    clock.advance(SLIDING_WINDOW_MS)
+    limiter.take('busy')
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+    limiter.take('newcomer')
+    expect(limiter.size).toBe(2)
+    expect(limiter.take('busy').allowed).toBe(false)
+  })
+})

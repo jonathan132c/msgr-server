@@ -20,7 +20,10 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
   RATE_LIMIT_PER_MIN: '60',
   BUNDLE_FETCH_PER_MIN: '60',
   USERNAME_LOOKUP_PER_MIN: '30',
+  DISCOVERY_LOOKUPS_PER_MIN: '2',
+  DISCOVERY_HASHES_PER_DAY: '20000',
   NUMBER_HASH_PEPPER: 'test-pepper-not-a-real-secret',
+  MSGR_DESTINATION_SEAL_SECRET: 'test-seal-secret-not-a-real-secret',
 }
 
 /** A parsed test config, optionally overriding env keys. */

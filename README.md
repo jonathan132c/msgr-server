@@ -19,7 +19,8 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          the device-authenticated scope when opts.accounts is given (main.ts always gives both)
     src/server/http.ts   shared reply helpers and schemas: error envelope, 429 body, clientIp
     src/registration/    phone-number registration: E.164 normaliser, session store, senders, routes, sweep
-    src/accounts/        AccountStore (create/re-register, registration lock, device verify) and the account routes;
+    src/accounts/        AccountStore (create/re-register, registration lock, device verify, deleteAccount) and the
+                         account routes (registration lock, DELETE /v1/accounts/me);
                          UsernameStore, the reserved-nickname list and the /v1/accounts/username routes
     src/keys/            KeyStore (prekey upload, counts, bundle fetch with one-time pops) and the /v1/keys routes
     src/messages/        MessageStore (batch submit with device-list checks, per-device cap), PUT /v1/messages/:aci,
@@ -27,7 +28,10 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/delivery/        WebSocket delivery (MSGR-1.7): upgrade auth, one socket per device, drain/ack loop, heartbeat
     src/push/            push wake (MSGR-1.8): token store, PUT/DELETE /v1/accounts/push, APNs/FCM/log senders, PushWaker
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
-    src/auth/            device-auth preHandler (HTTP Basic) and the per-account / per-IP token-bucket rate limiter
+    src/discovery/       contact discovery (MSGR-2.3): DiscoveryStore (read-only lookup), GET /v1/discovery/pepper,
+                         POST /v1/discovery/numbers; see docs/discovery.md for the privacy ceiling
+    src/auth/            device-auth preHandler (HTTP Basic), the per-account / per-IP token-bucket rate limiter,
+                         and the sliding-window and daily-budget limiters discovery uses
     src/crypto/          number_hash (HMAC), username_hash (SHA-256), Argon2id code hashing, the sealed session destination
     src/testing/         test-only helpers (LogCapture, test config, scratch-DB pools); not collected as suites
     src/config.ts        the typed config contract, parsed once from env; configDigest
@@ -51,7 +55,11 @@ the database suites execute instead of skipping. `npm run build` emits `dist/`, 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
 `twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `BUNDLE_FETCH_PER_MIN`
-(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `NUMBER_HASH_PEPPER` (secret),
+(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `DISCOVERY_LOOKUPS_PER_MIN`
+(default 2), `DISCOVERY_HASHES_PER_DAY` (default 20,000), `NUMBER_HASH_PEPPER`
+(secret from logs, errors and the digest, but served to authenticated devices
+by `GET /v1/discovery/pepper`), `MSGR_DESTINATION_SEAL_SECRET` (secret; keys
+the sealed registration destination and must differ from the pepper),
 optional `MSGR_BUILD_SHA`, and
 optional `MSGR_METRICS_ALLOW_CIDRS` (comma-separated `address/prefix` list that
 may read `GET /metrics`; unset means nobody may, and a malformed entry fails boot). With `VERIFICATION_SENDER=twilio`,
@@ -67,8 +75,9 @@ unconfigured gets a sender that fails (counted and logged) every wake for a
 token stored on that platform. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
-`BUNDLE_FETCH_PER_MIN` and `USERNAME_LOOKUP_PER_MIN` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
-`NUMBER_HASH_PEPPER`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) are never echoed in an error and never feed
+`BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
+`DISCOVERY_HASHES_PER_DAY` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
+`NUMBER_HASH_PEPPER`, `MSGR_DESTINATION_SEAL_SECRET`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) are never echoed in an error and never feed
 `configDigest`.
 
 ## Database
@@ -88,7 +97,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - `registration_sessions` (0004) holds the number only as `number_hash`, the
   code only as its Argon2id hash, and the destination the codes go to as
   `destination_sealed` (AES-256-GCM under an HKDF key derived from
-  `NUMBER_HASH_PEPPER`, bound to the session id, cleared on verify or burn).
+  `MSGR_DESTINATION_SEAL_SECRET` — not the pepper, which devices may fetch —
+  bound to the session id, cleared on verify or burn).
   Rows are kept until an hour past expiry so the hourly limits still count
   them; the sweep (`src/registration/sweep.ts`, every 5 min) then deletes them.
 - `accounts.registration_lock_at` (0005) records when the registration lock
@@ -174,6 +184,17 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   - `PUT /v1/accounts/registration-lock` `{pin}` → 204 sets (or replaces)
     the lock, Argon2id-hashed, and starts its 7-day clock;
     `DELETE /v1/accounts/registration-lock` → 204 clears it.
+  - `DELETE /v1/accounts/me` → 204 erases the account (MSGR-2.10), primary
+    device (device 1) only; any other device is 403 `FORBIDDEN` and nothing
+    changes. One transaction (`AccountStore.deleteAccount`) removes the account
+    row, every device, identity key, prekey of every kind, envelope queued for
+    the account, push token, the username and its hash, and any username
+    reservation; envelopes the account sent to others are left to their
+    recipients. The number_hash is free at once: registering the number again
+    creates a fresh account with a new aci. After the 204 is written, every
+    WebSocket of the account's devices is closed with code 4401. The log line
+    names only the event and the aci, never the number. Later tickets that add
+    per-account rows extend `deleteAccount`.
   - `PUT /v1/keys` `{identityKey, signedPreKey: {keyId, publicKey, signature},
     pqLastResortPreKey: {keyId, publicKey, signature}, oneTimePreKeys:
     [{keyId, publicKey}], pqOneTimePreKeys: [{keyId, publicKey, signature}]}`
@@ -245,11 +266,23 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     the server; 404 `NOT_FOUND` for any hash no account holds. On top of the
     scope's limits, lookups are limited per calling account to
     `USERNAME_LOOKUP_PER_MIN` (default 30; 429 with `retryAfter`).
+  - Contact discovery (MSGR-2.3; hashed lookup, not private contact
+    discovery — read `docs/discovery.md`). `PUT /v1/accounts/discoverability`
+    `{byNumber: boolean}` → 204 sets `accounts.discoverable_by_number`
+    (default true). `GET /v1/discovery/pepper` → `{pepper}` (base64 of
+    `NUMBER_HASH_PEPPER`, `cache-control: no-store`). `POST
+    /v1/discovery/numbers` `{hashes}` (1-1,000 base64 HMAC-SHA256 number
+    hashes; more is 400) → `{matches: [{numberHash, aci}]}` for discoverable
+    accounts only. Per calling account: `DISCOVERY_LOOKUPS_PER_MIN` requests
+    per sliding minute (default 2) and `DISCOVERY_HASHES_PER_DAY` hashes per
+    UTC day (default 20,000), each 429 with `retryAfter`. Nothing about a
+    query is stored; the handler logs counts only.
 - `WS /v1/websocket` (also `/websocket`, the edge-proxy path) delivers the same
   envelopes live (MSGR-1.7). The upgrade carries the same Basic credential and
   is throttled per IP; any auth failure is the same detail-free 401 written
   before upgrading. One socket per device: a newer one closes the older with
-  code 4409. On connect the server drains pending envelopes oldest first as
+  code 4409; deleting the account (`DELETE /v1/accounts/me`) closes all of its
+  sockets with code 4401. On connect the server drains pending envelopes oldest first as
   JSON frames `{guid, type, sourceAci, sourceDeviceId, timestamp, content}` and
   pushes new ones on each mailbox notification. The client replies
   `{"ack": "<guid>"}`; only that (or `DELETE`) deletes an envelope, so an
