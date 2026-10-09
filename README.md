@@ -131,11 +131,11 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   `aci, device_id`; `platform` CHECKed to `apns`/`fcm`), replaced on change.
   Its device foreign key cascades, so re-registration and account deletion
   drop the tokens with the devices.
-- `profiles` (0010) holds one encrypted profile per account: `name_ciphertext`
+- `profiles` (0011) holds one encrypted profile per account: `name_ciphertext`
   and `about_ciphertext` (bytea, 1-4096 bytes each, CHECKed) and the avatar's
   object key `avatar_key`. There is no plaintext name or about column;
   `src/db/schema.test.ts` fails a migration that declares one. The row
-  cascades with the account. `avatar_deletions` (0010) holds avatar keys no
+  cascades with the account. `avatar_deletions` (0011) holds avatar keys no
   row tracks any more (replaced, removed or account-deleted) with a
   `delete_after` deadline; it has no foreign key, so it outlives the account.
 - `username_links` (0009) holds one username link per account (primary key
