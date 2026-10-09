@@ -3,14 +3,29 @@
 # https:// — so this file must never set `auto_https off` or address the site
 # with an http:// prefix (src/deploy/caddyfile.test.ts pins both).
 
-{$MSGR_DOMAIN} {
-	# Site level, so every response carries them — proxied, error and 413 alike.
+# The four security headers, imported twice below: once at site level (every
+# response the handle chain writes, proxied or not) and once in handle_errors,
+# because a response Caddy generates itself — the request_body 413, a 502 when
+# the server is down — is written by the error routes, which do NOT inherit the
+# site-level header directive.
+(security_headers) {
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
 		Content-Security-Policy "default-src 'none'"
 		-Server
+	}
+}
+
+{$MSGR_DOMAIN} {
+	import security_headers
+
+	# Edge-generated errors (413 over the body limit, 502/504 upstream down):
+	# same headers, same status, the status code as a 3-byte body.
+	handle_errors {
+		import security_headers
+		respond {err.status_code}
 	}
 
 	# PUT /v1/messages/{aci} carries a whole batch of encrypted envelopes: the

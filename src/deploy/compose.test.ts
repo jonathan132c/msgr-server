@@ -19,7 +19,7 @@ function service(name: string): YamlNode {
 }
 
 // ${VAR}, ${VAR:-} or ${VAR:?message}: an interpolation, never a literal.
-const INTERPOLATION = /^\$\{[A-Za-z_][A-Za-z0-9_]*((:-|:\?)[^}]*)?\}$/
+const INTERPOLATION = /^\$\{[A-Za-z_][A-Za-z0-9_]*(:-|:\?[^}]*)?\}$/
 
 describe('deploy/compose.yml', () => {
   it('runs postgres:16 on a named volume with a pg_isready healthcheck (MSGR-1.9 AC3)', () => {
@@ -70,6 +70,11 @@ describe('deploy/compose.yml', () => {
         expect(entry.value, `${svc.key}.environment.${entry.key}`).toMatch(INTERPOLATION)
       }
     }
+  })
+
+  it('treats only an empty :- default as an interpolation, never ${VAR:-literal}', () => {
+    for (const ok of ['${A}', '${A:-}', '${A:?set A in deploy/.env}']) expect(ok).toMatch(INTERPOLATION)
+    for (const bad of ['${A:-literal}', '${DATABASE_URL:-postgres://u:pw@db/x}', 'literal']) expect(bad).not.toMatch(INTERPOLATION)
   })
 
   it('passes the server only keys src/config.ts knows, so a deploy never fails boot on an unknown MSGR_* key', () => {
@@ -134,6 +139,20 @@ describe('scripts/ci/compose-no-literal-secrets.sh (the CI secret grep)', () => 
       const result = run(file)
       expect(result.status).toBe(1)
       expect(result.stderr).toContain(':5:')
+    })
+  })
+
+  it('fails when a secret hides in a :- interpolation default', () => {
+    withCompose('services:\n  s:\n    environment:\n      OK: ${OK:-}\n      NUMBER_HASH_PEPPER: ${NUMBER_HASH_PEPPER:-literal}\n', (file) => {
+      const result = run(file)
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain(':5:')
+    })
+  })
+
+  it('still accepts ${VAR}, ${VAR:-} and ${VAR:?message}', () => {
+    withCompose('services:\n  s:\n    environment:\n      A: ${A}\n      B: ${B:-}\n      C: ${C:?set C in deploy/.env}\n', (file) => {
+      expect(run(file).status).toBe(0)
     })
   })
 

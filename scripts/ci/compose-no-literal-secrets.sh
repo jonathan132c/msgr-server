@@ -15,7 +15,7 @@ awk -v file="$file" '
   /^[ ]*env_file:/ { printf "%s:%d: env_file is not allowed (pass an explicit environment: map)\n", file, NR; bad = 1; next }
   inenv && indent($0) <= envindent { inenv = 0 }
   inenv {
-    if ($0 !~ /^[ ]*-?[ ]*[A-Za-z_][A-Za-z0-9_]*[:=][ ]*\$\{[A-Za-z_][A-Za-z0-9_]*((:-|:\?)[^}]*)?\}[ ]*$/) {
+    if ($0 !~ /^[ ]*-?[ ]*[A-Za-z_][A-Za-z0-9_]*[:=][ ]*\$\{[A-Za-z_][A-Za-z0-9_]*(:-|:\?[^}]*)?\}[ ]*$/) {
       printf "%s:%d: environment value is not a ${VAR} interpolation: %s\n", file, NR, $0; bad = 1
     }
     next

@@ -56,16 +56,38 @@ describe('deploy/Caddyfile', () => {
     expect(handles.some((h) => h.args.length === 0), 'a catch-all handle').toBe(true)
   })
 
-  it('sets all four security headers at site level, so they are on every response (MSGR-1.9 AC4)', () => {
-    const header = find(site().block, 'header')
+  // The header block lives in the (security_headers) snippet so the error routes can
+  // import it too: a response Caddy generates itself (its request_body 413, a 502)
+  // is written by handle_errors, which does not inherit the site-level header.
+  function securityHeaders(): CaddyDirective {
+    const snippet = caddyfile.filter((d) => d.name === '(security_headers)')
+    expect(snippet).toHaveLength(1)
+    const header = find(snippet[0]?.block, 'header')
     expect(header).toHaveLength(1)
     expect(header[0]?.args).toEqual([])
-    const set = new Map((header[0]?.block ?? []).map((d) => [d.name, d.args.join(' ')]))
+    return header[0] as CaddyDirective
+  }
+
+  function importsHeaders(block: readonly CaddyDirective[] | undefined): boolean {
+    return find(block, 'import').some((d) => d.args[0] === 'security_headers')
+  }
+
+  it('defines all four security headers once, in the (security_headers) snippet (MSGR-1.9 AC4)', () => {
+    const set = new Map((securityHeaders().block ?? []).map((d) => [d.name, d.args.join(' ')]))
     expect(set.get('Strict-Transport-Security')).toMatch(/^max-age=(\d+)/)
     expect(Number(/max-age=(\d+)/.exec(set.get('Strict-Transport-Security') ?? '')?.[1])).toBeGreaterThanOrEqual(31536000)
     expect(set.get('X-Content-Type-Options')).toBe('nosniff')
     expect(set.get('Referrer-Policy')).toBe('no-referrer')
     expect(set.get('Content-Security-Policy')).toBe('default-src \'none\'')
+  })
+
+  it('applies them at site level and in handle_errors, so edge-generated 413/502 carry them too (MSGR-1.9 AC4)', () => {
+    expect(importsHeaders(site().block), 'site-level import').toBe(true)
+    expect(find(site().block, 'header'), 'no second, divergent header block').toEqual([])
+    const errors = find(site().block, 'handle_errors')
+    expect(errors).toHaveLength(1)
+    expect(importsHeaders(errors[0]?.block), 'handle_errors import').toBe(true)
+    expect(find(errors[0]?.block, 'respond').map((d) => d.args)).toEqual([['{err.status_code}']])
   })
 
   it('limits request bodies to 1 MiB (MSGR-1.9 AC4)', () => {
