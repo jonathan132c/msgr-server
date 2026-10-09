@@ -53,10 +53,11 @@ interface SubmitBody {
   messages: WireEnvelope[]
 }
 
-const aciPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+/** An aci path parameter: a UUID, any case (handlers lowercase it); shared by the MSGR-2.5 block routes. */
+export const ACI_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 /** An envelope guid: the same UUID shape as an aci (messages.guid is a uuid column). */
-export const GUID_PATTERN = aciPattern
+export const GUID_PATTERN = ACI_PATTERN
 
 const deviceList = { type: 'array', items: { type: 'integer' } } as const
 
@@ -113,7 +114,7 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
           type: 'object',
           additionalProperties: false,
           required: ['aci'],
-          properties: { aci: { type: 'string', pattern: aciPattern } },
+          properties: { aci: { type: 'string', pattern: ACI_PATTERN } },
         },
         body: {
           type: 'object',
@@ -193,6 +194,12 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
             error: { code: 'STALE_DEVICES', message: 'some destinationRegistrationIds are out of date', requestId: request.id },
             staleDevices: result.staleDevices,
           })
+        case 'blocked':
+          // MSGR-2.5: the recipient has blocked the sender. Nothing was stored,
+          // so nothing is notified (no WebSocket drain, no push wake) and
+          // nothing is logged; the reply must stay byte-identical to the
+          // 'stored' reply below, or the sender could detect the block.
+          return reply.status(200).send({})
         case 'stored':
           // Counts and device ids only: an envelope's content never reaches a log line.
           for (const trim of result.dropped) {

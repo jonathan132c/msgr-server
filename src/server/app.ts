@@ -4,6 +4,8 @@ import Fastify from 'fastify'
 import type { FastifyError, FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { AccountStore } from '../accounts/account-store.js'
+import { registerBlockRoutes } from '../accounts/block-routes.js'
+import { BlockStore } from '../accounts/block-store.js'
 import { registerAccountRoutes } from '../accounts/routes.js'
 import { registerUsernameLinkOwnerRoutes, registerUsernameLinkResolveRoute } from '../accounts/username-link-routes.js'
 import { UsernameLinkStore } from '../accounts/username-link-store.js'
@@ -123,8 +125,8 @@ export interface BuildAppOptions {
    * Accounts (MSGR-1.4) are wired only when given: POST /v1/registration (with
    * opts.registration) and the authenticated scope behind device auth and the
    * rate limiter, which also holds the MSGR-1.5 prekey routes, the MSGR-1.6
-   * mailbox route, the MSGR-2.1 username routes and the MSGR-2.3 discovery
-   * routes on the same pool.
+   * mailbox route, the MSGR-2.1 username routes, the MSGR-2.3 discovery
+   * routes and the MSGR-2.5 block routes on the same pool.
    */
   readonly accounts?: AccountDeps
   /**
@@ -402,6 +404,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         ...(now === undefined ? {} : { now }),
       })
       registerUsernameLinkOwnerRoutes(scope, { links: usernameLinks })
+      registerBlockRoutes(scope, { blocks: new BlockStore(pool) })
       registerDiscoveryRoutes(scope, {
         discovery: new DiscoveryStore(pool),
         lookupsPerMin: config.discoveryLookupsPerMin,

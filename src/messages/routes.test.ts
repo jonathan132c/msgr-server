@@ -456,6 +456,101 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(capture.raw.join('\n')).not.toContain(one.content)
   })
 
+  describe('blocked senders (MSGR-2.5)', () => {
+    async function block(target: FastifyInstance, blocker: string, blocked: string): Promise<void> {
+      const res = await target.inject({ method: 'PUT', url: `/v1/accounts/blocks/${blocked}`, headers: { authorization: basic(blocker, 1, PASSWORD) } })
+      expect(res.statusCode).toBe(204)
+    }
+
+    async function unblock(target: FastifyInstance, blocker: string, blocked: string): Promise<void> {
+      const res = await target.inject({ method: 'DELETE', url: `/v1/accounts/blocks/${blocked}`, headers: { authorization: basic(blocker, 1, PASSWORD) } })
+      expect(res.statusCode).toBe(204)
+    }
+
+    it('MSGR-2.5 AC1: B has blocked A; A\'s batch is 200, no row is stored, nothing is notified and nothing is logged', async () => {
+      const spy = new SpyNotifier()
+      const capture = new LogCapture()
+      app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
+        logStream: capture,
+        accounts: { pool, now: frozenClock() },
+        mailbox: spy,
+      })
+      const a = await account({ 1: 11 })
+      const c = await account({ 1: 12 })
+      const b = await account({ 1: 101, 2: 102 })
+      await block(app, b, a)
+      const payload = batch([envelope(1, 101), envelope(2, 102)])
+
+      const blocked = await submit(app, a, b, payload)
+      expect(blocked.statusCode).toBe(200)
+      expect(blocked.json()).toEqual({})
+      expect(await messageRows(b)).toBe(0)
+      expect(spy.calls).toEqual([])
+      // The same batch from an unblocked sender: identical status, body and content type.
+      const control = await submit(app, c, b, payload)
+      expect(control.statusCode).toBe(blocked.statusCode)
+      expect(control.body).toBe(blocked.body)
+      expect(control.headers['content-type']).toBe(blocked.headers['content-type'])
+      expect(control.headers['content-length']).toBe(blocked.headers['content-length'])
+      expect(await messageRows(b)).toBe(2)
+
+      // Both requests' completion lines are written; the blocked one carries no
+      // warning and nothing naming the block or the blocked sender.
+      // Wait on the access lines themselves: both submits' 'request completed'.
+      const completed = (): number => capture.lines().filter((l) => l['msg'] === 'request completed').length
+      await capture.waitFor('both submit completion lines', () => completed() >= 2)
+      const lines = capture.lines().filter((l) => (l['level'] as number) >= 40)
+      expect(lines).toEqual([])
+      expect(capture.raw.join('\n').toLowerCase()).not.toContain('blocked')
+    })
+
+    it('MSGR-2.5: a blocked sender gets the same 409 and 410 as an unblocked one for a wrong device set', async () => {
+      app = appWith()
+      const a = await account({ 1: 11 })
+      const c = await account({ 1: 12 })
+      const b = await account({ 1: 101, 2: 102 })
+      await block(app, b, a)
+      for (const payload of [batch([envelope(1, 101)]), batch([envelope(1, 101), envelope(2, 999)])]) {
+        const blocked = await submit(app, a, b, payload)
+        const control = await submit(app, c, b, payload)
+        expect([409, 410]).toContain(blocked.statusCode)
+        expect(blocked.statusCode).toBe(control.statusCode)
+        const strip = (body: ErrorBody) => ({ ...body, error: { ...body.error, requestId: '' } })
+        expect(strip(blocked.json() as ErrorBody)).toEqual(strip(control.json() as ErrorBody))
+      }
+      expect(await messageRows(b)).toBe(0)
+    })
+
+    it('MSGR-2.5 AC2: after B unblocks A, A\'s next batch is stored and notified normally', async () => {
+      const spy = new SpyNotifier()
+      app = appWith(new LogCapture(), spy)
+      const a = await account({ 1: 11 })
+      const b = await account({ 1: 101 })
+      await block(app, b, a)
+      expect((await submit(app, a, b, batch([envelope(1, 101)]))).statusCode).toBe(200)
+      expect(await messageRows(b)).toBe(0)
+      expect(spy.calls).toEqual([])
+
+      await unblock(app, b, a)
+      const res = await submit(app, a, b, batch([envelope(1, 101)]))
+      expect(res.statusCode).toBe(200)
+      expect(await messageRows(b)).toBe(1)
+      expect(spy.calls).toEqual([{ aci: b, deviceId: 1 }])
+    })
+
+    it('MSGR-2.5: a block is one-way and does not touch own-device sync', async () => {
+      const spy = new SpyNotifier()
+      app = appWith(new LogCapture(), spy)
+      const a = await account({ 1: 11 })
+      const b = await account({ 1: 101, 2: 102 })
+      await block(app, b, a)
+      expect((await submit(app, b, a, batch([envelope(1, 11)]))).statusCode).toBe(200)
+      expect(await messageRows(a)).toBe(1)
+      expect((await submit(app, b, b, batch([envelope(2, 102, { type: 'sync' })]))).statusCode).toBe(200)
+      expect(await messageRows(b)).toBe(1)
+    })
+  })
+
   describe('GET /v1/messages and DELETE /v1/messages/:guid (MSGR-1.7)', () => {
     interface PendingBody {
       messages: Array<{ guid: string, type: string, sourceAci: string, sourceDeviceId: number, timestamp: number, content: string }>
