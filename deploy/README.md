@@ -4,7 +4,9 @@ One command brings up the relay behind TLS on a fresh host
 (`docker compose -f deploy/compose.yml up -d`, from the repo root):
 
 - **postgres** — `postgres:16` on the named volume `pgdata`, with a
-  `pg_isready` healthcheck.
+  `pg_isready` healthcheck. On first boot of an empty volume it runs
+  `deploy/initdb/10-app-role.sh`, which creates the least-privilege role the
+  server connects as.
 - **server** — the image built from the repo-root `Dockerfile` (built on
   `node:22`, run on `gcr.io/distroless/nodejs22-debian12` as the non-root
   `nonroot` user, read-only root filesystem, `NODE_OPTIONS=--enable-source-maps`).
@@ -24,11 +26,20 @@ One command brings up the relay behind TLS on a fresh host
 
 ## First boot
 
-1. `cp deploy/.env.example deploy/.env` and fill every key. `deploy/.env` is
-   gitignored; it is the **only** place secrets live (compose.yml carries
-   none — CI's `scripts/ci/compose-no-literal-secrets.sh` proves it).
-   - `DATABASE_URL` must match the Postgres keys:
-     `postgres://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>`.
+1. `cp deploy/.env.example deploy/.env && chmod 600 deploy/.env` and fill
+   every key. `deploy/.env` is gitignored; it is the **only** place secrets
+   live (compose.yml carries none — CI's
+   `scripts/ci/compose-no-literal-secrets.sh` proves it). The `chmod` matters:
+   the file holds every secret, and `cp` keeps the example's usually
+   world-readable 0644 mode.
+   - `DATABASE_URL` uses the app role, never the superuser:
+     `postgres://<APP_DB_USER>:<APP_DB_PASSWORD>@postgres:5432/<POSTGRES_DB>`.
+     `deploy/initdb/10-app-role.sh` creates `APP_DB_USER` on first boot as a
+     `NOSUPERUSER NOCREATEDB NOCREATEROLE` login role and makes it the owner of
+     `POSTGRES_DB`, so migrations run without superuser rights. Generate
+     `APP_DB_PASSWORD` with `openssl rand -hex 32` (hex needs no URL-encoding).
+   - `POSTGRES_USER`/`POSTGRES_PASSWORD` are the bootstrap superuser: admin,
+     init and backups only. The server never receives them.
    - `PUBLIC_BASE_URL` is `https://<MSGR_DOMAIN>`.
    - Generate `NUMBER_HASH_PEPPER` once (e.g. `openssl rand -base64 48`) and
      store it in your secret store — see "Rotating the pepper" first.
@@ -66,6 +77,26 @@ so that path gets 17 MiB at the edge and the server enforces the exact bound.
 migrations apply on boot before the new server starts; migrations are
 forward-only, so take a backup first (below).
 
+### One time: moving an existing deploy off the superuser (MSGR-11.3)
+
+Postgres runs `/docker-entrypoint-initdb.d` only on an empty volume, so a
+deploy whose volume predates `deploy/initdb/10-app-role.sh` (its
+`DATABASE_URL` still names `POSTGRES_USER`) needs the role created by hand.
+`docker compose up` refuses to start until the new keys are set.
+
+1. Take a backup (below).
+2. Add `APP_DB_USER` and `APP_DB_PASSWORD` to `deploy/.env` (see
+   `deploy/.env.example`).
+3. `docker compose -f deploy/compose.yml up -d postgres` (recreates only
+   postgres, with the new keys in its environment).
+4. `docker compose -f deploy/compose.yml exec postgres bash /docker-entrypoint-initdb.d/10-app-role.sh`
+   creates the role, makes it the database owner, and hands it every existing
+   table (sequences and indexes follow). It is idempotent.
+5. Switch `DATABASE_URL` to
+   `postgres://<APP_DB_USER>:<APP_DB_PASSWORD>@postgres:5432/<POSTGRES_DB>`.
+6. `docker compose -f deploy/compose.yml up -d --build`, then run the
+   `MSGR-11.3-SERVER — least-privilege DB role` step in `docs/manual-tests.md`.
+
 ## Rotating the pepper
 
 `NUMBER_HASH_PEPPER` keys the HMAC that is the **only** form in which phone
@@ -80,12 +111,18 @@ rotation:
    container is recreated with the new env).
 3. Destroy every copy of the old value.
 
-Other secrets (`POSTGRES_PASSWORD`/`DATABASE_URL`, `TWILIO_AUTH_TOKEN`,
-`APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) rotate normally: issue the new
-credential, update `deploy/.env`, `up -d`, revoke the old one. Note that
-`POSTGRES_PASSWORD` is only read when the volume is first initialised — change
-an existing password with `ALTER ROLE ... PASSWORD` inside Postgres, then update
-both `POSTGRES_PASSWORD` and `DATABASE_URL`.
+Other secrets (`APP_DB_PASSWORD`/`DATABASE_URL`, `POSTGRES_PASSWORD`,
+`TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) rotate
+normally: issue the new credential, update `deploy/.env`, `up -d`, revoke the
+old one. Postgres only reads its passwords when the volume is first
+initialised, so for the database:
+
+- `APP_DB_PASSWORD`: as `POSTGRES_USER`, run `ALTER ROLE <APP_DB_USER> PASSWORD '...'`
+  (or set the new value in `deploy/.env`, `up -d postgres`, and re-run
+  `10-app-role.sh` as in "Upgrading", which resets it), then update
+  `DATABASE_URL` to match and `up -d`.
+- `POSTGRES_PASSWORD`: `ALTER ROLE <POSTGRES_USER> PASSWORD '...'` inside
+  Postgres, then update `POSTGRES_PASSWORD`. The server does not use it.
 
 ## Backups of the Postgres volume
 
@@ -93,9 +130,10 @@ All state lives in the `pgdata` volume (Caddy's certificates in `caddy_data`
 are re-obtainable). Take logical backups while the stack runs:
 
 ```bash
-# dump (custom format) to the host
-docker compose -f deploy/compose.yml exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > msgr-$(date +%F).dump
+# dump (custom format) to the host; umask 077 makes the file owner-only (0600),
+# because it holds number hashes and ciphertext metadata
+(umask 077 && docker compose -f deploy/compose.yml exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > msgr-$(date +%F).dump)
 
 # restore into an empty database
 docker compose -f deploy/compose.yml exec -T postgres \

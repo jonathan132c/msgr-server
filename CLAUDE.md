@@ -29,9 +29,9 @@ subprojects/repos/msgr-server/
   src/discovery/        contact discovery (MSGR-2.3): POST /v1/discovery/numbers hashed lookup, GET /v1/discovery/pepper; limits in src/auth/{sliding-window,daily-budget}.ts
   src/version.test.ts   vitest coverage of buildSha env handling
   Dockerfile            MSGR-1.9 multi-stage image: node:22 build -> distroless nodejs22-debian12, USER nonroot, CMD dist/server/entry.js (.dockerignore keeps the context to package*.json, tsconfig.json, src/, migrations/)
-  deploy/               MSGR-1.9 production stack: compose.yml (postgres:16 + healthcheck, server with no host port, caddy TLS edge), Caddyfile (headers, 1 MiB body limit, /v1/messages/* exception), .env.example (every deploy key), README.md (first boot, pepper rotation, backups)
+  deploy/               MSGR-1.9 production stack: compose.yml (postgres:16 + healthcheck, server with no host port, caddy TLS edge), Caddyfile (headers, 1 MiB body limit, /v1/messages/* exception), .env.example (every deploy key), initdb/10-app-role.sh (MSGR-11.3: idempotent least-privilege APP_DB_USER that owns POSTGRES_DB; the server never connects as POSTGRES_USER), README.md (first boot, upgrade, rotation, backups)
   scripts/ci/compose-no-literal-secrets.sh  CI check that every compose environment value is a ${VAR} interpolation (no env_file)
-  docs/manual-tests.md  human-only verification steps by id (MSGR-1.9-SERVER — live deploy / running stack)
+  docs/manual-tests.md  human-only verification steps by id (MSGR-1.9-SERVER — live deploy / running stack, MSGR-11.3-SERVER — least-privilege DB role)
   docs/signal-blueprint.md  Signal protocol/feature build reference (X3DH/PQXDH, Double Ratchet, Sesame, server components, build order)
   docs/discovery.md     contact discovery's honest privacy ceiling, rate limits and the pepper/seal-secret split
   dist/                 tsc output (gitignored); npm start runs dist/server/main.js
