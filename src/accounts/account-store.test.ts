@@ -267,7 +267,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const b = await registered('+15550400026')
     const c = randomUUID()
     await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2), ($2, $1), ($2, $3)', [a, b, c])
-    expect(await store.deleteAccount(a)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(a)).toEqual({ kind: 'deleted', avatarKeys: [] })
     const { rows } = await pool.query<{ n: number }>(
       'SELECT count(*)::int AS n FROM blocks WHERE blocker_aci = $1 OR blocked_aci = $1',
       [a],

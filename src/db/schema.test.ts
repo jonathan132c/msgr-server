@@ -160,7 +160,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
   })
 
-  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0011)', async () => {
+  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012)', async () => {
     const all = await repoColumns()
     expect(plaintextProfileViolations(all)).toEqual([])
     expect(all.filter((c) => c.table === 'profiles')).toEqual([
@@ -277,7 +277,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     expect(rows).toEqual([])
   })
 
-  it('has no live plaintext profile column, caps each ciphertext at 4 KiB and cascades with the account (0011)', async () => {
+  it('has no live plaintext profile column, caps each ciphertext at 4 KiB and cascades with the account (0012)', async () => {
     const { rows } = await pool.query<{ table_name: string; column_name: string; udt_name: string }>(
       'SELECT table_name, column_name, udt_name FROM information_schema.columns WHERE table_schema = $1',
       [schema],
