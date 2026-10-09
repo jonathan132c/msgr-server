@@ -72,7 +72,8 @@ export function registerDiscoveryRoutes(scope: FastifyInstance, deps: DiscoveryR
   )
 
   // Both keyed per calling ACCOUNT, not per device: a linked device must not double the budget.
-  const perMinute = new SlidingWindowLimiter(deps.lookupsPerMin, deps.now)
+  // evictLiveKeys false: a per-account cap must not drop a live window under load (MSGR-11.2-SERVER).
+  const perMinute = new SlidingWindowLimiter(deps.lookupsPerMin, deps.now, undefined, { evictLiveKeys: false })
   const perDay = new DailyBudgets(deps.hashesPerDay, deps.now)
 
   scope.post<{ Body: { hashes: string[] } }>(

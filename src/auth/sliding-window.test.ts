@@ -94,4 +94,60 @@ describe('SlidingWindowLimiter', () => {
     expect(limiter.size).toBe(2)
     expect(limiter.take('busy').allowed).toBe(false)
   })
+
+  it('never tracks more than MAX_TRACKED_BUCKETS keys, even when every key is still live (MSGR-11.2-SERVER)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now)
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) limiter.take(`live-${i}`)
+    limiter.take('newcomer')
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+    // The least-recently admitted key lost its window; the next-oldest and the newcomer kept theirs.
+    expect(limiter.take('live-0').allowed).toBe(true)
+    expect(limiter.take('live-2').allowed).toBe(false)
+    expect(limiter.take('newcomer').allowed).toBe(false)
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+  })
+
+  it('evicts by most recent ADMITTED hit, so a re-admitted key outlives later-first-seen keys (MSGR-11.2-SERVER)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(2, clock.now)
+    for (let i = 0; i < MAX_TRACKED_BUCKETS - 1; i += 1) limiter.take(`k${i}`)
+    clock.advance(1)
+    expect(limiter.take('k0').allowed).toBe(true)
+    limiter.take('busy')
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+    limiter.take('newcomer')
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+    // k0 kept both hits, so a third inside the window is refused.
+    expect(limiter.take('k0').allowed).toBe(false)
+    // k1 was evicted: it starts a fresh window and gets its full budget of 2 again.
+    expect(limiter.take('k1').allowed).toBe(true)
+    expect(limiter.take('k1').allowed).toBe(true)
+  })
+
+  it('a refused request does not move its key away from the eviction end (MSGR-11.2-SERVER)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now)
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) limiter.take(`live-${i}`)
+    clock.advance(1)
+    expect(limiter.take('live-0').allowed).toBe(false)
+    limiter.take('newcomer')
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS)
+    expect(limiter.take('live-1').allowed).toBe(false)
+    expect(limiter.take('live-0').allowed).toBe(true)
+  })
+
+  it('with evictLiveKeys false, keeps every live key past the cap but still sweeps stale ones (MSGR-11.2-SERVER review)', () => {
+    const clock = fakeClock()
+    const limiter = new SlidingWindowLimiter(1, clock.now, SLIDING_WINDOW_MS, { evictLiveKeys: false })
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) limiter.take(`acct-${i}`)
+    limiter.take('newcomer')
+    // No live window was dropped: the map grew instead, and the oldest account is still refused.
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS + 1)
+    expect(limiter.take('acct-0').allowed).toBe(false)
+    clock.advance(SLIDING_WINDOW_MS)
+    limiter.take('late')
+    // Everything aged out, so making room swept the whole stale prefix.
+    expect(limiter.size).toBe(1)
+  })
 })

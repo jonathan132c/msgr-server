@@ -51,7 +51,8 @@ function storeUnavailable(request: FastifyRequest, reply: FastifyReply): Fastify
  */
 export function registerAttachmentRoutes(scope: FastifyInstance, deps: AttachmentRouteDeps): void {
   // Both keyed per calling ACCOUNT, not per device: a linked device must not multiply the budget.
-  const hourly = new SlidingWindowLimiter(ATTACHMENT_UPLOADS_PER_HOUR, deps.now, UPLOAD_RATE_WINDOW_MS)
+  // evictLiveKeys false: a per-account cap must not drop a live window under load (MSGR-11.2-SERVER).
+  const hourly = new SlidingWindowLimiter(ATTACHMENT_UPLOADS_PER_HOUR, deps.now, UPLOAD_RATE_WINDOW_MS, { evictLiveKeys: false })
   const daily = new DailyBudgets(ATTACHMENT_UPLOAD_BYTES_PER_DAY, deps.now)
 
   scope.post<{ Body: { contentLength: number } }>(
