@@ -202,6 +202,11 @@ export class AccountStore {
    * This is the ONE place account erasure lives: tickets that add per-account
    * rows (profiles MSGR-2.2; blocks MSGR-2.5 and group memberships MSGR-6.1
    * already did) extend this function, inside this transaction.
+   *
+   * Attachments (MSGR-5.1-SERVER) are dissociated, not deleted: 0013's
+   * uploader_aci foreign key is ON DELETE SET NULL, so the DELETE FROM accounts
+   * below nulls it in this same transaction, while recipients can still fetch
+   * the ciphertext they were sent until the 45-day sweep removes the objects.
    */
   async deleteAccount(aci: string): Promise<DeleteAccountResult> {
     return withTransaction(this.pool, async (tx) => {

@@ -241,6 +241,24 @@ describe('log redaction of profile fields (MSGR-2.2-SERVER)', () => {
   })
 })
 
+describe('log redaction of attachment URLs (MSGR-5.1-SERVER)', () => {
+  it('redacts a presigned attachment download URL (and upload URL) wherever a handler logs it', async () => {
+    const capture = new LogCapture()
+    app = buildApp(config, { logStream: capture })
+    app.get('/attachment-log', async (request) => {
+      request.log.info({ downloadUrl: 'url-leak-5', reply: { downloadUrl: 'url-leak-6' }, upload: { uploadUrl: 'url-leak-7' } }, 'handling attachment')
+      return { ok: true }
+    })
+    expect((await app.inject({ method: 'GET', url: '/attachment-log' })).statusCode).toBe(200)
+    const handled = await capture.waitFor('handling attachment', (l) => l['msg'] === 'handling attachment')
+    expect(handled['downloadUrl']).toBe('[Redacted]')
+    expect(handled['reply']).toEqual({ downloadUrl: '[Redacted]' })
+    expect(handled['upload']).toEqual({ uploadUrl: '[Redacted]' })
+    const all = capture.raw.join('\n')
+    for (const leak of ['url-leak-5', 'url-leak-6', 'url-leak-7']) expect(all).not.toContain(leak)
+  })
+})
+
 describe('GET /metrics (ticket MSGR-1.7): counters behind a config CIDR', () => {
   // app.inject's socket peer is 127.0.0.1; with one trusted hop the rightmost
   // X-Forwarded-For entry (what the edge proxy appends) is the caller.

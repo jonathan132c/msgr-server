@@ -2,14 +2,34 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { FastifyBaseLogger } from 'fastify'
 import type { Config, ObjectStoreConfig } from '../config.js'
 
-// The avatar object store port (MSGR-2.2-SERVER). The server never sees an
-// avatar's bytes: the client encrypts it under its profile key and uploads it
-// straight to the store through a presigned PUT URL, and other clients fetch it
-// through a presigned GET URL. The server only mints those URLs and deletes
-// objects whose last reference it removed.
+// The object store port: avatars (MSGR-2.2-SERVER) and attachments
+// (MSGR-5.1-SERVER). The server never sees an object's bytes: the client
+// encrypts it (an avatar under its profile key, an attachment under a
+// per-attachment key it sends only inside the E2E message envelope) and
+// uploads it straight to the store through a presigned PUT URL, and other
+// clients fetch it through a presigned GET URL. The server only mints those
+// URLs and deletes objects whose last reference it removed. Every key is
+// server-minted under a known prefix, and the prefix decides the size cap.
 
 /** Largest avatar object a presigned upload accepts: 1 MiB (ticket MSGR-2.2-SERVER). */
 export const AVATAR_MAX_BYTES = 1_048_576
+
+/** Largest attachment object a presigned upload accepts: 100 MiB (ticket MSGR-5.1-SERVER). */
+export const ATTACHMENT_MAX_BYTES = 104_857_600
+
+// The cap per key prefix (the key's first path segment). Keyed by the
+// server-minted prefix rather than passed by the caller, so the in-memory
+// store can enforce it on the body from the URL alone, whatever URL arrives.
+const MAX_BYTES_BY_PREFIX: Readonly<Record<string, number>> = Object.freeze({
+  avatars: AVATAR_MAX_BYTES,
+  attachments: ATTACHMENT_MAX_BYTES,
+})
+
+/** The largest object an upload to `key` may carry, from its first path segment; undefined for a prefix no route mints (ticket MSGR-5.1-SERVER). */
+export function objectMaxBytes(key: string): number | undefined {
+  const prefix = key.split('/', 1)[0] ?? ''
+  return Object.hasOwn(MAX_BYTES_BY_PREFIX, prefix) ? MAX_BYTES_BY_PREFIX[prefix] : undefined
+}
 
 /** How long a presigned avatar GET URL is valid (ticket MSGR-2.2-SERVER: "valid 10 minutes"). */
 export const AVATAR_GET_URL_TTL_SECONDS = 600
@@ -29,12 +49,13 @@ export interface SignedUpload {
   readonly headers: Readonly<Record<string, string>>
 }
 
-/** The object store the profile routes and account deletion depend on. */
+/** The object store the profile, attachment and account-deletion code depend on. */
 export interface ObjectStore {
   /**
-   * A presigned PUT for exactly `contentLength` bytes (1..AVATAR_MAX_BYTES) at
-   * `key`, valid `ttlSeconds`. The length is inside the signed material, so a
-   * larger body does not match the signature. Throws RangeError outside the cap.
+   * A presigned PUT for exactly `contentLength` bytes (1..objectMaxBytes(key))
+   * at `key`, valid `ttlSeconds`. The length is inside the signed material, so
+   * a larger body does not match the signature. Throws RangeError outside the
+   * cap, or when `key` has a prefix with no cap (fail loud, never uncapped).
    */
   signedUploadUrl(key: string, contentLength: number, ttlSeconds: number): SignedUpload
   /** A presigned GET for `key`, valid `ttlSeconds`. */
@@ -84,9 +105,11 @@ export async function deleteReplacedAvatar(objects: Pick<ObjectStore, 'deleteObj
   }
 }
 
-function checkLength(contentLength: number): void {
-  if (!Number.isSafeInteger(contentLength) || contentLength < 1 || contentLength > AVATAR_MAX_BYTES) {
-    throw new RangeError(`contentLength must be an integer in 1..${AVATAR_MAX_BYTES}`)
+function checkLength(key: string, contentLength: number): void {
+  const max = objectMaxBytes(key)
+  if (max === undefined) throw new RangeError('object key has no known prefix, so no size cap: refusing to sign')
+  if (!Number.isSafeInteger(contentLength) || contentLength < 1 || contentLength > max) {
+    throw new RangeError(`contentLength must be an integer in 1..${max}`)
   }
 }
 
@@ -200,7 +223,8 @@ export interface S3ObjectStoreOptions {
 /**
  * An S3-compatible store addressed path-style (`endpoint/bucket/key`), which
  * AWS S3, MinIO and R2 all accept. Uploads are presigned PUTs whose signature
- * covers content-length (capped at AVATAR_MAX_BYTES); reads are presigned GETs;
+ * covers content-length (capped at objectMaxBytes(key): 1 MiB for an avatar,
+ * 100 MiB for an attachment); reads are presigned GETs;
  * deletes are presigned DELETEs the server itself sends.
  */
 export class S3ObjectStore implements ObjectStore {
@@ -232,7 +256,7 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   signedUploadUrl(key: string, contentLength: number, ttlSeconds: number): SignedUpload {
-    checkLength(contentLength)
+    checkLength(key, contentLength)
     // S3 cannot presign a PUT for "at most N bytes", only for exactly N: the
     // client declares the size, it is capped above, and content-length goes
     // into the signed headers so the store refuses any other body length.
@@ -262,11 +286,16 @@ export type InMemoryUploadOutcome = 'stored' | 'too-large' | 'length-mismatch' |
 /** Where InMemoryObjectStore's URLs point; never resolvable, they are only ever handed back to the store. */
 export const IN_MEMORY_ORIGIN = 'http://object-store.invalid'
 
+/** The object key an InMemoryObjectStore URL addresses (its decoded path), signed or not. */
+function urlKey(raw: string): string {
+  return decodeURIComponent(new URL(raw).pathname.slice(1))
+}
+
 /**
  * A process-local store whose URLs are HMAC-signed under a per-instance key,
  * so a test can drive the whole upload -> profile -> fetch -> delete flow:
  * putViaUploadUrl plays the client's PUT, getViaUrl the client's GET. It
- * enforces AVATAR_MAX_BYTES on the body itself, not only through the signed
+ * enforces objectMaxBytes(key) on the body itself, not only through the signed
  * length, so the cap holds even for a URL signed by a buggy caller.
  */
 export class InMemoryObjectStore implements ObjectStore {
@@ -293,7 +322,7 @@ export class InMemoryObjectStore implements ObjectStore {
   /** The key a URL addresses, when its signature, op and expiry check out. */
   private verify(raw: string, op: 'put' | 'get'): { kind: 'ok', key: string, length: number | undefined } | { kind: 'bad-signature' | 'expired' } {
     const url = new URL(raw)
-    const key = decodeURIComponent(url.pathname.slice(1))
+    const key = urlKey(raw)
     const expires = url.searchParams.get('expires') ?? ''
     const length = url.searchParams.get('length') ?? ''
     const given = Buffer.from(url.searchParams.get('signature') ?? '')
@@ -306,7 +335,7 @@ export class InMemoryObjectStore implements ObjectStore {
   }
 
   signedUploadUrl(key: string, contentLength: number, ttlSeconds: number): SignedUpload {
-    checkLength(contentLength)
+    checkLength(key, contentLength)
     return {
       url: this.url('put', key, ttlSeconds, contentLength),
       headers: { 'content-length': String(contentLength) },
@@ -323,8 +352,11 @@ export class InMemoryObjectStore implements ObjectStore {
 
   /** The client's PUT to an upload URL: stores `body`, or names why it was refused. */
   putViaUploadUrl(url: string, body: Buffer): InMemoryUploadOutcome {
-    // The cap first and unconditionally: an oversized body is refused whatever URL it came with.
-    if (body.length > AVATAR_MAX_BYTES) return 'too-large'
+    // The cap first and unconditionally: an oversized body is refused whatever
+    // URL it came with. The cap comes from the key the URL addresses, so an
+    // unknown prefix (no cap) is refused too rather than stored uncapped.
+    const max = objectMaxBytes(urlKey(url))
+    if (max === undefined || body.length > max) return 'too-large'
     const checked = this.verify(url, 'put')
     if (checked.kind !== 'ok') return checked.kind
     if (checked.length !== body.length) return 'length-mismatch'

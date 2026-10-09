@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { testConfig } from '../testing/fixtures.js'
 import {
+  ATTACHMENT_MAX_BYTES,
   AVATAR_MAX_BYTES,
   InMemoryObjectStore,
   ObjectStoreError,
@@ -8,6 +9,7 @@ import {
   S3ObjectStore,
   UnconfiguredObjectStore,
   createObjectStore,
+  objectMaxBytes,
   presignS3Url,
 } from './object-store.js'
 import type { ObjectStoreFetch } from './object-store.js'
@@ -22,6 +24,19 @@ const S3_CONFIG = {
 
 const AT = new Date('2026-10-08T12:00:00Z')
 const KEY = 'avatars/7c3f2a0e-1b2c-4d5e-8f90-123456789abc/AAAAAAAAAAAAAAAAAAAAAA'
+const ATTACHMENT_KEY = 'attachments/3d1c9a7e-5b2f-4c8d-9e0a-1f2b3c4d5e6f'
+
+describe('objectMaxBytes (MSGR-5.1-SERVER)', () => {
+  it('caps by the key\'s server-minted prefix: 1 MiB for an avatar, 100 MiB for an attachment', () => {
+    expect(objectMaxBytes(KEY)).toBe(AVATAR_MAX_BYTES)
+    expect(objectMaxBytes(ATTACHMENT_KEY)).toBe(104_857_600)
+    expect(ATTACHMENT_MAX_BYTES).toBe(100 * 1024 * 1024)
+  })
+
+  it.each(['other/x', 'attachment/x', 'x', '', 'toString/x', '__proto__/x'])('has no cap for the unknown prefix %j', (key) => {
+    expect(objectMaxBytes(key)).toBeUndefined()
+  })
+})
 
 describe('presignS3Url (SigV4 query presigning)', () => {
   it('matches a presigned GET produced by an independent SigV4 implementation (aws-cli / botocore)', () => {
@@ -73,6 +88,39 @@ describe('S3ObjectStore', () => {
 
   it.each([0, AVATAR_MAX_BYTES + 1, 1.5])('AC2: refuses to sign an upload of %s bytes', (length) => {
     expect(() => store.signedUploadUrl(KEY, length, 300)).toThrow(RangeError)
+  })
+
+  it('MSGR-5.1 AC1: an attachment upload URL\'s signature covers a content-length capped at 100 MiB, valid 1 hour', () => {
+    const upload = store.signedUploadUrl(ATTACHMENT_KEY, ATTACHMENT_MAX_BYTES, 3600)
+    const url = new URL(upload.url)
+    expect(`${url.origin}${url.pathname}`).toBe(`https://s3.example.test/msgr-avatars/${ATTACHMENT_KEY}`)
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('content-length;host')
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('3600')
+    expect(upload.headers).toEqual({ 'content-length': '104857600' })
+    const resign = (length: number) => new URL(presignS3Url({
+      method: 'PUT',
+      url: new URL(`https://s3.example.test/msgr-avatars/${ATTACHMENT_KEY}`),
+      region: S3_CONFIG.region,
+      accessKeyId: S3_CONFIG.accessKeyId,
+      secretAccessKey: S3_CONFIG.secretAccessKey,
+      at: AT,
+      expiresSeconds: 3600,
+      headers: { 'content-length': String(length) },
+    })).searchParams.get('X-Amz-Signature')
+    const signature = url.searchParams.get('X-Amz-Signature')
+    expect(resign(ATTACHMENT_MAX_BYTES)).toBe(signature)
+    expect(resign(ATTACHMENT_MAX_BYTES + 1)).not.toBe(signature)
+    // A 100 MiB + 1 byte attachment is never signed at all.
+    expect(() => store.signedUploadUrl(ATTACHMENT_KEY, ATTACHMENT_MAX_BYTES + 1, 3600)).toThrow(RangeError)
+  })
+
+  it('keeps the 1 MiB avatar cap: a 2 MiB avatar is refused while a 2 MiB attachment is signed', () => {
+    expect(() => store.signedUploadUrl(KEY, 2 * AVATAR_MAX_BYTES, 300)).toThrow(RangeError)
+    expect(store.signedUploadUrl(ATTACHMENT_KEY, 2 * AVATAR_MAX_BYTES, 3600).headers).toEqual({ 'content-length': String(2 * AVATAR_MAX_BYTES) })
+  })
+
+  it('refuses to sign an upload for a key with no known prefix (fail loud, never uncapped)', () => {
+    expect(() => store.signedUploadUrl('other/x', 1, 300)).toThrow(RangeError)
   })
 
   it('signs a 10-minute GET over host only', () => {
@@ -128,6 +176,32 @@ describe('InMemoryObjectStore', () => {
     // Exactly 1 MiB is accepted.
     expect(store.putViaUploadUrl(upload.url, Buffer.alloc(AVATAR_MAX_BYTES))).toBe('stored')
     expect(store.keys()).toEqual([KEY])
+  })
+
+  it('MSGR-5.1 AC1: refuses a 100 MiB + 1 byte PUT to an attachment upload URL and stores exactly 100 MiB', () => {
+    const store = new InMemoryObjectStore()
+    const upload = store.signedUploadUrl(ATTACHMENT_KEY, ATTACHMENT_MAX_BYTES, 3600)
+    const big = Buffer.alloc(ATTACHMENT_MAX_BYTES + 1)
+    expect(store.putViaUploadUrl(upload.url, big)).toBe('too-large')
+    expect(store.keys()).toEqual([])
+    expect(store.putViaUploadUrl(upload.url, big.subarray(0, ATTACHMENT_MAX_BYTES))).toBe('stored')
+    expect(store.keys()).toEqual([ATTACHMENT_KEY])
+  })
+
+  it('stores a 2 MiB attachment but still refuses a 1 MiB + 1 byte avatar body', () => {
+    const store = new InMemoryObjectStore()
+    const body = Buffer.alloc(2 * AVATAR_MAX_BYTES)
+    expect(store.putViaUploadUrl(store.signedUploadUrl(ATTACHMENT_KEY, body.length, 3600).url, body)).toBe('stored')
+    const avatar = store.signedUploadUrl(KEY, AVATAR_MAX_BYTES, 300)
+    expect(store.putViaUploadUrl(avatar.url, Buffer.alloc(AVATAR_MAX_BYTES + 1))).toBe('too-large')
+    expect(store.keys()).toEqual([ATTACHMENT_KEY])
+  })
+
+  it('refuses a body PUT to a URL whose key has no known prefix, and never signs one', () => {
+    const store = new InMemoryObjectStore()
+    expect(() => store.signedUploadUrl('other/x', 1, 300)).toThrow(RangeError)
+    expect(store.putViaUploadUrl('http://object-store.invalid/other/x?op=put', Buffer.from('a'))).toBe('too-large')
+    expect(store.keys()).toEqual([])
   })
 
   it('refuses a body whose length differs from the signed one, a tampered URL and an expired one', () => {

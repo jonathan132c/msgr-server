@@ -89,7 +89,7 @@ describe('readMigrationSet', () => {
     expect((await refusal(readMigrationSet(dir))).message).toContain('2_b.sql')
   })
 
-  it('reads the repo migrations/ dir: exactly 0001..0013, resolved independent of cwd', async () => {
+  it('reads the repo migrations/ dir: exactly 0001..0014, resolved independent of cwd', async () => {
     const set = await readMigrationSet(defaultMigrationsDir())
     expect(set.map((m) => m.file)).toEqual([
       '0001_accounts_devices_identity_keys.sql',
@@ -104,7 +104,8 @@ describe('readMigrationSet', () => {
       '0010_link_codes.sql',
       '0011_blocks.sql',
       '0012_profiles.sql',
-      '0013_groups.sql',
+      '0013_attachments.sql',
+      '0014_groups.sql',
     ])
   })
 })
@@ -151,7 +152,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     return rows.length === 1
   }
 
-  it('applies the twelve repo migrations exactly once; the second run applies zero', async () => {
+  it('applies the fourteen repo migrations exactly once; the second run applies zero', async () => {
     const first = await runMigrations(pool)
     expect(first).toEqual({
       applied: [
@@ -167,15 +168,17 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
         '0010_link_codes.sql',
         '0011_blocks.sql',
         '0012_profiles.sql',
-        '0013_groups.sql',
+        '0013_attachments.sql',
+        '0014_groups.sql',
       ],
       skipped: 0,
     })
     const second = await runMigrations(pool)
-    expect(second).toEqual({ applied: [], skipped: 13 })
-    expect(await appliedRows()).toBe(13)
+    expect(second).toEqual({ applied: [], skipped: 14 })
+    expect(await appliedRows()).toBe(14)
     expect(await tableExists('groups')).toBe(true)
     expect(await tableExists('profiles')).toBe(true)
+    expect(await tableExists('attachments')).toBe(true)
     expect(await tableExists('username_links')).toBe(true)
     expect(await tableExists('blocks')).toBe(true)
     expect(await tableExists('messages')).toBe(true)

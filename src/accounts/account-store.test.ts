@@ -37,7 +37,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions CASCADE')
+    await pool.query('TRUNCATE registration_sessions, messages, accounts, avatar_deletions, attachments CASCADE')
   })
 
   function registration(sessionId: string, extra: Partial<NewRegistration> = {}): NewRegistration {
@@ -300,7 +300,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       return Object.fromEntries(rows.map((row) => [row.id, row.revision]))
     }
 
-    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKeys: [] })
     expect(await count('group_members', leaver)).toBe(0)
     expect(await revisions()).toEqual({ [g1]: 5, [g2]: 10, [untouched]: 2 })
     expect(await count('group_members', other)).toBe(3)
@@ -316,7 +316,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       [id],
     )
     await pool.query(`INSERT INTO group_members (group_id, aci, role) VALUES ($1, $2, 'admin'), ($1, $3, 'pending')`, [id, leaver, joiner])
-    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted' })
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKeys: [] })
     expect(await count('groups', id, 'id')).toBe(0)
     expect(await count('group_members', joiner)).toBe(0)
   })
@@ -364,6 +364,20 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     // Another account's profile stays; deleting it reports only its own unclaimed upload.
     expect(await count('profiles', other)).toBe(1)
     expect(await store.deleteAccount(other)).toEqual({ kind: 'deleted', avatarKeys: [otherPending] })
+  })
+
+  it('MSGR-5.1-SERVER: deleteAccount dissociates the account\'s attachments (uploader_aci NULL) but keeps them for recipients until expiry', async () => {
+    const aci = await registered('+15550400027')
+    const other = await registered('+15550400028')
+    const mine = randomUUID()
+    const theirs = randomUUID()
+    await pool.query('INSERT INTO attachments (id, size, uploader_aci) VALUES ($1, 10, $2), ($3, 20, $4)', [mine, aci, theirs, other])
+    expect(await store.deleteAccount(aci)).toEqual({ kind: 'deleted', avatarKeys: [] })
+    const { rows } = await pool.query<{ id: string, size: number, uploader_aci: string | null }>('SELECT id, size, uploader_aci FROM attachments ORDER BY size')
+    expect(rows).toEqual([
+      { id: mine, size: 10, uploader_aci: null },
+      { id: theirs, size: 20, uploader_aci: other },
+    ])
   })
 
   it('two concurrent deletes of one account: exactly one deletes, the other is not-found', async () => {

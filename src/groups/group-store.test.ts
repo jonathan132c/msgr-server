@@ -145,7 +145,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
         }),
         groups.storeGroupBatch(batch(g, a, [[b, 1], [leaver, 1]])),
       ])
-      expect(deleted).toEqual({ kind: 'deleted' })
+      expect(deleted).toEqual({ kind: 'deleted', avatarKeys: [] })
       // The PATCH either ran first (then deleteAccount bumped past it) or saw the bump.
       expect(['patched', 'revision-mismatch']).toContain(patched.kind)
       // The send either ran before the delete (stored) or saw the leaver gone (extra device).

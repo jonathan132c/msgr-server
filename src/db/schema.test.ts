@@ -31,6 +31,13 @@ const RAW_NUMBER_WORDS = ['number', 'phone', 'e164', 'msisdn']
 // profile key the server never receives.
 const PLAINTEXT_PROFILE_COLUMNS = new Set(['name', 'display_name', 'given_name', 'family_name', 'profile_name', 'about', 'about_text', 'bio'])
 
+// The attachments table (MSGR-5.1-SERVER) records only (id, size,
+// created_at, uploader_aci). An attachment's object key is derived from its id,
+// and its per-attachment key, filename and content type travel only inside the
+// client's E2E envelope: a column naming any of them is a violation.
+const ATTACHMENT_COLUMNS = ['id', 'size', 'created_at', 'uploader_aci']
+const ATTACHMENT_FORBIDDEN = /key|file|name|content|mime|type/
+
 interface Column {
   table: string
   name: string
@@ -102,6 +109,12 @@ function plaintextProfileViolations(columns: readonly Column[]): string[] {
     .map((column) => `${column.table}.${column.name} (${column.type})`)
 }
 
+function attachmentMetadataViolations(columns: readonly Column[]): string[] {
+  return columns
+    .filter((column) => column.table === 'attachments' && ATTACHMENT_FORBIDDEN.test(column.name))
+    .map((column) => `${column.table}.${column.name} (${column.type})`)
+}
+
 async function repoColumns(): Promise<Column[]> {
   const dir = defaultMigrationsDir()
   const columns: Column[] = []
@@ -130,6 +143,17 @@ describe('declaredColumns', () => {
     expect(plaintextProfileViolations(declaredColumns('ALTER TABLE profiles ADD COLUMN about text;'))).toEqual([
       'profiles.about (text)',
     ])
+  })
+
+  it('finds an attachment key, filename or content-type column the guard must reject (MSGR-5.1-SERVER)', () => {
+    const columns = declaredColumns('CREATE TABLE attachments (id uuid PRIMARY KEY, object_key text, file_name text, content_type text, size integer);')
+    expect(attachmentMetadataViolations(columns)).toEqual([
+      'attachments.object_key (text)',
+      'attachments.file_name (text)',
+      'attachments.content_type (text)',
+    ])
+    expect(attachmentMetadataViolations(declaredColumns('ALTER TABLE attachments ADD COLUMN mime text;'))).toEqual(['attachments.mime (text)'])
+    expect(attachmentMetadataViolations(declaredColumns('ALTER TABLE attachments ADD COLUMN encryption_key bytea;'))).toEqual(['attachments.encryption_key (bytea)'])
   })
 
   it('rejects an exempt name re-typed to hold a number', () => {
@@ -202,7 +226,19 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.map((c) => c.name)).not.toContain('link_code')
   })
 
-  it('adds groups holding a revision, the state only as CIPHERTEXT and four permission levels; rosters as (group, aci, role) (0012, MSGR-6.1)', async () => {
+  it('MSGR-5.1 AC4: adds attachments recording only id, size, created_at and uploader_aci: no key, filename or content type (0013)', async () => {
+    const all = await repoColumns()
+    const columns = all.filter((c) => c.table === 'attachments')
+    expect(columns).toEqual([
+      { table: 'attachments', name: 'id', type: 'uuid' },
+      { table: 'attachments', name: 'size', type: 'integer' },
+      { table: 'attachments', name: 'created_at', type: 'timestamptz' },
+      { table: 'attachments', name: 'uploader_aci', type: 'uuid' },
+    ])
+    expect(attachmentMetadataViolations(all)).toEqual([])
+  })
+
+  it('adds groups holding a revision, the state only as CIPHERTEXT and four permission levels; rosters as (group, aci, role) (0014, MSGR-6.1)', async () => {
     const columns = await repoColumns()
     expect(columns.filter((c) => c.table === 'groups')).toEqual([
       { table: 'groups', name: 'id', type: 'uuid' },
@@ -305,6 +341,31 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     expect(rows).toEqual([])
   })
 
+  it('MSGR-5.1 AC4: the live attachments table has exactly id, size, created_at, uploader_aci; the uploader is set null with its account (0013)', async () => {
+    const { rows } = await pool.query<{ column_name: string, udt_name: string }>(
+      `SELECT column_name, udt_name FROM information_schema.columns
+       WHERE table_schema = $1 AND table_name = 'attachments' ORDER BY ordinal_position`,
+      [schema],
+    )
+    expect(rows.map((r) => r.column_name)).toEqual(ATTACHMENT_COLUMNS)
+    expect(rows.map((r) => r.udt_name)).toEqual(['uuid', 'int4', 'timestamptz', 'uuid'])
+    expect(attachmentMetadataViolations(rows.map((r) => ({ table: 'attachments', name: r.column_name, type: r.udt_name })))).toEqual([])
+
+    const aci = '513a7c2e-9b1d-4e6f-a0c2-d4e6f8a0b2c4'
+    const id = '6d1c9a7e-5b2f-4c8d-9e0a-1f2b3c4d5e6f'
+    await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x05')`, [aci])
+    await pool.query('INSERT INTO attachments (id, size, uploader_aci) VALUES ($1, 10, $2)', [id, aci])
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
+    const { rows: left } = await pool.query<{ uploader_aci: string | null }>('SELECT uploader_aci FROM attachments WHERE id = $1', [id])
+    expect(left).toEqual([{ uploader_aci: null }])
+    const { rows: indexes } = await pool.query<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'attachments'",
+      [schema],
+    )
+    expect(indexes.some((r) => /\(created_at\)/.test(r.indexdef))).toBe(true)
+    expect(indexes.some((r) => /\(uploader_aci\)/.test(r.indexdef))).toBe(true)
+  })
+
   it('has no live plaintext profile column, caps each ciphertext at 4 KiB and cascades with the account (0012)', async () => {
     const { rows } = await pool.query<{ table_name: string; column_name: string; udt_name: string }>(
       'SELECT table_name, column_name, udt_name FROM information_schema.columns WHERE table_schema = $1',
@@ -370,7 +431,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     expect(others).toHaveLength(1)
   })
 
-  it('bounds the group state to 64 KiB, checks roles and the 32-byte link hash, and cascades with group and member (0012)', async () => {
+  it('bounds the group state to 64 KiB, checks roles and the 32-byte link hash, and cascades with group and member (0014)', async () => {
     const admin = 'ac3f2a0e-1b2c-4d5e-8f90-123456789abc'
     const member = 'bc3f2a0e-1b2c-4d5e-8f90-123456789abc'
     const group = 'dc3f2a0e-1b2c-4d5e-8f90-123456789abc'
