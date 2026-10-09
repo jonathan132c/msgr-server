@@ -96,7 +96,7 @@ function harness(senders?: Partial<PushSenders>): Harness {
 
 /** Stand a fake live socket for the device in the registry (has() is all push wake asks). */
 function liveSocket(connections: ConnectionRegistry, aci: string, deviceId: number): void {
-  const connection = { key: `${aci}.${deviceId}`, stop: () => undefined, socket: { close: () => undefined } }
+  const connection = { key: `${aci}.${deviceId}`, aci, deviceId, stop: () => undefined, socket: { close: () => undefined } }
   connections.add(connection as unknown as Parameters<ConnectionRegistry['add']>[0])
 }
 

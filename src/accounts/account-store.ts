@@ -39,7 +39,10 @@ export type RegisterResult =
   | { readonly kind: 'lock-wrong-pin', readonly timeRemainingMs: number }
   | Exclude<ClaimResult, { readonly kind: 'claimable' }>
 
-export type DeviceCheck = { readonly kind: 'ok' } | { readonly kind: 'unauthorized' }
+/** deleteAccount's outcome: 'not-found' when the account was already gone (a concurrent delete). */
+export type DeleteAccountResult = { readonly kind: 'deleted' } | { readonly kind: 'not-found' }
+
+export type DeviceCheck ={ readonly kind: 'ok' } | { readonly kind: 'unauthorized' }
 
 /** The config the store needs: the Argon2id cost for device passwords and PINs. */
 export interface AccountStoreOptions {
@@ -150,6 +153,40 @@ export class AccountStore {
     })
   }
 
+  /**
+   * DELETE /v1/accounts/me (MSGR-2.10): erase every server record of the
+   * account in one transaction. Deleting the accounts row cascades to its
+   * devices (and through them every prekey table and push_tokens), its
+   * identity key and its username reservation; the username and its hash are
+   * columns of that row, and so is the UNIQUE number_hash, which is therefore
+   * free for an immediate re-registration (as a fresh aci). messages has no
+   * foreign key, so every envelope queued FOR the account is deleted
+   * explicitly; envelopes it sent to others stay, like on re-registration.
+   *
+   * Lock order copies register()'s re-registration branch (advisory lock on
+   * the number_hash, then the accounts row FOR UPDATE), so a concurrent
+   * registration of the same number serializes behind this instead of
+   * deadlocking. number_hash is read before the lock, so the row is
+   * re-checked after it: a concurrent delete makes this one 'not-found'.
+   *
+   * This is the ONE place account erasure lives: tickets that add per-account
+   * rows (profiles MSGR-2.2, blocks MSGR-2.5, group memberships MSGR-6.1)
+   * extend this function, inside this transaction.
+   */
+  async deleteAccount(aci: string): Promise<DeleteAccountResult> {
+    return withTransaction(this.pool, async (tx) => {
+      const { rows } = await tx.query<{ number_hash: Buffer }>('SELECT number_hash FROM accounts WHERE aci = $1', [aci])
+      const numberHash = rows[0]?.number_hash
+      if (numberHash === undefined) return { kind: 'not-found' }
+      await tx.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_ACCOUNT, numberHash.toString('hex')])
+      const { rows: locked } = await tx.query('SELECT 1 FROM accounts WHERE aci = $1 FOR UPDATE', [aci])
+      if (locked.length === 0) return { kind: 'not-found' }
+      await tx.query('DELETE FROM accounts WHERE aci = $1', [aci])
+      await tx.query('DELETE FROM messages WHERE destination_aci = $1', [aci])
+      return { kind: 'deleted' }
+    })
+  }
+
   /** Set (or replace) the account's registration lock; its 7-day clock starts now. False when the account is gone. */
   async setLock(aci: string, pin: string): Promise<boolean> {
     const lockHash = await hashCode(pin, this.options.argon2MemoryKib)
@@ -165,6 +202,20 @@ export class AccountStore {
     const { rowCount } = await this.pool.query(
       'UPDATE accounts SET registration_lock_hash = NULL, registration_lock_at = NULL WHERE aci = $1',
       [aci],
+    )
+    return rowCount === 1
+  }
+
+  /**
+   * Set whether the account can be found by its number_hash through
+   * POST /v1/discovery/numbers (MSGR-2.3-SERVER). The 0001 column defaults to
+   * true, so an account that never called this is discoverable. False when
+   * the account is gone.
+   */
+  async setDiscoverability(aci: string, byNumber: boolean): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'UPDATE accounts SET discoverable_by_number = $2 WHERE aci = $1',
+      [aci, byNumber],
     )
     return rowCount === 1
   }

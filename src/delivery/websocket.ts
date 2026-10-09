@@ -24,6 +24,17 @@ export const WEBSOCKET_PATHS: readonly string[] = ['/v1/websocket', '/websocket'
 /** Close code sent to a device's older socket when a newer one connects (ticket MSGR-1.7). */
 export const CLOSE_REPLACED = 4409
 
+/** Close code sent to every socket of an account that DELETE /v1/accounts/me just erased (ticket MSGR-2.10). */
+export const CLOSE_ACCOUNT_DELETED = 4401
+
+/**
+ * How long a deleted account's aci refuses new sockets, in ms (ticket MSGR-2.10).
+ * WHY: an upgrade that authenticated before the deletion committed can reach
+ * the registry after closeAccount ran; the tombstone closes it with 4401 too.
+ * One minute far outlasts an upgrade; re-registration mints a new aci anyway.
+ */
+export const DELETED_ACCOUNT_TOMBSTONE_MS = 60_000
+
 /** Server ping interval in ms (ticket MSGR-1.7: "heartbeat ping every 30 s"). */
 export const HEARTBEAT_INTERVAL_MS = 30_000
 
@@ -200,6 +211,11 @@ class DeviceConnection {
  */
 export class ConnectionRegistry {
   private readonly live = new Map<string, DeviceConnection>()
+  /** Lowercase aci of a recently deleted account -> when its tombstone expires (ms). */
+  private readonly deleted = new Map<string, number>()
+
+  /** now: milliseconds clock for the deletion tombstones; Date.now when absent. */
+  constructor(private readonly now: () => number = Date.now) {}
 
   /** Whether the device has a live delivery socket. */
   has(aci: string, deviceId: number): boolean {
@@ -220,8 +236,40 @@ export class ConnectionRegistry {
     this.live.clear()
   }
 
-  /** @internal Track a new connection, replacing (and closing) the device's previous one. */
-  add(connection: DeviceConnection): void {
+  /**
+   * Close every live socket of one account (all its devices) with code and
+   * stop their delivery. Account deletion (MSGR-2.10) calls it after the 204,
+   * so a deleted account keeps no socket that could still be fed. The aci is
+   * also tombstoned for DELETED_ACCOUNT_TOMBSTONE_MS, so a socket whose upgrade
+   * was already past auth is refused by add() instead of registering.
+   */
+  closeAccount(aci: string, code: number, reason = ''): void {
+    const now = this.now()
+    for (const [tombstoned, expires] of this.deleted) {
+      if (expires <= now) this.deleted.delete(tombstoned)
+    }
+    this.deleted.set(aci.toLowerCase(), now + DELETED_ACCOUNT_TOMBSTONE_MS)
+    const prefix = `${aci.toLowerCase()}.`
+    for (const [key, connection] of [...this.live.entries()]) {
+      if (!key.startsWith(prefix)) continue
+      connection.stop()
+      connection.socket.close(code, reason)
+      this.live.delete(key)
+    }
+  }
+
+  /** Whether the account was deleted within the last DELETED_ACCOUNT_TOMBSTONE_MS. */
+  isDeleted(aci: string): boolean {
+    const expires = this.deleted.get(aci.toLowerCase())
+    return expires !== undefined && expires > this.now()
+  }
+
+  /**
+   * @internal Track a new connection, replacing (and closing) the device's
+   * previous one. False, and nothing tracked, when its account was just deleted.
+   */
+  add(connection: DeviceConnection): boolean {
+    if (this.isDeleted(connection.aci)) return false
     const previous = this.live.get(connection.key)
     if (previous !== undefined) {
       // Stop first, so the old socket sends nothing more while its close handshake runs.
@@ -229,6 +277,7 @@ export class ConnectionRegistry {
       previous.socket.close(CLOSE_REPLACED, 'replaced by a newer connection')
     }
     this.live.set(connection.key, connection)
+    return true
   }
 
   /** @internal Forget a closed connection, unless a newer one already holds its device. */
@@ -307,7 +356,12 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
       deps.connections.remove(connection)
       log.info({ deviceId, code }, 'websocket closed')
     })
-    deps.connections.add(connection)
+    if (!deps.connections.add(connection)) {
+      // Authenticated before DELETE /v1/accounts/me committed, upgraded after it closed the account's sockets.
+      log.info({ deviceId }, 'websocket for a deleted account; closing')
+      socket.close(CLOSE_ACCOUNT_DELETED, 'account deleted')
+      return
+    }
     log.info({ deviceId }, 'websocket connected')
     connection.start()
   }

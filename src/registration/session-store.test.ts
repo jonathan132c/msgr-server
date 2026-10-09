@@ -1,7 +1,8 @@
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { openDestination } from '../crypto/destination-seal.js'
 import { runMigrations } from '../db/migrate.js'
-import { announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { TEST_ENV, announceDbSkip, insertVerifiedSession, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import {
   MAX_SESSIONS_PER_NUMBER_PER_HOUR,
   MAX_VERIFY_ATTEMPTS,
@@ -104,5 +105,19 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     if (result.kind !== 'consumed') throw new Error('expected consumed')
     const { rows } = await pool.query<{ number_hash: Buffer }>('SELECT number_hash FROM registration_sessions WHERE id = $1', [id])
     expect(rows[0]?.number_hash.equals(result.numberHash)).toBe(true)
+  })
+
+  it('seals the destination under MSGR_DESTINATION_SEAL_SECRET, never the pepper devices may fetch (MSGR-2.3-SERVER)', async () => {
+    const created = await store.create('+15550300008', '198.51.100.40')
+    if (created.kind !== 'created') throw new Error('expected created')
+    const { rows } = await pool.query<{ destination_sealed: Buffer }>(
+      'SELECT destination_sealed FROM registration_sessions WHERE id = $1',
+      [created.sessionId],
+    )
+    const sealed = rows[0]?.destination_sealed
+    if (sealed === undefined) throw new Error('no sealed destination')
+    // GET /v1/discovery/pepper hands NUMBER_HASH_PEPPER to every authenticated device.
+    expect(() => openDestination(sealed, created.sessionId, TEST_ENV['NUMBER_HASH_PEPPER'] ?? '')).toThrow()
+    expect(openDestination(sealed, created.sessionId, TEST_ENV['MSGR_DESTINATION_SEAL_SECRET'] ?? '')).toBe('+15550300008')
   })
 })
