@@ -74,6 +74,8 @@ export interface Config {
   readonly bundleFetchPerMin: number
   /** USERNAME_LOOKUP_PER_MIN: per-caller username-hash lookup budget per minute; DEFAULT_USERNAME_LOOKUP_PER_MIN when unset. */
   readonly usernameLookupPerMin: number
+  /** USERNAME_LINK_RESOLVE_PER_MIN: per-IP username-link resolution budget per minute; DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN when unset. */
+  readonly usernameLinkResolvePerMin: number
   /** DISCOVERY_LOOKUPS_PER_MIN: per-account POST /v1/discovery/numbers requests per sliding minute; DEFAULT_DISCOVERY_LOOKUPS_PER_MIN when unset. */
   readonly discoveryLookupsPerMin: number
   /** DISCOVERY_HASHES_PER_DAY: per-account number hashes looked up per UTC day; DEFAULT_DISCOVERY_HASHES_PER_DAY when unset. */
@@ -113,6 +115,9 @@ export const DEFAULT_BUNDLE_FETCH_PER_MIN = 60
 
 /** USERNAME_LOOKUP_PER_MIN when unset (ticket MSGR-2.1-SERVER: "rate-limited at 30/min per caller"). */
 export const DEFAULT_USERNAME_LOOKUP_PER_MIN = 30
+
+/** USERNAME_LINK_RESOLVE_PER_MIN when unset (ticket MSGR-2.4-SERVER: "rate-limit link resolution at 30/min per IP"). */
+export const DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN = 30
 
 /** DISCOVERY_LOOKUPS_PER_MIN when unset (ticket MSGR-2.3-SERVER: "rate-limit discovery at 2 requests/min ... per account"). */
 export const DEFAULT_DISCOVERY_LOOKUPS_PER_MIN = 2
@@ -328,8 +333,9 @@ function fcmConfig(env: NodeJS.ProcessEnv): FcmConfig | undefined {
  * malformed or unknown key throws a ConfigError naming it. No required key is
  * ever defaulted; only the tuning keys fall back when UNSET: PORT (8080),
  * BUNDLE_FETCH_PER_MIN (60), USERNAME_LOOKUP_PER_MIN (30),
- * DISCOVERY_LOOKUPS_PER_MIN (2) and DISCOVERY_HASHES_PER_DAY (20,000), each
- * its ticket's stated default. A malformed value for any of them still fails boot.
+ * USERNAME_LINK_RESOLVE_PER_MIN (30), DISCOVERY_LOOKUPS_PER_MIN (2) and
+ * DISCOVERY_HASHES_PER_DAY (20,000), each its ticket's stated default. A
+ * malformed value for any of them still fails boot.
  * The optional MSGR_METRICS_ALLOW_CIDRS is the empty allow list when unset,
  * which keeps /metrics closed.
  */
@@ -356,6 +362,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ? DEFAULT_USERNAME_LOOKUP_PER_MIN
     : positiveInt('USERNAME_LOOKUP_PER_MIN', rawLookup)
 
+  const usernameLinkResolvePerMin = positiveIntOr(env, 'USERNAME_LINK_RESOLVE_PER_MIN', DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN)
   const discoveryLookupsPerMin = positiveIntOr(env, 'DISCOVERY_LOOKUPS_PER_MIN', DEFAULT_DISCOVERY_LOOKUPS_PER_MIN)
   const discoveryHashesPerDay = positiveIntOr(env, 'DISCOVERY_HASHES_PER_DAY', DEFAULT_DISCOVERY_HASHES_PER_DAY)
 
@@ -379,6 +386,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     rateLimitPerMin: positiveInt('RATE_LIMIT_PER_MIN', required(env, 'RATE_LIMIT_PER_MIN')),
     bundleFetchPerMin,
     usernameLookupPerMin,
+    usernameLinkResolvePerMin,
     discoveryLookupsPerMin,
     discoveryHashesPerDay,
     // Secrets: required() never echoes a value, and configDigest never reads these fields.
@@ -435,6 +443,7 @@ export function configDigest(config: Config): string {
     PORT: config.port,
     PUBLIC_BASE_URL: config.publicBaseUrl,
     RATE_LIMIT_PER_MIN: config.rateLimitPerMin,
+    USERNAME_LINK_RESOLVE_PER_MIN: config.usernameLinkResolvePerMin,
     USERNAME_LOOKUP_PER_MIN: config.usernameLookupPerMin,
     VERIFICATION_SENDER: config.verificationSender,
   }

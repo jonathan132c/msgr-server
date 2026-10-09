@@ -14,6 +14,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
 ## Layout
 
     src/server/main.ts   entrypoint; loads config fail-closed, then listens on PORT (default 8080)
+    src/server/entry.ts  container entrypoint: config check, migrations, then main.ts (fails the container on either)
     src/server/app.ts    buildApp(config, opts): redacting JSON logger, strict schemas, error envelope, GET /healthz,
                          the registration routes when opts.registration is given, and POST /v1/registration plus
                          the device-authenticated scope when opts.accounts is given (main.ts always gives both)
@@ -38,6 +39,9 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/version.ts       buildSha from MSGR_BUILD_SHA ("dev" fallback)
     src/**/*.test.ts     vitest tests, colocated with the code they cover
     dist/                tsc output (gitignored)
+    Dockerfile           production image (node:22 build, distroless nodejs22 runtime, non-root)
+    deploy/              production compose stack (postgres, server, Caddy TLS edge); see deploy/README.md
+    docs/manual-tests.md human-only verification steps (live deploy, running stack)
     .env.example         the env keys the server reads; copy to .env locally
 
 ## The gate
@@ -55,7 +59,8 @@ the database suites execute instead of skipping. `npm run build` emits `dist/`, 
 `src/config.ts` parses the env once at boot: `PORT` (default 8080),
 `DATABASE_URL` (secret), `PUBLIC_BASE_URL`, `VERIFICATION_SENDER` (`log` or
 `twilio`), `ARGON2_MEMORY_KIB`, `RATE_LIMIT_PER_MIN`, `BUNDLE_FETCH_PER_MIN`
-(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30), `DISCOVERY_LOOKUPS_PER_MIN`
+(default 60), `USERNAME_LOOKUP_PER_MIN` (default 30),
+`USERNAME_LINK_RESOLVE_PER_MIN` (default 30), `DISCOVERY_LOOKUPS_PER_MIN`
 (default 2), `DISCOVERY_HASHES_PER_DAY` (default 20,000), `NUMBER_HASH_PEPPER`
 (secret from logs, errors and the digest, but served to authenticated devices
 by `GET /v1/discovery/pepper`), `MSGR_DESTINATION_SEAL_SECRET` (secret; keys
@@ -75,7 +80,7 @@ unconfigured gets a sender that fails (counted and logged) every wake for a
 token stored on that platform. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
-`BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
+`BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `USERNAME_LINK_RESOLVE_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
 `DISCOVERY_HASHES_PER_DAY` fall back when unset; a malformed value still fails boot). Secret keys (`DATABASE_URL`,
 `NUMBER_HASH_PEPPER`, `MSGR_DESTINATION_SEAL_SECRET`, `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) are never echoed in an error and never feed
 `configDigest`.
@@ -119,8 +124,14 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   `aci, device_id`; `platform` CHECKed to `apns`/`fcm`), replaced on change.
   Its device foreign key cascades, so re-registration and account deletion
   drop the tokens with the devices.
-- `link_codes` (0009) holds each device-link code only as `code_hash`
-  (SHA-256), with who minted it, its expiry and `used_at`; 0009 also indexes
+- `username_links` (0009) holds one username link per account (primary key
+  `aci`): a random 16-byte `link_id` (UNIQUE, CHECKed to 16 bytes) and the
+  client-encrypted `username_ciphertext` (CHECKed to 1-128 bytes). The server
+  never stores the plaintext username here nor the key that opens the
+  ciphertext. Re-minting replaces the row; it cascades with the account and is
+  cleared when the username is changed or deleted.
+- `link_codes` (0010) holds each device-link code only as `code_hash`
+  (SHA-256), with who minted it, its expiry and `used_at`; 0010 also indexes
   linked devices by `last_seen_at` for the idle sweep.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
@@ -269,6 +280,23 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     the server; 404 `NOT_FOUND` for any hash no account holds. On top of the
     scope's limits, lookups are limited per calling account to
     `USERNAME_LOOKUP_PER_MIN` (default 30; 429 with `retryAfter`).
+  - Username links (MSGR-2.4), the share-link / QR payload.
+    `POST /v1/accounts/username/link` `{usernameCiphertext}` → 200 `{linkId}`:
+    `usernameCiphertext` is the caller's username encrypted client-side under
+    an entropy segment the client keeps in the link's URL fragment (unpadded
+    base64url, 1-128 bytes; anything else is 400); the server mints a random
+    128-bit `linkId` (32 lowercase hex) and stores the ciphertext against it,
+    replacing the caller's previous link, whose id then 404s. 409
+    `USERNAME_NOT_SET` when the caller has no confirmed username.
+    `DELETE /v1/accounts/username/link` → 204 revokes the link. Confirming a
+    new username or deleting the username also revokes it.
+    `GET /v1/accounts/username/link/{linkId}` → `{usernameCiphertext}` is
+    UNAUTHENTICATED (a link holder has no device credential) and limited per
+    client IP to `USERNAME_LINK_RESOLVE_PER_MIN` (default 30; 429 with
+    `retryAfter`), counted before validation; a never-minted, replaced or
+    revoked id is the same 404 `NOT_FOUND`. `usernameCiphertext` is redacted
+    from logs; the request URL (and so the `linkId`) is logged as for every
+    route.
   - Contact discovery (MSGR-2.3; hashed lookup, not private contact
     discovery — read `docs/discovery.md`). `PUT /v1/accounts/discoverability`
     `{byNumber: boolean}` → 204 sets `accounts.discoverable_by_number`
@@ -374,3 +402,5 @@ definition, whatever it fixes.
   before any handler runs.
 - **TLS terminates at the edge.** The server speaks plain HTTP/WS behind a
   TLS-terminating proxy and is never exposed to the internet directly.
+  The production stack (`deploy/`, see `deploy/README.md`) puts a Caddy edge
+  in front and publishes no host port for the server.

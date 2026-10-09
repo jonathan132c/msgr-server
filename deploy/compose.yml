@@ -1,0 +1,93 @@
+# msgr production stack (MSGR-1.9): Postgres, the relay server, and a Caddy
+# TLS edge. From the repo root:
+#   docker compose -f deploy/compose.yml up -d
+# Every value comes from deploy/.env (gitignored; deploy/.env.example lists the
+# keys). This file carries NO literal secret: every environment value is a
+# ${VAR} interpolation, which scripts/ci/compose-no-literal-secrets.sh (run in
+# CI) and src/deploy/compose.test.ts both enforce.
+name: msgr
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # $$ defers expansion to the container shell, so no value is baked in here.
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Root filesystem is read-only; the server writes nothing to disk.
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Reachable only inside the compose network: no ports: here, ever. The
+    # edge is the only way in (TLS terminates at caddy, never at the server).
+    expose:
+      - '8080'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # An explicit map, never env_file: deploy/.env also holds edge and
+    # Postgres keys (MSGR_DOMAIN would fail boot: src/config.ts rejects any
+    # unknown MSGR_* key), so only the keys src/config.ts reads are passed.
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in deploy/.env}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL in deploy/.env}
+      VERIFICATION_SENDER: ${VERIFICATION_SENDER:?set VERIFICATION_SENDER in deploy/.env}
+      ARGON2_MEMORY_KIB: ${ARGON2_MEMORY_KIB:?set ARGON2_MEMORY_KIB in deploy/.env}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:?set RATE_LIMIT_PER_MIN in deploy/.env}
+      NUMBER_HASH_PEPPER: ${NUMBER_HASH_PEPPER:?set NUMBER_HASH_PEPPER in deploy/.env}
+      MSGR_DESTINATION_SEAL_SECRET: ${MSGR_DESTINATION_SEAL_SECRET:?set MSGR_DESTINATION_SEAL_SECRET in deploy/.env}
+      BUNDLE_FETCH_PER_MIN: ${BUNDLE_FETCH_PER_MIN:-}
+      USERNAME_LOOKUP_PER_MIN: ${USERNAME_LOOKUP_PER_MIN:-}
+      USERNAME_LINK_RESOLVE_PER_MIN: ${USERNAME_LINK_RESOLVE_PER_MIN:-}
+      DISCOVERY_LOOKUPS_PER_MIN: ${DISCOVERY_LOOKUPS_PER_MIN:-}
+      DISCOVERY_HASHES_PER_DAY: ${DISCOVERY_HASHES_PER_DAY:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_KEY_P8: ${APNS_KEY_P8:-}
+      APNS_TOPIC: ${APNS_TOPIC:-}
+      APNS_ENV: ${APNS_ENV:-}
+      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
+      MSGR_METRICS_ALLOW_CIDRS: ${MSGR_METRICS_ALLOW_CIDRS:-}
+      MSGR_BUILD_SHA: ${MSGR_BUILD_SHA:-}
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    # The only published ports: 80 (ACME http-01 + the http->https redirect)
+    # and 443 (TLS, plus UDP for HTTP/3).
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      MSGR_DOMAIN: ${MSGR_DOMAIN:?set MSGR_DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - server
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
