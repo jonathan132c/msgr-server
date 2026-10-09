@@ -6,7 +6,8 @@
 -- the row up by index, and a leaked table cannot link anyone's device.
 -- The (aci, minted_by) foreign key cascades, so re-registration (which deletes
 -- the account's devices) voids every code the previous holder minted.
--- used_at stays set after the link so a second attempt answers 410, not 404.
+-- used_at stays set after the link so a second attempt answers 410, not 404;
+-- the sweep deletes only expired codes that were never spent.
 CREATE TABLE link_codes (
   code_hash bytea PRIMARY KEY CHECK (octet_length(code_hash) = 32),
   aci uuid NOT NULL,

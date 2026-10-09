@@ -14,6 +14,7 @@ import type { RawClient } from '../testing/ws-client.js'
 import { LINK_CODE_LENGTH, MAX_DEVICES } from './device-store.js'
 import type { DeviceInfo, LinkResult, NewLinkedDevice, UnlinkResult } from './device-store.js'
 import { CLOSE_UNLINKED, registerDeviceLinkRoute, registerDeviceRoutes } from './routes.js'
+import { sweepExpiredLinkCodesOnce } from './sweep.js'
 
 const DB_SUITE = 'linked device routes (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -342,6 +343,19 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const again = await app.inject({ method: 'PUT', url: LINK, payload: linkBody(linkCode) })
     expect(again.statusCode).toBe(410)
     expect((again.json() as ErrorBody).error.code).toBe('LINK_CODE_USED')
+    expect(await deviceIds(aci)).toEqual([1, 2])
+  })
+
+  it('AC3: a used code still answers 410 after it has expired and the link-code sweep has run', async () => {
+    const aci = await account([1])
+    app = appWith()
+    const linkCode = await mint(aci)
+    expect((await app.inject({ method: 'PUT', url: LINK, payload: linkBody(linkCode) })).statusCode).toBe(200)
+    await pool.query("UPDATE link_codes SET expires_at = now() - interval '1 hour' WHERE aci = $1", [aci])
+    expect(await sweepExpiredLinkCodesOnce(pool)).toBe(0)
+    const late = await app.inject({ method: 'PUT', url: LINK, payload: linkBody(linkCode) })
+    expect(late.statusCode).toBe(410)
+    expect((late.json() as ErrorBody).error.code).toBe('LINK_CODE_USED')
     expect(await deviceIds(aci)).toEqual([1, 2])
   })
 

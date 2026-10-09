@@ -142,15 +142,30 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await mail(fresh)).toEqual([1, 3])
   })
 
-  it('deletes expired link codes and keeps live ones', async () => {
+  it('deletes expired unspent link codes; keeps live ones and spent ones (a replay must still answer 410)', async () => {
     const aci = await seed([1])
+    const spent = randomBytes(32)
+    const live = randomBytes(32)
     await pool.query(
-      `INSERT INTO link_codes (code_hash, aci, minted_by, expires_at)
-       VALUES ($1, $3, 1, now() - interval '1 second'), ($2, $3, 1, now() + interval '5 minutes')`,
-      [randomBytes(32), randomBytes(32), aci],
+      `INSERT INTO link_codes (code_hash, aci, minted_by, expires_at, used_at)
+       VALUES ($1, $4, 1, now() - interval '1 second', NULL),
+              ($2, $4, 1, now() + interval '5 minutes', NULL),
+              ($3, $4, 1, now() - interval '1 hour', now() - interval '2 hours')`,
+      [randomBytes(32), live, spent, aci],
     )
     expect(await sweepExpiredLinkCodesOnce(pool)).toBe(1)
+    const { rows } = await pool.query<{ code_hash: Buffer }>('SELECT code_hash FROM link_codes')
+    expect(rows.map((r) => r.code_hash.toString('hex')).sort()).toEqual([live, spent].map((b) => b.toString('hex')).sort())
+  })
+
+  it('a spent code goes with the device that minted it (re-registration or account deletion)', async () => {
+    const aci = await seed([1])
+    await pool.query(
+      "INSERT INTO link_codes (code_hash, aci, minted_by, expires_at, used_at) VALUES ($1, $2, 1, now() - interval '1 hour', now())",
+      [randomBytes(32), aci],
+    )
+    await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
     const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM link_codes')
-    expect(rows[0]?.n).toBe(1)
+    expect(rows[0]?.n).toBe(0)
   })
 })

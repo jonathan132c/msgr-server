@@ -5,7 +5,7 @@ import { PRIMARY_DEVICE_ID } from '../accounts/account-store.js'
 /** A linked device unseen for longer than this many days is unlinked by the sweep (ticket MSGR-7.1-SERVER). */
 export const IDLE_DEVICE_DAYS = 45
 
-/** How often main.ts sweeps idle linked devices and dead link codes (ticket MSGR-7.1-SERVER). */
+/** How often main.ts sweeps idle linked devices and expired unspent link codes (ticket MSGR-7.1-SERVER). */
 export const IDLE_DEVICE_SWEEP_INTERVAL_MS = 60 * 60 * 1000
 
 /**
@@ -32,9 +32,14 @@ export async function sweepIdleDevicesOnce(pool: Pool): Promise<number> {
   return rows[0]?.unlinked ?? 0
 }
 
-/** Delete link codes past their expiry; a used code is kept until then so a replay still answers 410. */
+/**
+ * Delete UNSPENT link codes past their expiry. A spent code is kept, so a
+ * replay answers 410 however late it comes (ticket MSGR-7.1 AC3); it goes with
+ * the device that minted it (the foreign key cascades on re-registration and
+ * account deletion), so the table holds at most one row per completed link.
+ */
 export async function sweepExpiredLinkCodesOnce(pool: Pool): Promise<number> {
-  const result = await pool.query('DELETE FROM link_codes WHERE expires_at <= now()')
+  const result = await pool.query('DELETE FROM link_codes WHERE used_at IS NULL AND expires_at <= now()')
   return result.rowCount ?? 0
 }
 
