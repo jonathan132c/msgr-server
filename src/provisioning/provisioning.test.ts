@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
+import { PassThrough } from 'node:stream'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import type { FastifyInstance } from 'fastify'
@@ -144,6 +147,55 @@ describe('provisioning socket and relay before any database work (no database)',
     expect(res.statusCode).toBe(401)
   })
 
+  it('keeps the live address out of the access log lines (ticket MSGR-11.4-SERVER)', async () => {
+    const capture = new LogCapture()
+    app = buildApp(testConfig(), { logStream: capture, accounts: { pool: idlePool } })
+    const address = randomBytes(16).toString('base64url')
+    const put = await app.inject({ method: 'PUT', url: `/v1/provisioning/${address}`, payload: envelope() })
+    expect(put.statusCode).toBe(401)
+    const health = await app.inject({ method: 'GET', url: '/healthz' })
+    expect(health.statusCode).toBe(200)
+    // onResponse logging can trail inject(): wait for the healthz completion line
+    // (matched by reqId; it carries no url), which also proves info-level access
+    // logging is live in this app, so the absence below is not vacuous.
+    const incoming = await capture.waitFor('healthz incoming request', (l) =>
+      l['msg'] === 'incoming request' && (l['req'] as { url?: unknown } | undefined)?.url === '/healthz')
+    await capture.waitFor('healthz request completed', (l) => l['msg'] === 'request completed' && l['reqId'] === incoming['reqId'])
+    const logs = capture.raw.join('\n')
+    expect(logs).toContain('/healthz')
+    expect(logs).not.toContain(address)
+  })
+
+  it('refuses a provisioning upgrade with 503 once the registry is full, and accepts again when a slot frees (ticket MSGR-11.4-SERVER)', async () => {
+    const provisioning = new ProvisioningRegistry({ maxWaiting: 2 })
+    // A per-IP budget far above the test's needs, so only the registry cap can refuse.
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), { logStream: new LogCapture(), accounts: { pool: idlePool }, provisioning })
+    const port = await listen(app)
+    const a = await provisioningSocket(port)
+    await provisioningSocket(port)
+    const refused = await connectRaw(port, '/v1/provisioning/address')
+    expect(refused).toMatchObject({ kind: 'refused', status: 503 })
+    if (refused.kind !== 'refused') throw new Error('expected a refused handshake')
+    expect(JSON.parse(refused.body)).toMatchObject({ error: { code: 'UNAVAILABLE' } })
+    expect(provisioning.size).toBe(2)
+    // deliver() forgets the address synchronously, so the slot is free at once.
+    expect(provisioning.deliver(a.address, JSON.stringify(envelope()))).toBe(true)
+    expect(provisioning.size).toBe(1)
+    const d = await provisioningSocket(port)
+    expect(d.address).toMatch(ADDRESS)
+    expect(provisioning.size).toBe(2)
+  })
+
+  it('destroys a socket handed to accept() past capacity without registering it', async () => {
+    const provisioning = new ProvisioningRegistry({ maxWaiting: 0 })
+    expect(provisioning.hasCapacity()).toBe(false)
+    const socket = new PassThrough()
+    provisioning.accept(new IncomingMessage(new Socket()), socket, Buffer.alloc(0))
+    expect(socket.destroyed).toBe(true)
+    expect(provisioning.size).toBe(0)
+    await provisioning.close()
+  })
+
   it.each([
     ['a missing ciphertext', { ephemeralPublicKey: envelope().ephemeralPublicKey, nonce: envelope().nonce }],
     ['an unknown key', { ...envelope(), linkCode: 'x' }],
@@ -249,6 +301,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const logs = capture.raw.join('\n')
     expect(logs).not.toContain(sent.ciphertext)
     expect(logs).not.toContain(sent.ephemeralPublicKey)
+    expect(logs).not.toContain(address)
   })
 
   it('answers 404 for an address nobody waits at, including one already provisioned', async () => {

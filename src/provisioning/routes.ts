@@ -39,11 +39,19 @@ export const provisioningEnvelopeSchema = {
 
 const noContent = { type: 'null' } as const
 
+// WHY (ticket MSGR-11.4-SERVER, MSGR-7.1 review): Fastify's info-level access
+// lines ('incoming request' / 'request completed') carry req.url, and on this
+// route the URL is the live provisioning address. warn drops only those two
+// lines; app.ts's error handler still logs a 5xx at error, with err only and no
+// URL. The same trade-off as block-routes.ts's TARGET_IN_URL_LOG_LEVEL.
+const ADDRESS_IN_URL_LOG_LEVEL = 'warn'
+
 /**
  * PUT /v1/provisioning/:address (MSGR-7.1): the phone, device-authenticated,
  * relays one opaque envelope to the new device's provisioning socket. The
  * envelope is forwarded and forgotten — never stored, never logged (its
- * fields are in app.ts REDACTED_FIELDS for the same reason). Register it only
+ * fields are in app.ts REDACTED_FIELDS for the same reason) — and neither is
+ * the address in its URL (the route's access lines are dropped). Register it only
  * inside the scope that installs device auth and the rate limiter.
  */
 export function registerProvisioningRoutes(scope: FastifyInstance, deps: ProvisioningRouteDeps): void {
@@ -51,6 +59,7 @@ export function registerProvisioningRoutes(scope: FastifyInstance, deps: Provisi
     `${API_PREFIX}/provisioning/:address`,
     {
       bodyLimit: MAX_PROVISIONING_BODY_BYTES,
+      logLevel: ADDRESS_IN_URL_LOG_LEVEL,
       schema: {
         querystring: noQuery,
         params: {

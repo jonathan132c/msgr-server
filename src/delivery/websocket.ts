@@ -83,6 +83,8 @@ export interface WebsocketDeliveryDeps {
 /** An upgrade endpoint the delivery listener dispatches to after its path, query and per-IP checks. */
 export interface UpgradeRoute {
   readonly paths: readonly string[]
+  /** Whether the route can take one more socket; false refuses the upgrade (503) before it completes. */
+  hasCapacity(): boolean
   /** Complete the upgrade; called only once the request passed every shared check. */
   accept(request: IncomingMessage, socket: Duplex, head: Buffer): void
 }
@@ -276,10 +278,19 @@ export class ConnectionRegistry {
    */
   closeDevice(aci: string, deviceId: number, code: number, reason = ''): boolean {
     const now = this.now()
+    // WHY oldest-first with an early break (ticket MSGR-11.4-SERVER, MSGR-7.1
+    // review): the idle sweep (devices/sweep.ts) calls this once per swept device, so a
+    // full scan made one sweep O(N^2) on the event loop. Every tombstone gets
+    // the same TTL and is (re)inserted at the tail, so insertion order is expiry
+    // order and the first live entry ends the purge: amortized O(1) per call.
+    // add() ignores an expired entry on read, so correctness never rests on it.
     for (const [tombstoned, entry] of this.unlinked) {
-      if (entry.expires <= now) this.unlinked.delete(tombstoned)
+      if (entry.expires > now) break
+      this.unlinked.delete(tombstoned)
     }
     const key = deviceKey(aci, deviceId)
+    // Delete first, so a re-unlinked device moves to the tail and keeps the order.
+    this.unlinked.delete(key)
     this.unlinked.set(key, { seq: ++this.seq, code, reason, expires: now + UNLINKED_DEVICE_TOMBSTONE_MS })
     const connection = this.live.get(key)
     if (connection === undefined) return false
@@ -469,14 +480,19 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
     if (url.search !== '') return refuse(socket, 400, 'VALIDATION_FAILED', 'querystring must be empty')
 
     // Before any Argon2id work, so password guessing over upgrades is throttled
-    // too — and for the unauthenticated provisioning socket, the only brake on
-    // one address opening sockets without end.
+    // too — and for the unauthenticated provisioning socket, the brake on one
+    // address opening sockets without end. The registry's process-wide cap
+    // (hasCapacity, below) bounds the total across many addresses.
     const take = limiter.take(upgradeClientIp(request, deps.trustedProxyHops))
     if (!take.allowed) {
       return refuse(socket, 429, 'RATE_LIMITED', 'too many requests', { 'Retry-After': String(take.retryAfter) })
     }
 
-    if (provisioning !== undefined) return provisioning.accept(request, socket, head)
+    if (provisioning !== undefined) {
+      // After the per-IP take, so a refused flood is still throttled per IP (ticket MSGR-11.4-SERVER).
+      if (!provisioning.hasCapacity()) return refuse(socket, 503, 'UNAVAILABLE', 'too many devices are waiting to be provisioned')
+      return provisioning.accept(request, socket, head)
+    }
 
     authenticate(request, socket, head).catch((err: unknown) => {
       log.error({ err }, 'websocket upgrade failed')
