@@ -11,6 +11,8 @@ import { registerUsernameLinkOwnerRoutes, registerUsernameLinkResolveRoute } fro
 import { UsernameLinkStore } from '../accounts/username-link-store.js'
 import { registerUsernameRoutes } from '../accounts/username-routes.js'
 import { UsernameStore } from '../accounts/username-store.js'
+import { AttachmentStore } from '../attachments/attachment-store.js'
+import { registerAttachmentRoutes } from '../attachments/routes.js'
 import { installDeviceAuth } from '../auth/device-auth.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
@@ -53,7 +55,9 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * the discovery pepper and the number hashes a caller looks up — an address
  * book the relay must not keep, in a log or anywhere else, and
  * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
- * whose signatures are bearer credentials for the object until they expire.
+ * whose signatures are bearer credentials for the object until they expire,
+ * and (MSGR-5.1-SERVER) the presigned attachment download URL, for the same
+ * reason (an attachment upload URL is already covered by uploadUrl).
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -72,6 +76,7 @@ export const REDACTED_FIELDS: readonly string[] = [
   'aboutCiphertext',
   'uploadUrl',
   'avatarUrl',
+  'downloadUrl',
   // MSGR-7.1: a link code, and every field of the provisioning envelope the server relays but must never keep.
   'linkCode',
   'ephemeralPublicKey',
@@ -154,9 +159,11 @@ export interface BuildAppOptions {
   /** Push wake on new mail (MSGR-1.8), wired with opts.accounts; production defaults when absent. */
   readonly push?: PushDeps
   /**
-   * The avatar object store (MSGR-2.2-SERVER), wired with opts.accounts;
-   * createObjectStore(config) (S3, or one answering 503 when OBJECT_STORE_* is
-   * unset) when absent. Tests pass an InMemoryObjectStore.
+   * The object store for avatars (MSGR-2.2-SERVER) and attachments
+   * (MSGR-5.1-SERVER), wired with opts.accounts; createObjectStore(config) (S3,
+   * or one answering 503 when OBJECT_STORE_* is unset) when absent. main.ts
+   * passes the instance its attachment sweep deletes through; tests pass an
+   * InMemoryObjectStore.
    */
   readonly objectStore?: ObjectStore
   /** Provisioning sockets waiting for a linking envelope (MSGR-7.1), wired with opts.accounts; a fresh registry when absent. */
@@ -217,6 +224,7 @@ export const errorEnvelopeSchema = {
  * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
  * PUT /v1/accounts/discoverability, the /v1/discovery routes, PUT /v1/profile,
  * GET /v1/profile/:aci, POST /v1/profile/avatar/upload-url,
+ * POST /v1/attachments/upload-url, GET /v1/attachments/:attachmentId/download-url,
  * POST /v1/devices/link-code, GET /v1/devices, DELETE /v1/devices/:deviceId
  * and PUT /v1/provisioning/:address), the unauthenticated
  * GET /v1/accounts/username/link/:linkId and PUT /v1/devices/link, plus
@@ -431,6 +439,11 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         ...(now === undefined ? {} : { now }),
       })
       registerProfileRoutes(scope, { profiles: new ProfileStore(pool), objects })
+      registerAttachmentRoutes(scope, {
+        attachments: new AttachmentStore(pool),
+        objects,
+        ...(now === undefined ? {} : { now }),
+      })
       registerDeviceRoutes(scope, {
         devices,
         closeDevice: (aci, deviceId, code, reason) => {

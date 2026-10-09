@@ -1,3 +1,4 @@
+import { ATTACHMENT_SWEEP_INTERVAL_MS, startAttachmentSweep } from '../attachments/sweep.js'
 import { loadConfigOrReport } from '../config.js'
 import { createPool } from '../db/pool.js'
 import { ConnectionRegistry } from '../delivery/websocket.js'
@@ -5,6 +6,7 @@ import { IDLE_DEVICE_SWEEP_INTERVAL_MS, startIdleDeviceSweep } from '../devices/
 import { MESSAGE_SWEEP_INTERVAL_MS, startMessageSweep } from '../messages/sweep.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { MetricsRegistry } from '../metrics/registry.js'
+import { createObjectStore } from '../profiles/object-store.js'
 import { SESSION_SWEEP_INTERVAL_MS, startSessionSweep } from '../registration/sweep.js'
 import { buildApp } from './app.js'
 
@@ -24,17 +26,21 @@ if (config === undefined) {
   // Held here, like the mailbox: push wake (MSGR-1.8) asks it about live sockets and adds its counters to metrics.
   const connections = new ConnectionRegistry()
   const metrics = new MetricsRegistry()
-  const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics })
+  // One object store for the process: the avatar/attachment routes mint URLs on it and the attachment sweep (MSGR-5.1) deletes through it.
+  const objects = createObjectStore(config)
+  const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics, objectStore: objects })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
   const messageSweep = startMessageSweep(pool, MESSAGE_SWEEP_INTERVAL_MS, app.log)
   // The sweep closes each unlinked device's live socket, as DELETE /v1/devices/:id does.
   const deviceSweep = startIdleDeviceSweep(pool, IDLE_DEVICE_SWEEP_INTERVAL_MS, app.log, (aci, deviceId, code, reason) => {
     connections.closeDevice(aci, deviceId, code, reason)
   })
+  const attachmentSweep = startAttachmentSweep(pool, objects, ATTACHMENT_SWEEP_INTERVAL_MS, app.log)
   app.addHook('onClose', async () => {
     sweep.stop()
     messageSweep.stop()
     deviceSweep.stop()
+    attachmentSweep.stop()
     await pool.end()
   })
   await app.listen({ port: config.port, host: '0.0.0.0' })
