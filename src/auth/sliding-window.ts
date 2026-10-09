@@ -15,6 +15,20 @@ export const SLIDING_WINDOW_MS = 60_000
  * clock is injectable so tests drive time instead of sleeping. Per-process
  * state: it resets on restart and is not shared across instances (the same
  * caveat as TokenBuckets).
+ *
+ * Tracked keys are HARD-capped at MAX_TRACKED_BUCKETS (MSGR-11.2-SERVER). WHY
+ * hard, not "prune stale keys and grow if none are": the username-link resolve
+ * route keys an UNAUTHENTICATED caller by IP, and an IPv6 holder can rotate
+ * addresses faster than they age out, so a soft bound let the map grow without
+ * limit and made every new address pay a full O(n) rescan. The Map is kept in
+ * order of each key's newest ADMITTED hit (an admit re-inserts the key at the
+ * back; a refusal does not move it, matching "refused requests do not extend
+ * the window"), so stale keys always sit at the front: making room sweeps them
+ * from the front and stops at the first live key, O(1) amortized. If the map is
+ * still full, the least-recently admitted live key loses its window. That gives
+ * a rotator nothing: forcing one eviction already costs MAX_TRACKED_BUCKETS
+ * fresh addresses, each with its own full budget anyway. The exact window is
+ * therefore exact only below the cap.
  */
 export class SlidingWindowLimiter {
   private readonly hits = new Map<string, number[]>()
@@ -30,13 +44,16 @@ export class SlidingWindowLimiter {
     const now = this.now()
     let times = this.hits.get(key)
     if (times === undefined) {
-      if (this.hits.size >= MAX_TRACKED_BUCKETS) this.prune(now)
+      if (this.hits.size >= MAX_TRACKED_BUCKETS) this.makeRoom(now)
       times = []
       this.hits.set(key, times)
     }
     while (times.length > 0 && (times[0] ?? 0) <= now - this.windowMs) times.shift()
     if (times.length < this.limit) {
       times.push(now)
+      // Re-insert at the back so Map order stays newest-admitted-hit order (see makeRoom).
+      this.hits.delete(key)
+      this.hits.set(key, times)
       return { allowed: true }
     }
     const oldest = times[0] ?? now
@@ -49,9 +66,17 @@ export class SlidingWindowLimiter {
   }
 
   // A key whose every request has aged out of the window carries no state worth keeping.
-  private prune(now: number): void {
+  // Map order is newest-admitted-hit order, so stale keys form a prefix: sweep it and stop
+  // at the first live key. If Date.now ever steps backward the sweep may stop early and
+  // leave some stale keys behind — conservative, and the hard cap below still bounds memory.
+  private makeRoom(now: number): void {
     for (const [key, times] of this.hits) {
-      if ((times[times.length - 1] ?? 0) <= now - this.windowMs) this.hits.delete(key)
+      if ((times[times.length - 1] ?? 0) > now - this.windowMs) break
+      this.hits.delete(key)
     }
+    if (this.hits.size < MAX_TRACKED_BUCKETS) return
+    // Every tracked key is live: drop the least-recently admitted one (MSGR-11.2-SERVER).
+    const oldest = this.hits.keys().next().value
+    if (oldest !== undefined) this.hits.delete(oldest)
   }
 }

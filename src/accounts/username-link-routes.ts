@@ -115,7 +115,8 @@ export function registerUsernameLinkOwnerRoutes(scope: FastifyInstance, deps: Us
  * IP in a minute -> the 31st is 429" needs an exact window.
  */
 export function registerUsernameLinkResolveRoute(app: FastifyInstance, deps: UsernameLinkResolveDeps): void {
-  // ponytail: in-memory, up to resolvePerMin timestamps per IP; a shared store if the relay ever runs more than one process.
+  // ponytail: in-memory, up to resolvePerMin timestamps per IP for at most MAX_TRACKED_BUCKETS IPs (past that the
+  // least-recently admitted IP is evicted, MSGR-11.2-SERVER); a shared store if the relay ever runs more than one process.
   const resolves = new SlidingWindowLimiter(deps.resolvePerMin, deps.now)
   async function resolveLimit(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
     const result = resolves.take(clientIp(request))
