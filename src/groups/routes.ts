@@ -138,6 +138,11 @@ function decodeState(value: string): Buffer {
 
 function toGroupEnvelopes(messages: readonly WireGroupEnvelope[]): GroupEnvelope[] {
   const seen = new Set<string>()
+  // No valid batch names more accounts than a group can hold.
+  const destinations = new Set(messages.map((message) => message.destinationAci.toLowerCase()))
+  if (destinations.size > MAX_GROUP_MEMBERS) {
+    throw new EnvelopeFieldError(`messages name more than ${MAX_GROUP_MEMBERS} distinct destinationAci values`)
+  }
   return messages.map((message, i) => {
     const destinationAci = message.destinationAci.toLowerCase()
     const key = `${destinationAci}.${message.destinationDeviceId}`

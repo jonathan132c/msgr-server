@@ -16,9 +16,12 @@ import type { EnvelopeRow, MailboxAddress, MailboxTrim } from '../messages/messa
 // - PATCH / join / invite-link mint: the groups row FOR UPDATE first; then,
 //   only for acis not yet on that group's roster, accounts FOR SHARE.
 // - create: accounts FOR SHARE (no group row exists yet to lock).
-// - group send: mailbox advisory locks (LOCK_CLASS_MAILBOX) for every addressed
-//   account in ascending key order, then the groups row FOR SHARE, then the
-//   members' devices FOR SHARE. It never locks accounts.
+// - group send: an unlocked groups/roster read (404/403 answered there, before
+//   any lock), then mailbox advisory locks (LOCK_CLASS_MAILBOX) only for the
+//   addressed acis that are active roster members, in ascending key order,
+//   then the groups row FOR SHARE, then the members' devices FOR SHARE. It
+//   never locks accounts, and never locks a mailbox the request body names
+//   but the roster does not.
 // - deleteAccount: accounts FOR UPDATE, then its groups FOR UPDATE in id
 //   order, and only then the accounts delete that cascades into devices.
 // A membership writer waits on deleteAccount only for an aci it is adding,
@@ -37,6 +40,9 @@ export const INVITE_LINK_ID_BYTES = 16
 
 /** The permissions record's keys, in wire order (ticket MSGR-6.1). */
 export const GROUP_PERMISSION_KEYS = ['addMembers', 'sendMessages', 'editInfo', 'pinMessages'] as const
+
+/** Transactions one group send tries when a member joins mid-send (MSGR-6.1 review: the lock set is read before the locks). */
+const GROUP_SEND_ATTEMPTS = 3
 
 /** Most envelopes one group batch can carry: every device of a full group (MSGR-6.1 cap x MSGR-7.1 MAX_DEVICES). */
 export const MAX_GROUP_ENVELOPES = MAX_GROUP_MEMBERS * MAX_DEVICES
@@ -448,19 +454,53 @@ export class GroupStore {
    * tells the sender who blocked it.
    */
   async storeGroupBatch(batch: GroupBatch): Promise<GroupBatchResult> {
+    for (let attempt = 1; ; attempt += 1) {
+      const result = await this.tryStoreGroupBatch(batch, attempt === GROUP_SEND_ATTEMPTS)
+      if (result !== 'retry') return result
+    }
+  }
+
+  /**
+   * One transaction of storeGroupBatch. Returns 'retry' when an addressed aci
+   * became an active member between the unlocked pre-check and the locked
+   * re-check, so its mailbox lock was never taken; on the last attempt that
+   * case answers a device mismatch instead (never a false success).
+   */
+  private async tryStoreGroupBatch(batch: GroupBatch, lastAttempt: boolean): Promise<GroupBatchResult | 'retry'> {
     return withTransaction(this.pool, async (tx) => {
-      // Every addressed mailbox's lock, ascending, before any row lock (see
+      // Unlocked pre-check: plain reads take no row or advisory lock, so a
+      // missing group or a sender who may not send is answered before any
+      // lock, and the lock set below comes from server state, never from the
+      // request body (which may name thousands of made-up acis).
+      const { rows: pre } = await tx.query<{ perm_send_messages: PermissionLevel }>(
+        'SELECT perm_send_messages FROM groups WHERE id = $1',
+        [batch.groupId],
+      )
+      const preLevel = pre[0]?.perm_send_messages
+      if (preLevel === undefined) return { kind: 'not-found' }
+      const preRoster = await rosterOf(tx, batch.groupId)
+      if (!satisfies(preRoster.get(batch.sourceAci), preLevel)) return { kind: 'forbidden' }
+
+      // Mailbox locks only for addressed acis that are active roster members
+      // (at most MAX_GROUP_MEMBERS), ascending, before any row lock (see
       // LOCK_CLASS_MAILBOX). The ORDER BY sorts before the volatile lock call
       // runs (Postgres evaluates volatile output expressions after the sort),
-      // so the locks are taken in key order.
+      // so the locks are taken in key order. An addressed aci off the roster
+      // is never locked; the locked re-check reports it as an extra device.
       const addressed = [...new Set(batch.messages.map((m) => m.destinationAci))]
+      const lockAcis = addressed.filter((aci) => {
+        const role = preRoster.get(aci)
+        return role !== undefined && role !== 'pending'
+      })
       await tx.query(
         `SELECT k, pg_advisory_xact_lock($1, k)
          FROM (SELECT DISTINCT hashtext(a) AS k FROM unnest($2::text[]) AS t (a)) AS keys
          ORDER BY k`,
-        [LOCK_CLASS_MAILBOX, addressed],
+        [LOCK_CLASS_MAILBOX, lockAcis],
       )
+      const locked = new Set(lockAcis)
 
+      // The authoritative check, under the group row lock.
       const { rows: group } = await tx.query<{ perm_send_messages: PermissionLevel }>(
         'SELECT perm_send_messages FROM groups WHERE id = $1 FOR SHARE',
         [batch.groupId],
@@ -510,6 +550,19 @@ export class GroupStore {
           content: m.content,
         }))
       if (rows.length === 0) return { kind: 'stored', stored: [], dropped: [] }
+      // A destination that joined after the pre-check has no mailbox lock, and
+      // taking it now would break the ascending order: retry the whole
+      // transaction (the next pre-check locks it), or on the last attempt
+      // report those addresses as extra rather than store without the lock.
+      const unlocked = rows.filter((row) => !locked.has(row.destinationAci))
+      if (unlocked.length > 0) {
+        if (!lastAttempt) return 'retry'
+        return {
+          kind: 'device-mismatch',
+          missingDevices: [],
+          extraDevices: unlocked.map((row) => ({ aci: row.destinationAci, deviceId: row.destinationDeviceId })).sort(byAddress),
+        }
+      }
       await insertEnvelopes(
         tx,
         { sourceAci: batch.sourceAci, sourceDeviceId: batch.sourceDeviceId, clientTimestamp: batch.clientTimestamp, groupId: batch.groupId },

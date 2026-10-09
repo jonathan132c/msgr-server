@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { AccountStore } from '../accounts/account-store.js'
 import { runMigrations } from '../db/migrate.js'
 import { ENVELOPE_TYPE_CODES } from '../messages/envelope-type.js'
+import { LOCK_CLASS_MAILBOX } from '../messages/message-store.js'
 import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { GroupStore, MAX_GROUP_ENVELOPES, MAX_GROUP_MEMBERS } from './group-store.js'
 import type { GroupBatch, GroupMember, GroupPermissions } from './group-store.js'
@@ -76,6 +77,75 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       })),
     }
   }
+
+  /**
+   * Hold aci's mailbox advisory lock on a second connection until release(),
+   * as a concurrent 1:1 send to that mailbox would.
+   */
+  async function holdMailboxLock(aci: string): Promise<() => Promise<void>> {
+    const client = await pool.connect()
+    await client.query('BEGIN')
+    await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_MAILBOX, aci])
+    return async () => {
+      try {
+        await client.query('ROLLBACK')
+      } finally {
+        client.release()
+      }
+    }
+  }
+
+  /**
+   * Settle a group send while some mailbox lock it must not need is held: the
+   * send has to answer within 2 s (the lock is never released before then),
+   * and the held lock is always released and the send awaited before return.
+   */
+  async function sendWhileLocked(heldAci: string, send: () => Promise<unknown>): Promise<unknown> {
+    const release = await holdMailboxLock(heldAci)
+    const pending = send()
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<'blocked on a held mailbox lock'>((resolve) => {
+      timer = setTimeout(() => resolve('blocked on a held mailbox lock'), 2000)
+    })
+    try {
+      return await Promise.race([pending, deadline])
+    } finally {
+      clearTimeout(timer)
+      await release()
+      await pending.catch(() => undefined)
+    }
+  }
+
+  it('group send to a missing group answers not-found without locking any caller-named mailbox', async () => {
+    const a = await account()
+    const held = randomUUID()
+    const bogus = [held, ...Array.from({ length: 50 }, () => randomUUID())]
+    const result = await sendWhileLocked(held, () => groups.storeGroupBatch(batch(randomUUID(), a, bogus.map((aci) => [aci, 1]))))
+    expect(result).toEqual({ kind: 'not-found' })
+  })
+
+  it('group send by a sender without permission answers forbidden without locking any addressed mailbox', async () => {
+    const a = await account()
+    const b = await account()
+    const outsider = await account()
+    const g = await created(a, [{ aci: b, role: 'member' }], { ...OPEN, sendMessages: 'admins' })
+    const held = randomUUID()
+    expect(await sendWhileLocked(held, () => groups.storeGroupBatch(batch(g, b, [[a, 1], [held, 1]]))))
+      .toEqual({ kind: 'forbidden' })
+    expect(await sendWhileLocked(held, () => groups.storeGroupBatch(batch(g, outsider, [[a, 1], [b, 1], [held, 1]]))))
+      .toEqual({ kind: 'forbidden' })
+  })
+
+  it('a member addressing a non-roster aci gets it back as an extra device without locking its mailbox', async () => {
+    const a = await account()
+    const b = await account()
+    const g = await created(a, [{ aci: b, role: 'member' }])
+    const held = randomUUID()
+    expect(await sendWhileLocked(held, () => groups.storeGroupBatch(batch(g, a, [[b, 1], [held, 1]]))))
+      .toEqual({ kind: 'device-mismatch', missingDevices: [], extraDevices: [{ aci: held, deviceId: 1 }] })
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM messages')
+    expect(rows[0]?.n).toBe(0)
+  })
 
   it('create forces the creator to admin and refuses an aci with no account, storing nothing', async () => {
     const a = await account()

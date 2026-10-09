@@ -14,8 +14,10 @@ export const MAILBOX_CAP = 10_000
  * pg_advisory_xact_lock class for one recipient account's mailbox (key:
  * hashtext(aci)), beside session-store's 7_340_101/7_340_102, account-store's
  * 7_340_103, key-store's 7_340_104 and device-store's 7_340_106. A 1:1 batch
- * takes one; a group batch (MSGR-6.1, src/groups/group-store.ts) takes one per
- * addressed account, in ascending key order, before any row lock. No other
+ * takes one; a group batch (MSGR-6.1, src/groups/group-store.ts) first reads
+ * the group and its roster unlocked, then takes one per addressed account that
+ * is an active roster member (never one the request body alone names), in
+ * ascending key order, before any row lock. No other
  * advisory class is ever held alongside it, and every holder of several takes
  * them in the same order, so it cannot deadlock against itself or the others.
  */

@@ -340,6 +340,13 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     // A duplicate (aci, device) is a 400 before any store work.
     const dup = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch([[a, 2, 12], [b, 1, 21], [b.toUpperCase(), 1, 21]]))
     expect(dup.statusCode).toBe(400)
+
+    // A batch naming more distinct accounts than a group can hold is a 400
+    // before the store takes any lock.
+    const tooMany = Array.from({ length: MAX_GROUP_MEMBERS + 1 }, (): [string, number, number] => [randomUUID(), 1, 1])
+    const wide = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(tooMany))
+    expect(wide.statusCode).toBe(400)
+    expect((wide.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
   })
 
   it('MSGR-6.1 AC4: with approval on, a link joiner is pending, gets no fan-out, and is a member only after an admin approves', async () => {
