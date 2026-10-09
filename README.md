@@ -130,6 +130,9 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   never stores the plaintext username here nor the key that opens the
   ciphertext. Re-minting replaces the row; it cascades with the account and is
   cleared when the username is changed or deleted.
+- `link_codes` (0010) holds each device-link code only as `code_hash`
+  (SHA-256), with who minted it, its expiry and `used_at`; 0010 also indexes
+  linked devices by `last_seen_at` for the idle sweep.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -318,6 +321,45 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   in flight per socket; sending pauses until acks free slots. Malformed client
   frames are ignored. The server pings every 30 s and terminates a socket after
   2 missed pongs.
+- Linked devices (MSGR-7.1). An account holds at most 5 devices: the primary
+  (device 1) and up to four linked ones (2-5).
+  - `WS /v1/provisioning/address` (also `/provisioning/address`) needs no
+    credential: the new device opens it and the first frame is
+    `{"address": "<22 base64url chars>"}`, a random 128-bit address held in
+    process memory only. It shares the delivery socket's per-IP upgrade limit,
+    ignores anything the client sends, and is closed with 4408 after 10
+    minutes unused.
+  - `PUT /v1/provisioning/{address}` `{ephemeralPublicKey, nonce, ciphertext}`
+    (device-authenticated; base64 of 33 bytes, of 12 bytes, and of the
+    ciphertext with its 16-byte tag; the whole body at most 16 KiB, 413 above)
+    → 204 relays that envelope as the socket's next frame and closes it with
+    1000: an address is good for one relay. 404
+    `PROVISIONING_ADDRESS_NOT_FOUND` when no socket waits there. The server
+    checks the shape only, cannot open the ciphertext, and neither stores nor
+    logs any of it.
+  - `POST /v1/devices/link-code` → `{linkCode}` (primary only): a one-time
+    code, 43 base64url characters, spendable for 10 minutes and stored only as
+    its SHA-256.
+  - `PUT /v1/devices/link` `{linkCode, registrationId, device: {name,
+    password}}` → `{aci, deviceId}` is UNAUTHENTICATED (the new device has no
+    credential yet; the link code is its authority) and limited per client IP.
+    It creates the lowest free device id in 2-5 with its own Argon2id password
+    hash and registration id. 409 `DEVICE_LIMIT` when the account already has
+    5 devices (the code stays unspent), 410 `LINK_CODE_USED` for a code that
+    already linked a device (however long ago), 410 `LINK_CODE_EXPIRED`, 404
+    `LINK_CODE_NOT_FOUND` for a code never minted, voided by re-registration,
+    or expired unspent and since swept.
+  - `GET /v1/devices` → `{devices: [{deviceId, name, created, lastSeen}]}`
+    (primary only; epoch milliseconds). `DELETE /v1/devices/{deviceId}` → 204
+    unlinks a linked device, deleting its prekeys, push token and pending mail
+    and closing its live socket with code 4403 (a socket whose upgrade was
+    already authenticating when the unlink landed is closed with 4403 too).
+    Only the primary may unlink
+    another device; a linked device may unlink itself; anything else is 403
+    `NOT_PRIMARY_DEVICE`, and device 1 is never unlinked (403
+    `CANNOT_UNLINK_PRIMARY`; delete or re-register the account instead).
+  - Hourly, the server unlinks every linked device whose `last_seen_at` is
+    older than 45 days, deleting the same rows; device 1 is never swept.
 - `PUT /v1/accounts/push` `{platform: "apns"|"fcm", token}` → 204 stores the
   calling device's push token (one per device; a new PUT replaces it). An APNs
   token must be 64-200 hex characters, an FCM token `[A-Za-z0-9_:.-]`, at most

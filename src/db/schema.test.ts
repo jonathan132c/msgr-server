@@ -161,6 +161,15 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'username_links', name: 'created_at', type: 'timestamptz' },
     ])
   })
+
+  it('adds link_codes storing only a code hash, never the code itself (0010)', async () => {
+    const columns = (await repoColumns()).filter((c) => c.table === 'link_codes')
+    expect(columns).toContainEqual({ table: 'link_codes', name: 'code_hash', type: 'bytea' })
+    expect(columns).toContainEqual({ table: 'link_codes', name: 'used_at', type: 'timestamptz' })
+    // A raw code column would let a leaked table link a device to anyone's account.
+    expect(columns.map((c) => c.name)).not.toContain('code')
+    expect(columns.map((c) => c.name)).not.toContain('link_code')
+  })
 })
 
 describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
