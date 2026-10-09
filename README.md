@@ -278,7 +278,12 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     every check above is answered 200 `{}` exactly as if stored, but nothing is
     stored, notified (no WebSocket drain, no push wake) or logged; a wrong
     device set still gets the same 409/410, so the block is not detectable
-    from the response.
+    from the response's status, body or headers. Timing is masked too
+    (MSGR-11.5): a blocked batch runs the same envelope INSERT and
+    per-device 10,000-envelope trim inside a savepoint and rolls it back, so
+    the database work that grows with batch size and backlog matches a
+    stored batch. Only the in-process post-commit notify loop and cap-drop
+    log lines are skipped, since running them would wake the recipient.
   - `GET /v1/messages` → `{messages: [{guid, type, sourceAci, sourceDeviceId,
     timestamp, content}], more}` (MSGR-1.7): the calling device's pending
     envelopes, oldest server timestamp first (guid breaks ties), at most 100;

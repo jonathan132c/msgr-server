@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../db/pool.js'
 import { ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, envelopeTypeOf } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
@@ -152,7 +152,9 @@ export class MessageStore {
    * device is not expected: addressing it counts as an extra device.
    *
    * When the recipient has blocked the sender (MSGR-2.5) a batch that passes
-   * every check is 'blocked': nothing is inserted and nothing is trimmed.
+   * every check is 'blocked': nothing is inserted and nothing is trimmed. The
+   * insert and trim still run and are rolled back (MSGR-11.5), so the
+   * database work, and with it the timing, matches a stored batch.
    */
   async storeBatch(batch: MessageBatch): Promise<StoreBatchResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -192,55 +194,78 @@ export class MessageStore {
       // probe before them would answer 200 to a wrong device set, which is
       // itself the tell. The device set this still reveals is public through
       // GET /v1/keys anyway. Read under the mailbox lock already held, taking
-      // no lock of its own. Remaining tell: the skipped INSERT makes a blocked
-      // PUT a little faster; masking latency is out of this ticket's scope.
-      if (!ownAci) {
-        const { rows: blocked } = await tx.query(
-          'SELECT 1 FROM blocks WHERE blocker_aci = $1 AND blocked_aci = $2',
-          [batch.destinationAci, batch.sourceAci],
-        )
-        if (blocked.length > 0) return { kind: 'blocked' }
+      // no lock of its own.
+      const blocked = !ownAci && (await tx.query(
+        'SELECT 1 FROM blocks WHERE blocker_aci = $1 AND blocked_aci = $2',
+        [batch.destinationAci, batch.sourceAci],
+      )).rows.length > 0
+
+      if (blocked) {
+        // MSGR-11.5: a blocked batch does the same INSERT and MAILBOX_CAP trim
+        // a stored one does, inside a savepoint it then rolls back, so the
+        // database work — the part of the latency that grows with batch size
+        // and the recipient's backlog — matches and timing does not reveal
+        // the block. Nothing written survives the rollback, so nothing is
+        // stored or trimmed, and the route still notifies and logs nothing.
+        await tx.query('SAVEPOINT blocked_batch')
+        await this.writeBatch(tx, batch, submitted)
+        await tx.query('ROLLBACK TO SAVEPOINT blocked_batch')
+        return { kind: 'blocked' }
       }
 
-      const guids = batch.messages.map(() => randomUUID())
-      await tx.query(
-        `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
-                               type, content, client_timestamp, server_timestamp, expires_at)
-         SELECT g, $1, d, $2, $3, t, c, $4, now(), now() + make_interval(days => $5)
-         FROM unnest($6::uuid[], $7::smallint[], $8::smallint[], $9::bytea[]) AS m (g, d, t, c)`,
-        [
-          batch.destinationAci,
-          batch.sourceAci,
-          batch.sourceDeviceId,
-          batch.clientTimestamp,
-          MESSAGE_TTL_DAYS,
-          guids,
-          batch.messages.map((m) => m.destinationDeviceId),
-          batch.messages.map((m) => m.type),
-          batch.messages.map((m) => m.content),
-        ],
-      )
-
-      // Per device, so one device's backlog never evicts another's mail; the
-      // newest rows of this batch rank first, so only older envelopes go.
-      const { rows: trimmed } = await tx.query<{ destination_device_id: number, dropped: number }>(
-        `WITH ranked AS (
-           SELECT guid, destination_device_id,
-                  row_number() OVER (PARTITION BY destination_device_id ORDER BY server_timestamp DESC, guid DESC) AS rn
-           FROM messages
-           WHERE destination_aci = $1 AND destination_device_id = ANY ($2::smallint[])
-         ), gone AS (
-           DELETE FROM messages m USING ranked r
-           WHERE m.guid = r.guid AND r.rn > $3
-           RETURNING m.destination_device_id
-         )
-         SELECT destination_device_id, count(*)::int AS dropped FROM gone
-         GROUP BY destination_device_id ORDER BY destination_device_id`,
-        [batch.destinationAci, [...submitted], MAILBOX_CAP],
-      )
-      const dropped = trimmed.map((row) => ({ destinationDeviceId: row.destination_device_id, dropped: row.dropped }))
+      const { guids, dropped } = await this.writeBatch(tx, batch, submitted)
       return { kind: 'stored', guids, dropped }
     })
+  }
+
+  /**
+   * Insert every envelope of an already-checked batch in one INSERT and trim
+   * each addressed device back to MAILBOX_CAP, oldest first, on tx. Shared by
+   * the stored path and the blocked path's rolled-back savepoint (MSGR-11.5).
+   */
+  private async writeBatch(
+    tx: PoolClient,
+    batch: MessageBatch,
+    submitted: ReadonlySet<number>,
+  ): Promise<{ guids: string[], dropped: DroppedCount[] }> {
+    const guids = batch.messages.map(() => randomUUID())
+    await tx.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
+                             type, content, client_timestamp, server_timestamp, expires_at)
+       SELECT g, $1, d, $2, $3, t, c, $4, now(), now() + make_interval(days => $5)
+       FROM unnest($6::uuid[], $7::smallint[], $8::smallint[], $9::bytea[]) AS m (g, d, t, c)`,
+      [
+        batch.destinationAci,
+        batch.sourceAci,
+        batch.sourceDeviceId,
+        batch.clientTimestamp,
+        MESSAGE_TTL_DAYS,
+        guids,
+        batch.messages.map((m) => m.destinationDeviceId),
+        batch.messages.map((m) => m.type),
+        batch.messages.map((m) => m.content),
+      ],
+    )
+
+    // Per device, so one device's backlog never evicts another's mail; the
+    // newest rows of this batch rank first, so only older envelopes go.
+    const { rows: trimmed } = await tx.query<{ destination_device_id: number, dropped: number }>(
+      `WITH ranked AS (
+         SELECT guid, destination_device_id,
+                row_number() OVER (PARTITION BY destination_device_id ORDER BY server_timestamp DESC, guid DESC) AS rn
+         FROM messages
+         WHERE destination_aci = $1 AND destination_device_id = ANY ($2::smallint[])
+       ), gone AS (
+         DELETE FROM messages m USING ranked r
+         WHERE m.guid = r.guid AND r.rn > $3
+         RETURNING m.destination_device_id
+       )
+       SELECT destination_device_id, count(*)::int AS dropped FROM gone
+       GROUP BY destination_device_id ORDER BY destination_device_id`,
+      [batch.destinationAci, [...submitted], MAILBOX_CAP],
+    )
+    const dropped = trimmed.map((row) => ({ destinationDeviceId: row.destination_device_id, dropped: row.dropped }))
+    return { guids, dropped }
   }
 
   /**
