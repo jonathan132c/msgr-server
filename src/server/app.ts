@@ -14,6 +14,8 @@ import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
 import { ConnectionRegistry, installWebsocketDelivery } from '../delivery/websocket.js'
+import { DeviceStore } from '../devices/device-store.js'
+import { registerDeviceLinkRoute, registerDeviceRoutes } from '../devices/routes.js'
 import { DiscoveryStore } from '../discovery/discovery-store.js'
 import { registerDiscoveryRoutes } from '../discovery/routes.js'
 import { KeyStore } from '../keys/key-store.js'
@@ -28,6 +30,8 @@ import type { PushSenders } from '../push/push-sender.js'
 import { registerPushRoutes } from '../push/routes.js'
 import { PushTokenStore } from '../push/token-store.js'
 import { PushWaker } from '../push/wake.js'
+import { ProvisioningRegistry } from '../provisioning/registry.js'
+import { registerProvisioningRoutes } from '../provisioning/routes.js'
 import { registerRegistrationRoutes } from '../registration/routes.js'
 import { RegistrationSessionStore } from '../registration/session-store.js'
 import { createVerificationSender } from '../registration/verification-sender.js'
@@ -56,6 +60,11 @@ export const REDACTED_FIELDS: readonly string[] = [
   'pepper',
   'hashes',
   'numberHash',
+  // MSGR-7.1: a link code, and every field of the provisioning envelope the server relays but must never keep.
+  'linkCode',
+  'ephemeralPublicKey',
+  'nonce',
+  'ciphertext',
 ]
 
 // pino's redact paths are literal with single-segment wildcards, so each field is
@@ -132,6 +141,8 @@ export interface BuildAppOptions {
   readonly heartbeatMs?: number
   /** Push wake on new mail (MSGR-1.8), wired with opts.accounts; production defaults when absent. */
   readonly push?: PushDeps
+  /** Provisioning sockets waiting for a linking envelope (MSGR-7.1), wired with opts.accounts; a fresh registry when absent. */
+  readonly provisioning?: ProvisioningRegistry
 }
 
 /**
@@ -186,9 +197,13 @@ export const errorEnvelopeSchema = {
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
  * DELETE /v1/messages/:guid, the /v1/accounts/username routes, POST/DELETE
  * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
- * PUT /v1/accounts/discoverability and the /v1/discovery routes), the
- * unauthenticated GET /v1/accounts/username/link/:linkId, plus WebSocket delivery on /v1/websocket and
- * /websocket and push wake for devices without a live socket. GET /metrics is always
+ * PUT /v1/accounts/discoverability, the /v1/discovery routes,
+ * POST /v1/devices/link-code, GET /v1/devices, DELETE /v1/devices/:deviceId
+ * and PUT /v1/provisioning/:address), the unauthenticated
+ * GET /v1/accounts/username/link/:linkId and PUT /v1/devices/link, plus
+ * WebSocket delivery on /v1/websocket and /websocket, the provisioning socket
+ * on /v1/provisioning/address and /provisioning/address, and push wake for
+ * devices without a live socket. GET /metrics is always
  * registered, answering only callers inside config.metricsAllowCidrs.
  */
 export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyInstance {
@@ -311,17 +326,28 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     const messages = new MessageStore(pool)
     const mailbox = opts.mailbox ?? new MailboxNotifier()
     const connections = opts.connections ?? new ConnectionRegistry()
+    const provisioning = opts.provisioning ?? new ProvisioningRegistry()
     installWebsocketDelivery(app, {
       messages,
       mailbox,
       metrics: delivery,
       verifier: accounts,
       connections,
+      provisioning,
       rateLimitPerMin: config.rateLimitPerMin,
       trustedProxyHops: TRUSTED_PROXY_HOPS,
       ...(now === undefined ? {} : { now }),
       ...(opts.heartbeatMs === undefined ? {} : { heartbeatMs: opts.heartbeatMs }),
     })
+    // preClose for the same reason as delivery's: the HTTP server only finishes
+    // closing once its upgraded sockets are gone.
+    app.addHook('preClose', async () => {
+      await provisioning.close()
+    })
+    const devices = new DeviceStore(pool, config)
+    // On the root instance like POST /v1/registration: the new device has no
+    // credential yet, so it takes the per-IP hook explicitly.
+    registerDeviceLinkRoute(app, { devices, rateLimit: limits.perIp })
     const pushTokens = new PushTokenStore(pool)
     const usernameLinks = new UsernameLinkStore(pool)
     // Root app, outside device auth: a link holder has no credential. It carries
@@ -383,6 +409,13 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
         numberHashPepper: config.numberHashPepper,
         ...(now === undefined ? {} : { now }),
       })
+      registerDeviceRoutes(scope, {
+        devices,
+        closeDevice: (aci, deviceId, code, reason) => {
+          connections.closeDevice(aci, deviceId, code, reason)
+        },
+      })
+      registerProvisioningRoutes(scope, { provisioning })
     })
   }
 

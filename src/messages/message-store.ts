@@ -13,7 +13,8 @@ export const MAILBOX_CAP = 10_000
 // pg_advisory_xact_lock class for one recipient account's mailbox, beside
 // session-store's 7_340_101/7_340_102, account-store's 7_340_103 and
 // key-store's 7_340_104. Taken alone (no other advisory lock is held while it
-// is), so it cannot deadlock against those.
+// is), so it cannot deadlock against those — nor against device-store's
+// 7_340_106 (MSGR-7.1 link/unlink), which is also only ever taken alone.
 const LOCK_CLASS_MAILBOX = 7_340_105
 
 /** One envelope of a batch, already validated (decoded content, known type code, unique device). */
