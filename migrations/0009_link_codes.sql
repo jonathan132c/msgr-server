@@ -20,5 +20,10 @@ CREATE TABLE link_codes (
 
 CREATE INDEX link_codes_expires_at ON link_codes (expires_at);
 
+-- Postgres does not index the referencing side of a foreign key: without this,
+-- every devices delete (unlink, idle sweep, re-registration, account deletion)
+-- would cascade into a sequential scan of link_codes, which keeps spent codes.
+CREATE INDEX link_codes_minted_by ON link_codes (aci, minted_by);
+
 -- The idle sweep's scan: linked devices by last activity (device 1 is never swept).
 CREATE INDEX devices_idle_linked ON devices (last_seen_at) WHERE device_id <> 1;

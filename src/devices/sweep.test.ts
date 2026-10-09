@@ -6,6 +6,7 @@ import { runMigrations } from '../db/migrate.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { CLOSE_UNLINKED } from './routes.js'
 import { IDLE_DEVICE_DAYS, startIdleDeviceSweep, sweepExpiredLinkCodesOnce, sweepIdleDevicesOnce } from './sweep.js'
 
 const DB_SUITE = 'idle linked-device sweep (database: MSGR_TEST_DATABASE_URL)'
@@ -27,7 +28,7 @@ describe('startIdleDeviceSweep', () => {
     const fakePool = {
       query: async (sql: string) => {
         if (sql.includes('DELETE FROM devices')) ran(sql)
-        return { rows: [{ unlinked: 0 }], rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       },
     } as unknown as Pool
     app = buildApp(testConfig(), { logStream: new LogCapture() })
@@ -41,6 +42,29 @@ describe('startIdleDeviceSweep', () => {
     // Device 1 is excluded in the statement itself, not by a caller-side filter.
     expect(sql).toContain('device_id <> $1')
     expect(sql).toContain('DELETE FROM messages')
+  })
+
+  it('closes the live socket of every device it unlinked, like DELETE /v1/devices/:id', async () => {
+    const aci = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
+    let closed!: (entry: string) => void
+    const firstClose = new Promise<string>((resolve) => {
+      closed = resolve
+    })
+    const fakePool = {
+      query: async (sql: string) =>
+        sql.includes('DELETE FROM devices') ? { rows: [{ aci, device_id: 3 }], rowCount: 1 } : { rows: [], rowCount: 0 },
+    } as unknown as Pool
+    app = buildApp(testConfig(), { logStream: new LogCapture() })
+    const sweep = startIdleDeviceSweep(fakePool, 5, app.log, (closedAci, deviceId, code, reason) => {
+      closed(`${closedAci} ${deviceId} ${code} ${reason}`)
+    })
+    // Wait on the close callback itself, bounded, never a fixed sleep.
+    const entry = await Promise.race([
+      firstClose,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('swept device socket never closed')), 5000)),
+    ])
+    sweep.stop()
+    expect(entry).toBe(`${aci} 3 ${CLOSE_UNLINKED} device unlinked`)
   })
 
   it('logs a failed sweep instead of throwing', async () => {
@@ -111,7 +135,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   it('AC4: device 3 idle for 46 days goes with its prekeys and mail; device 1 is untouched', async () => {
     const aci = await seed([1, 3])
     await idle(aci, 3, IDLE_DEVICE_DAYS + 1)
-    expect(await sweepIdleDevicesOnce(pool)).toBe(1)
+    expect(await sweepIdleDevicesOnce(pool)).toHaveLength(1)
     expect(await remaining(aci, 'devices')).toEqual([1])
     expect(await remaining(aci, 'one_time_prekeys')).toEqual([1])
     expect(await remaining(aci, 'push_tokens')).toEqual([1])
@@ -121,7 +145,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   it('never sweeps device 1, however long it has been idle', async () => {
     const aci = await seed([1])
     await idle(aci, 1, 400)
-    expect(await sweepIdleDevicesOnce(pool)).toBe(0)
+    expect(await sweepIdleDevicesOnce(pool)).toEqual([])
     expect(await remaining(aci, 'devices')).toEqual([1])
     expect(await mail(aci)).toEqual([1])
   })
@@ -129,7 +153,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   it('keeps a linked device idle for 44 days', async () => {
     const aci = await seed([1, 2])
     await idle(aci, 2, IDLE_DEVICE_DAYS - 1)
-    expect(await sweepIdleDevicesOnce(pool)).toBe(0)
+    expect(await sweepIdleDevicesOnce(pool)).toEqual([])
     expect(await remaining(aci, 'devices')).toEqual([1, 2])
   })
 
@@ -137,7 +161,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const stale = await seed([1, 3])
     const fresh = await seed([1, 3])
     await idle(stale, 3, IDLE_DEVICE_DAYS + 1)
-    expect(await sweepIdleDevicesOnce(pool)).toBe(1)
+    expect(await sweepIdleDevicesOnce(pool)).toHaveLength(1)
     expect(await remaining(fresh, 'devices')).toEqual([1, 3])
     expect(await mail(fresh)).toEqual([1, 3])
   })
@@ -156,6 +180,13 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await sweepExpiredLinkCodesOnce(pool)).toBe(1)
     const { rows } = await pool.query<{ code_hash: Buffer }>('SELECT code_hash FROM link_codes')
     expect(rows.map((r) => r.code_hash.toString('hex')).sort()).toEqual([live, spent].map((b) => b.toString('hex')).sort())
+  })
+
+  it('indexes link_codes (aci, minted_by), so the cascade from a devices delete is not a sequential scan', async () => {
+    const { rows } = await pool.query<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'link_codes'",
+    )
+    expect(rows.some((r) => /\(aci, minted_by\)/.test(r.indexdef))).toBe(true)
   })
 
   it('a spent code goes with the device that minted it (re-registration or account deletion)', async () => {

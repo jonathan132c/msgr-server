@@ -27,7 +27,10 @@ if (config === undefined) {
   const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
   const messageSweep = startMessageSweep(pool, MESSAGE_SWEEP_INTERVAL_MS, app.log)
-  const deviceSweep = startIdleDeviceSweep(pool, IDLE_DEVICE_SWEEP_INTERVAL_MS, app.log)
+  // The sweep closes each unlinked device's live socket, as DELETE /v1/devices/:id does.
+  const deviceSweep = startIdleDeviceSweep(pool, IDLE_DEVICE_SWEEP_INTERVAL_MS, app.log, (aci, deviceId, code, reason) => {
+    connections.closeDevice(aci, deviceId, code, reason)
+  })
   app.addHook('onClose', async () => {
     sweep.stop()
     messageSweep.stop()
