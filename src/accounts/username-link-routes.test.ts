@@ -267,9 +267,34 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
 
     // Per IP: another caller still has its own budget.
     expect((await resolve(linkId, '198.51.100.9')).statusCode).toBe(200)
-    // A minute later the bucket has refilled.
+    // A minute later every one of them has aged out of the window.
     clock.advance(60_000)
     expect((await resolve(linkId)).statusCode).toBe(200)
+  })
+
+  it('AC3: 31 resolutions from one IP SPREAD across a minute: the 31st is still 429 (an exact window, not a refilling bucket)', async () => {
+    const clock = manualClock()
+    app = appWith({ USERNAME_LINK_RESOLVE_PER_MIN: '30' }, { now: clock.now })
+    const owner = await account()
+    const linkId = await mintedId(owner.authorization, Buffer.from('c'))
+    // One resolution every 1.9 s: the 30th lands 55.1 s after the first.
+    for (let i = 0; i < 30; i += 1) {
+      expect((await resolve(linkId)).statusCode, `resolve ${i + 1}`).toBe(200)
+      clock.advance(1_900)
+    }
+
+    // 57 s after the first: all 30 are still inside the minute, so the 31st is refused
+    // until the first one ages out, 3 s from now.
+    const limited = await resolve(linkId)
+    expect(limited.statusCode).toBe(429)
+    expect(limited.json<ErrorBody>().retryAfter).toBe(3)
+
+    // Still refused 1 ms short of the minute; at exactly 60 s the first ages out and frees ONE slot.
+    clock.advance(2_999)
+    expect((await resolve(linkId)).statusCode).toBe(429)
+    clock.advance(1)
+    expect((await resolve(linkId)).statusCode).toBe(200)
+    expect((await resolve(linkId)).statusCode).toBe(429)
   })
 
   it('AC3: the default budget is 30 per minute when USERNAME_LINK_RESOLVE_PER_MIN is unset', async () => {

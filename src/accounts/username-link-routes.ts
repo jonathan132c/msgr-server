@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { authenticatedDevice } from '../auth/device-auth.js'
-import { TokenBuckets } from '../auth/rate-limit.js'
+import { SlidingWindowLimiter } from '../auth/sliding-window.js'
 import { API_PREFIX, clientIp, errorSchema, noQuery, rateLimitedSchema, sendError, sendRateLimited } from '../server/http.js'
 import { MAX_USERNAME_CIPHERTEXT_BYTES } from './username-link-store.js'
 import type { UsernameLinkStore } from './username-link-store.js'
@@ -19,7 +19,7 @@ export interface UsernameLinkOwnerDeps {
 /** What the unauthenticated resolve route needs from the composition root. */
 export interface UsernameLinkResolveDeps {
   readonly links: UsernameLinkStore
-  /** Resolutions per client IP per minute: config.usernameLinkResolvePerMin (USERNAME_LINK_RESOLVE_PER_MIN). */
+  /** Resolutions per client IP in any rolling minute: config.usernameLinkResolvePerMin (USERNAME_LINK_RESOLVE_PER_MIN). */
   readonly resolvePerMin: number
   /** Milliseconds clock for the resolve limiter; Date.now when absent. Tests inject a fake. */
   readonly now?: () => number
@@ -109,10 +109,14 @@ export function registerUsernameLinkOwnerRoutes(scope: FastifyInstance, deps: Us
  * or scanned a QR code has no device credential, and the answer is only
  * ciphertext whose key lives in the link's URL fragment, which never reaches
  * the server. Its own per-IP limiter (onRequest, before validation, so
- * malformed probes spend budget too) blunts link-id enumeration.
+ * malformed probes spend budget too) blunts link-id enumeration. It is a
+ * sliding window, NOT TokenBuckets: a bucket refills as it drains, so 30/min
+ * would admit about 59 resolutions in one minute; the ticket's "31 from one
+ * IP in a minute -> the 31st is 429" needs an exact window.
  */
 export function registerUsernameLinkResolveRoute(app: FastifyInstance, deps: UsernameLinkResolveDeps): void {
-  const resolves = new TokenBuckets(deps.resolvePerMin, deps.now)
+  // ponytail: in-memory, up to resolvePerMin timestamps per IP; a shared store if the relay ever runs more than one process.
+  const resolves = new SlidingWindowLimiter(deps.resolvePerMin, deps.now)
   async function resolveLimit(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
     const result = resolves.take(clientIp(request))
     return result.allowed ? undefined : sendRateLimited(request, reply, result.retryAfter)
