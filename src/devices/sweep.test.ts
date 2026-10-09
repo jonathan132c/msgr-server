@@ -1,0 +1,156 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { FastifyInstance } from 'fastify'
+import { runMigrations } from '../db/migrate.js'
+import { buildApp } from '../server/app.js'
+import { LogCapture } from '../testing/log-capture.js'
+import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
+import { IDLE_DEVICE_DAYS, startIdleDeviceSweep, sweepExpiredLinkCodesOnce, sweepIdleDevicesOnce } from './sweep.js'
+
+const DB_SUITE = 'idle linked-device sweep (database: MSGR_TEST_DATABASE_URL)'
+announceDbSkip(DB_SUITE)
+
+let app: FastifyInstance | undefined
+
+afterEach(async () => {
+  await app?.close()
+  app = undefined
+})
+
+describe('startIdleDeviceSweep', () => {
+  it('runs the sweep on its interval and stops when told', async () => {
+    let ran!: (sql: string) => void
+    const firstRun = new Promise<string>((resolve) => {
+      ran = resolve
+    })
+    const fakePool = {
+      query: async (sql: string) => {
+        if (sql.includes('DELETE FROM devices')) ran(sql)
+        return { rows: [{ unlinked: 0 }], rowCount: 0 }
+      },
+    } as unknown as Pool
+    app = buildApp(testConfig(), { logStream: new LogCapture() })
+    const sweep = startIdleDeviceSweep(fakePool, 5, app.log)
+    // Wait on the sweep's own signal (its first device query), bounded, never a fixed sleep.
+    const sql = await Promise.race([
+      firstRun,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('sweep never ran')), 5000)),
+    ])
+    sweep.stop()
+    // Device 1 is excluded in the statement itself, not by a caller-side filter.
+    expect(sql).toContain('device_id <> $1')
+    expect(sql).toContain('DELETE FROM messages')
+  })
+
+  it('logs a failed sweep instead of throwing', async () => {
+    const capture = new LogCapture()
+    app = buildApp(testConfig(), { logStream: capture })
+    const failingPool = { query: async () => Promise.reject(new Error('db down')) } as unknown as Pool
+    const sweep = startIdleDeviceSweep(failingPool, 5, app.log)
+    try {
+      await capture.waitFor('sweep failure line', (l) => l['msg'] === 'idle device sweep failed')
+    } finally {
+      sweep.stop()
+    }
+  })
+})
+
+describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
+  const schema = 'msgr_test_device_sweep'
+  let pool: Pool
+
+  beforeAll(async () => {
+    await resetSchema(schema)
+    pool = scratchPool(schema)
+    await runMigrations(pool)
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  beforeEach(async () => {
+    await pool.query('TRUNCATE registration_sessions, messages, accounts CASCADE')
+  })
+
+  /** An account with devices, each holding a one-time prekey, a push token and one pending envelope. */
+  async function seed(deviceIds: readonly number[]): Promise<string> {
+    const aci = randomUUID()
+    await pool.query('INSERT INTO accounts (aci, number_hash) VALUES ($1, $2)', [aci, randomBytes(32)])
+    for (const deviceId of deviceIds) {
+      await pool.query('INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, $2, $3, $4)', [aci, deviceId, 'h', deviceId])
+      await pool.query('INSERT INTO one_time_prekeys (aci, device_id, key_id, public_key) VALUES ($1, $2, 1, $3)', [aci, deviceId, randomBytes(33)])
+      await pool.query("INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, $2, 'fcm', 'tok')", [aci, deviceId])
+      await pool.query(
+        `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, expires_at)
+         VALUES ($1, $2, $3, 1, $4, now() + interval '1 day')`,
+        [randomUUID(), aci, deviceId, randomBytes(16)],
+      )
+    }
+    return aci
+  }
+
+  async function idle(aci: string, deviceId: number, days: number): Promise<void> {
+    await pool.query('UPDATE devices SET last_seen_at = now() - make_interval(days => $3) WHERE aci = $1 AND device_id = $2', [aci, deviceId, days])
+  }
+
+  async function remaining(aci: string, table: 'devices' | 'one_time_prekeys' | 'push_tokens'): Promise<number[]> {
+    const { rows } = await pool.query<{ device_id: number }>(`SELECT device_id FROM ${table} WHERE aci = $1 ORDER BY device_id`, [aci])
+    return rows.map((r) => r.device_id)
+  }
+
+  async function mail(aci: string): Promise<number[]> {
+    const { rows } = await pool.query<{ d: number }>(
+      'SELECT destination_device_id AS d FROM messages WHERE destination_aci = $1 ORDER BY d',
+      [aci],
+    )
+    return rows.map((r) => r.d)
+  }
+
+  it('AC4: device 3 idle for 46 days goes with its prekeys and mail; device 1 is untouched', async () => {
+    const aci = await seed([1, 3])
+    await idle(aci, 3, IDLE_DEVICE_DAYS + 1)
+    expect(await sweepIdleDevicesOnce(pool)).toBe(1)
+    expect(await remaining(aci, 'devices')).toEqual([1])
+    expect(await remaining(aci, 'one_time_prekeys')).toEqual([1])
+    expect(await remaining(aci, 'push_tokens')).toEqual([1])
+    expect(await mail(aci)).toEqual([1])
+  })
+
+  it('never sweeps device 1, however long it has been idle', async () => {
+    const aci = await seed([1])
+    await idle(aci, 1, 400)
+    expect(await sweepIdleDevicesOnce(pool)).toBe(0)
+    expect(await remaining(aci, 'devices')).toEqual([1])
+    expect(await mail(aci)).toEqual([1])
+  })
+
+  it('keeps a linked device idle for 44 days', async () => {
+    const aci = await seed([1, 2])
+    await idle(aci, 2, IDLE_DEVICE_DAYS - 1)
+    expect(await sweepIdleDevicesOnce(pool)).toBe(0)
+    expect(await remaining(aci, 'devices')).toEqual([1, 2])
+  })
+
+  it('leaves another account\'s device with the same id alone', async () => {
+    const stale = await seed([1, 3])
+    const fresh = await seed([1, 3])
+    await idle(stale, 3, IDLE_DEVICE_DAYS + 1)
+    expect(await sweepIdleDevicesOnce(pool)).toBe(1)
+    expect(await remaining(fresh, 'devices')).toEqual([1, 3])
+    expect(await mail(fresh)).toEqual([1, 3])
+  })
+
+  it('deletes expired link codes and keeps live ones', async () => {
+    const aci = await seed([1])
+    await pool.query(
+      `INSERT INTO link_codes (code_hash, aci, minted_by, expires_at)
+       VALUES ($1, $3, 1, now() - interval '1 second'), ($2, $3, 1, now() + interval '5 minutes')`,
+      [randomBytes(32), randomBytes(32), aci],
+    )
+    expect(await sweepExpiredLinkCodesOnce(pool)).toBe(1)
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM link_codes')
+    expect(rows[0]?.n).toBe(1)
+  })
+})

@@ -55,6 +55,19 @@ export interface WebsocketDeliveryDeps {
   readonly now?: () => number
   /** Ping interval; HEARTBEAT_INTERVAL_MS when absent. Tests shorten it. */
   readonly heartbeatMs?: number
+  /**
+   * The unauthenticated provisioning upgrade (MSGR-7.1), routed by this same
+   * 'upgrade' listener: a second listener would race this one and answer the
+   * same socket twice. Its paths are refused with 404 when absent.
+   */
+  readonly provisioning?: UpgradeRoute
+}
+
+/** An upgrade endpoint the delivery listener dispatches to after its path, query and per-IP checks. */
+export interface UpgradeRoute {
+  readonly paths: readonly string[]
+  /** Complete the upgrade; called only once the request passed every shared check. */
+  accept(request: IncomingMessage, socket: Duplex, head: Buffer): void
 }
 
 // acis are stored lowercase, so the key matches notifier.ts's mailboxKey.
@@ -211,6 +224,20 @@ export class ConnectionRegistry {
     return this.live.size
   }
 
+  /**
+   * Close one device's live socket with code and stop its delivery (MSGR-7.1:
+   * an unlinked device must not keep receiving on a socket it opened before).
+   * False when the device has no live socket.
+   */
+  closeDevice(aci: string, deviceId: number, code: number, reason = ''): boolean {
+    const connection = this.live.get(deviceKey(aci, deviceId))
+    if (connection === undefined) return false
+    this.live.delete(connection.key)
+    connection.stop()
+    connection.socket.close(code, reason)
+    return true
+  }
+
   /** Close every live socket with code and stop its delivery. */
   closeAll(code: number, reason = ''): void {
     for (const connection of [...this.live.values()]) {
@@ -331,17 +358,22 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
     if (closing) return refuse(socket, 503, 'UNAVAILABLE', 'server is shutting down')
 
     const url = new URL(request.url ?? '/', 'http://upgrade.invalid')
-    if (!WEBSOCKET_PATHS.includes(url.pathname)) {
+    const provisioning = deps.provisioning?.paths.includes(url.pathname) === true ? deps.provisioning : undefined
+    if (provisioning === undefined && !WEBSOCKET_PATHS.includes(url.pathname)) {
       return refuse(socket, 404, 'NOT_FOUND', `route ${request.method ?? 'GET'} ${url.pathname} not found`)
     }
     // Like every route's noQuery schema: an unexpected key is refused, not ignored.
     if (url.search !== '') return refuse(socket, 400, 'VALIDATION_FAILED', 'querystring must be empty')
 
-    // Before any Argon2id work, so password guessing over upgrades is throttled too.
+    // Before any Argon2id work, so password guessing over upgrades is throttled
+    // too — and for the unauthenticated provisioning socket, the only brake on
+    // one address opening sockets without end.
     const take = limiter.take(upgradeClientIp(request, deps.trustedProxyHops))
     if (!take.allowed) {
       return refuse(socket, 429, 'RATE_LIMITED', 'too many requests', { 'Retry-After': String(take.retryAfter) })
     }
+
+    if (provisioning !== undefined) return provisioning.accept(request, socket, head)
 
     authenticate(request, socket, head).catch((err: unknown) => {
       log.error({ err }, 'websocket upgrade failed')

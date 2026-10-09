@@ -1,6 +1,7 @@
 import { loadConfigOrReport } from '../config.js'
 import { createPool } from '../db/pool.js'
 import { ConnectionRegistry } from '../delivery/websocket.js'
+import { IDLE_DEVICE_SWEEP_INTERVAL_MS, startIdleDeviceSweep } from '../devices/sweep.js'
 import { MESSAGE_SWEEP_INTERVAL_MS, startMessageSweep } from '../messages/sweep.js'
 import { MailboxNotifier } from '../messages/notifier.js'
 import { MetricsRegistry } from '../metrics/registry.js'
@@ -26,9 +27,11 @@ if (config === undefined) {
   const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
   const messageSweep = startMessageSweep(pool, MESSAGE_SWEEP_INTERVAL_MS, app.log)
+  const deviceSweep = startIdleDeviceSweep(pool, IDLE_DEVICE_SWEEP_INTERVAL_MS, app.log)
   app.addHook('onClose', async () => {
     sweep.stop()
     messageSweep.stop()
+    deviceSweep.stop()
     await pool.end()
   })
   await app.listen({ port: config.port, host: '0.0.0.0' })
