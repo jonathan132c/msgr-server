@@ -277,6 +277,50 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await count('blocks', c, 'blocked_aci')).toBe(1)
   })
 
+  it('MSGR-6.1 AC6: deleteAccount removes every group_members row and bumps each group\'s revision by one', async () => {
+    const leaver = await registered('+15550400030')
+    const other = await registered('+15550400031')
+    const group = async (revision: number, members: [string, string][]): Promise<string> => {
+      const id = randomUUID()
+      await pool.query(
+        `INSERT INTO groups (id, revision, state_ciphertext, perm_add_members, perm_send_messages, perm_edit_info, perm_pin_messages)
+         VALUES ($1, $2, '\\x01', 'admins', 'members', 'members', 'admins')`,
+        [id, revision],
+      )
+      for (const [aci, role] of members) {
+        await pool.query('INSERT INTO group_members (group_id, aci, role) VALUES ($1, $2, $3)', [id, aci, role])
+      }
+      return id
+    }
+    const g1 = await group(4, [[other, 'admin'], [leaver, 'member']])
+    const g2 = await group(9, [[leaver, 'admin'], [other, 'admin']])
+    const untouched = await group(2, [[other, 'admin']])
+    const revisions = async (): Promise<Record<string, number>> => {
+      const { rows } = await pool.query<{ id: string, revision: number }>('SELECT id, revision FROM groups')
+      return Object.fromEntries(rows.map((row) => [row.id, row.revision]))
+    }
+
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKeys: [] })
+    expect(await count('group_members', leaver)).toBe(0)
+    expect(await revisions()).toEqual({ [g1]: 5, [g2]: 10, [untouched]: 2 })
+    expect(await count('group_members', other)).toBe(3)
+  })
+
+  it('MSGR-6.1: deleteAccount deletes a group it leaves with no active member, pending joins included', async () => {
+    const leaver = await registered('+15550400032')
+    const joiner = await registered('+15550400033')
+    const id = randomUUID()
+    await pool.query(
+      `INSERT INTO groups (id, state_ciphertext, perm_add_members, perm_send_messages, perm_edit_info, perm_pin_messages)
+       VALUES ($1, '\\x01', 'admins', 'members', 'members', 'admins')`,
+      [id],
+    )
+    await pool.query(`INSERT INTO group_members (group_id, aci, role) VALUES ($1, $2, 'admin'), ($1, $3, 'pending')`, [id, leaver, joiner])
+    expect(await store.deleteAccount(leaver)).toEqual({ kind: 'deleted', avatarKeys: [] })
+    expect(await count('groups', id, 'id')).toBe(0)
+    expect(await count('group_members', joiner)).toBe(0)
+  })
+
   it('MSGR-2.5: re-registration keeps the account\'s blocks, for its new primary device to sync', async () => {
     const a = await registered('+15550400027')
     const b = randomUUID()

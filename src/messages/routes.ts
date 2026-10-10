@@ -17,10 +17,16 @@ export const GET_MESSAGES_LIMIT = 100
 /** Largest decoded envelope content in bytes: 256 KiB (ticket MSGR-1.6). */
 export const MAX_CONTENT_BYTES = 256 * 1024
 
-// Base64 of MAX_CONTENT_BYTES, padded. The schema bound only keeps a hostile
-// body from carrying more; the exact decoded size is checked after decoding,
-// so the 400 names the envelope that is too large.
-const MAX_CONTENT_CHARS = Math.ceil(MAX_CONTENT_BYTES / 3) * 4
+/**
+ * Base64 length of MAX_CONTENT_BYTES, padded. The schema bound only keeps a
+ * hostile body from carrying more; the exact decoded size is checked after
+ * decoding, so the 400 names the envelope that is too large. Shared with the
+ * MSGR-6.1 group batch route.
+ */
+export const MAX_CONTENT_CHARS = Math.ceil(MAX_CONTENT_BYTES / 3) * 4
+
+/** The schema pattern of a base64 field; decodeContent then checks it is canonical. */
+export const BASE64_PATTERN = '^[A-Za-z0-9+/]*={0,2}$'
 
 /**
  * Body limit for PUT /messages: a full batch of maximum-size envelopes plus
@@ -30,7 +36,7 @@ const MAX_CONTENT_CHARS = Math.ceil(MAX_CONTENT_BYTES / 3) * 4
 export const MESSAGES_BODY_LIMIT = MAX_BATCH_MESSAGES * (MAX_CONTENT_CHARS + 1024) + 64 * 1024
 
 /** Largest destinationRegistrationId accepted: devices.registration_id is a Postgres integer. */
-const MAX_REGISTRATION_ID = 2_147_483_647
+export const MAX_REGISTRATION_ID = 2_147_483_647
 
 /** What the message routes need from the composition root. */
 export interface MessageRouteDeps {
@@ -62,18 +68,19 @@ export const GUID_PATTERN = ACI_PATTERN
 const deviceList = { type: 'array', items: { type: 'integer' } } as const
 
 /** A field that failed post-schema validation; its message names the field and index, never its value. */
-class EnvelopeFieldError extends Error {}
+export class EnvelopeFieldError extends Error {}
 
 /**
- * Decode one envelope's content. The bytes stay opaque: only their length and
- * that the base64 is canonical are checked (Buffer.from silently drops stray
- * trailing characters, so the value must round-trip, padding aside).
+ * Decode one base64 field (an envelope's content; MSGR-6.1's group
+ * stateCiphertext with its own maxBytes). The bytes stay opaque: only their
+ * length and that the base64 is canonical are checked (Buffer.from silently
+ * drops stray trailing characters, so the value must round-trip, padding aside).
  */
-function decodeContent(value: string, field: string): Buffer {
+export function decodeContent(value: string, field: string, maxBytes: number = MAX_CONTENT_BYTES): Buffer {
   const buf = Buffer.from(value, 'base64')
   const canonical = buf.toString('base64').replace(/=+$/, '') === value.replace(/=+$/, '')
   if (!canonical || buf.length === 0) throw new EnvelopeFieldError(`${field} must be non-empty base64`)
-  if (buf.length > MAX_CONTENT_BYTES) throw new EnvelopeFieldError(`${field} must decode to at most ${MAX_CONTENT_BYTES} bytes`)
+  if (buf.length > maxBytes) throw new EnvelopeFieldError(`${field} must decode to at most ${maxBytes} bytes`)
   return buf
 }
 
@@ -134,7 +141,7 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
                   destinationDeviceId: { type: 'integer', minimum: 1, maximum: MAX_DEVICE_ID },
                   destinationRegistrationId: { type: 'integer', minimum: 0, maximum: MAX_REGISTRATION_ID },
                   type: { type: 'string', enum: [...ENVELOPE_TYPES] },
-                  content: { type: 'string', minLength: 1, maxLength: MAX_CONTENT_CHARS, pattern: '^[A-Za-z0-9+/]*={0,2}$' },
+                  content: { type: 'string', minLength: 1, maxLength: MAX_CONTENT_CHARS, pattern: BASE64_PATTERN },
                 },
               },
             },

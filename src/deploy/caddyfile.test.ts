@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { GROUP_MESSAGES_BODY_LIMIT } from '../groups/routes.js'
 import { MESSAGES_BODY_LIMIT } from '../messages/routes.js'
 import { parseCaddyfile, readRepoFile } from '../testing/deploy-artifacts.js'
 import type { CaddyDirective } from '../testing/deploy-artifacts.js'
@@ -96,11 +97,15 @@ describe('deploy/Caddyfile', () => {
     expect(maxSize(fallback[0] as CaddyDirective)).toBe(1 * MiB)
   })
 
-  it('raises the limit only for the message-batch path, and only to just above the server\'s own bound (MSGR-1.6)', () => {
+  it('raises the limit only for the two batch paths, and only to just above each server bound (MSGR-1.6, MSGR-6.1)', () => {
     const scoped = find(site().block, 'handle').filter((h) => h.args.length > 0)
-    expect(scoped.map((h) => h.args)).toEqual([['/v1/messages/*']])
-    const limit = maxSize(scoped[0] as CaddyDirective)
-    expect(limit).toBeGreaterThanOrEqual(MESSAGES_BODY_LIMIT)
-    expect(limit).toBeLessThan(MESSAGES_BODY_LIMIT + MiB)
+    expect(scoped.map((h) => h.args)).toEqual([['/v1/messages/*'], ['/v1/groups/*']])
+    const bounds = [MESSAGES_BODY_LIMIT, GROUP_MESSAGES_BODY_LIMIT]
+    scoped.forEach((handle, i) => {
+      const bound = bounds[i] ?? 0
+      const limit = maxSize(handle)
+      expect(limit).toBeGreaterThanOrEqual(bound)
+      expect(limit).toBeLessThan(bound + MiB)
+    })
   })
 })
