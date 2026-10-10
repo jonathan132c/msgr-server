@@ -275,7 +275,9 @@ export class MessageStore {
    * device is not expected: addressing it counts as an extra device.
    *
    * When the recipient has blocked the sender (MSGR-2.5) a batch that passes
-   * every check is 'blocked': nothing is inserted and nothing is trimmed.
+   * every check is 'blocked': nothing is inserted and nothing is trimmed. The
+   * insert and trim still run and are rolled back (MSGR-11.5), so the
+   * database work, and with it the timing, matches a stored batch.
    */
   async storeBatch(batch: MessageBatch): Promise<StoreBatchResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -315,33 +317,56 @@ export class MessageStore {
       // probe before them would answer 200 to a wrong device set, which is
       // itself the tell. The device set this still reveals is public through
       // GET /v1/keys anyway. Read under the mailbox lock already held, taking
-      // no lock of its own. Remaining tell: the skipped INSERT makes a blocked
-      // PUT a little faster; masking latency is out of this ticket's scope.
-      if (!ownAci) {
-        const { rows: blocked } = await tx.query(
-          'SELECT 1 FROM blocks WHERE blocker_aci = $1 AND blocked_aci = $2',
-          [batch.destinationAci, batch.sourceAci],
-        )
-        if (blocked.length > 0) return { kind: 'blocked' }
+      // no lock of its own.
+      const blocked = !ownAci && (await tx.query(
+        'SELECT 1 FROM blocks WHERE blocker_aci = $1 AND blocked_aci = $2',
+        [batch.destinationAci, batch.sourceAci],
+      )).rows.length > 0
+
+      if (blocked) {
+        // MSGR-11.5: a blocked batch does the same INSERT and MAILBOX_CAP trim
+        // a stored one does, inside a savepoint it then rolls back, so the
+        // database work — the part of the latency that grows with batch size
+        // and the recipient's backlog — matches and timing does not reveal
+        // the block. Nothing written survives the rollback, so nothing is
+        // stored or trimmed, and the route still notifies and logs nothing.
+        await tx.query('SAVEPOINT blocked_batch')
+        await this.writeBatch(tx, batch, submitted)
+        await tx.query('ROLLBACK TO SAVEPOINT blocked_batch')
+        return { kind: 'blocked' }
       }
 
-      const rows = batch.messages.map((m) => ({
-        guid: randomUUID(),
-        destinationAci: batch.destinationAci,
-        destinationDeviceId: m.destinationDeviceId,
-        type: m.type,
-        content: m.content,
-      }))
-      await insertEnvelopes(
-        tx,
-        { sourceAci: batch.sourceAci, sourceDeviceId: batch.sourceDeviceId, clientTimestamp: batch.clientTimestamp, groupId: null },
-        rows,
-      )
-      const guids = rows.map((row) => row.guid)
-      const trimmed = await trimMailboxes(tx, [...submitted].map((deviceId) => ({ aci: batch.destinationAci, deviceId })))
-      const dropped = trimmed.map((row) => ({ destinationDeviceId: row.deviceId, dropped: row.dropped }))
+      const { guids, dropped } = await this.writeBatch(tx, batch, submitted)
       return { kind: 'stored', guids, dropped }
     })
+  }
+
+  /**
+   * Insert every envelope of an already-checked batch in one INSERT and trim
+   * each addressed device back to MAILBOX_CAP, oldest first, on tx. Shared by
+   * the stored path and the blocked path's rolled-back savepoint (MSGR-11.5).
+   */
+  private async writeBatch(
+    tx: PoolClient,
+    batch: MessageBatch,
+    submitted: ReadonlySet<number>,
+  ): Promise<{ guids: string[], dropped: DroppedCount[] }> {
+    const rows = batch.messages.map((m) => ({
+      guid: randomUUID(),
+      destinationAci: batch.destinationAci,
+      destinationDeviceId: m.destinationDeviceId,
+      type: m.type,
+      content: m.content,
+    }))
+    await insertEnvelopes(
+      tx,
+      { sourceAci: batch.sourceAci, sourceDeviceId: batch.sourceDeviceId, clientTimestamp: batch.clientTimestamp, groupId: null },
+      rows,
+    )
+    const guids = rows.map((row) => row.guid)
+    const trimmed = await trimMailboxes(tx, [...submitted].map((deviceId) => ({ aci: batch.destinationAci, deviceId })))
+    const dropped = trimmed.map((row) => ({ destinationDeviceId: row.deviceId, dropped: row.dropped }))
+    return { guids, dropped }
   }
 
   /**

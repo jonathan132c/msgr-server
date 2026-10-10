@@ -206,6 +206,8 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
           // so nothing is notified (no WebSocket drain, no push wake) and
           // nothing is logged; the reply must stay byte-identical to the
           // 'stored' reply below, or the sender could detect the block.
+          // storeBatch ran (and rolled back) the same INSERT and trim, so the
+          // database share of the latency matches too (MSGR-11.5).
           return reply.status(200).send({})
         case 'stored':
           // Counts and device ids only: an envelope's content never reaches a log line.

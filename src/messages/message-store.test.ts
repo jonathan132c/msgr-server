@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runMigrations } from '../db/migrate.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
 import { ENVELOPE_TYPE_CODES, ENVELOPE_TYPES, envelopeTypeOf } from './envelope-type.js'
-import { MessageStore } from './message-store.js'
+import { MAILBOX_CAP, MessageStore } from './message-store.js'
 import type { MessageBatch, OutgoingEnvelope } from './message-store.js'
 
 const DB_SUITE = 'message store (database: MSGR_TEST_DATABASE_URL)'
@@ -123,6 +123,57 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await rows(recipient)).toBe(1)
     // The block runs one way only: the recipient can still write to the sender.
     expect((await store.storeBatch(to(sender, recipient, [out(1, 1)]))).kind).toBe('stored')
+  })
+
+  it('MSGR-11.5: a blocked batch runs the same INSERT and trim as a stored one, then rolls both back', async () => {
+    const sender = await account({ 1: 1 })
+    const other = await account({ 1: 2 })
+    const recipient = await account({ 1: 10 })
+    // A full mailbox, so the trim inside the savepoint really deletes the oldest envelope.
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
+                             type, content, client_timestamp, server_timestamp, expires_at)
+       SELECT gen_random_uuid(), $1, 1, $2, 1, $3, '\\x00'::bytea, 1, now() - make_interval(secs => i), now() + interval '1 day'
+       FROM generate_series(1, $4::int) AS i`,
+      [recipient, other, ENVELOPE_TYPE_CODES.ciphertext, MAILBOX_CAP],
+    )
+    const oldest = async (): Promise<string | undefined> => (await pool.query<{ guid: string }>(
+      'SELECT guid FROM messages WHERE destination_aci = $1 ORDER BY server_timestamp, guid LIMIT 1',
+      [recipient],
+    )).rows[0]?.guid
+    const before = await oldest()
+    await pool.query('INSERT INTO blocks (blocker_aci, blocked_aci) VALUES ($1, $2)', [recipient, sender])
+
+    // A dedicated pool whose every client records its SQL text, so the test reads the statements storeBatch issued.
+    const sql: string[] = []
+    const recording = scratchPool(schema)
+    recording.on('connect', (client) => {
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown
+      ;(client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
+        const text = args[0]
+        sql.push(typeof text === 'string' ? text : (text as { text: string }).text)
+        return query(...args)
+      }
+    })
+    try {
+      expect(await new MessageStore(recording).storeBatch(to(recipient, sender, [out(1, 10)]))).toEqual({ kind: 'blocked' })
+    } finally {
+      await recording.end()
+    }
+
+    const at = (needle: string): number => sql.findIndex((text) => text.includes(needle))
+    const savepoint = at('SAVEPOINT blocked_batch')
+    const insert = at('INSERT INTO messages')
+    const trim = at('DELETE FROM messages m USING ranked')
+    const rollback = at('ROLLBACK TO SAVEPOINT blocked_batch')
+    expect(savepoint).toBeGreaterThanOrEqual(0)
+    expect([savepoint < insert, insert < trim, trim < rollback]).toEqual([true, true, true])
+    expect(sql.slice(rollback + 1).some((text) => text.includes('INSERT') || text.includes('DELETE'))).toBe(false)
+    // Rolled back: the backlog is exactly as it was, oldest envelope included, and the sender's envelope is gone.
+    expect(await rows(recipient)).toBe(MAILBOX_CAP)
+    expect(await oldest()).toBe(before)
+    const { rows: fromSender } = await pool.query('SELECT 1 FROM messages WHERE source_aci = $1', [sender])
+    expect(fromSender).toHaveLength(0)
   })
 
   it('MSGR-2.5: a blocked sender still gets the same mismatch and stale answers as an unblocked one', async () => {
