@@ -164,7 +164,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const at = (needle: string): number => sql.findIndex((text) => text.includes(needle))
     const savepoint = at('SAVEPOINT blocked_batch')
     const insert = at('INSERT INTO messages')
-    const trim = at('DELETE FROM messages m USING ranked')
+    const trim = at('DELETE FROM messages m USING excess')
     const rollback = at('ROLLBACK TO SAVEPOINT blocked_batch')
     expect(savepoint).toBeGreaterThanOrEqual(0)
     expect([savepoint < insert, insert < trim, trim < rollback]).toEqual([true, true, true])
