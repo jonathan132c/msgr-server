@@ -11,17 +11,37 @@ export const MESSAGE_TTL_DAYS = 30
 export const MAILBOX_CAP = 10_000
 
 /**
- * pg_advisory_xact_lock class for one recipient account's mailbox (key:
- * hashtext(aci)), beside session-store's 7_340_101/7_340_102, account-store's
- * 7_340_103, key-store's 7_340_104 and device-store's 7_340_106. A 1:1 batch
- * takes one; a group batch (MSGR-6.1, src/groups/group-store.ts) first reads
- * the group and its roster unlocked, then takes one per addressed account that
- * is an active roster member (never one the request body alone names), in
- * ascending key order, before any row lock. No other
- * advisory class is ever held alongside it, and every holder of several takes
- * them in the same order, so it cannot deadlock against itself or the others.
+ * pg_advisory_xact_lock class for recipient mailboxes, beside session-store's
+ * 7_340_101/7_340_102, account-store's 7_340_103, key-store's 7_340_104 and
+ * device-store's 7_340_106. The key is bucketed: mailboxLockKey(aci) maps an
+ * aci to one of MAILBOX_LOCK_BUCKETS keys, so a transaction holds at most
+ * MAILBOX_LOCK_BUCKETS locks of this class. Advisory locks share Postgres'
+ * lock table with row/relation locks (about max_locks_per_transaction x
+ * max_connections entries, 6,400 on stock settings), so one lock per member of
+ * a 1,000-member group would let a few concurrent group sends exhaust it and
+ * fail every lock request on the database with "out of shared memory".
+ * Two acis in one bucket merely serialize; mutual exclusion per mailbox holds.
+ * A 1:1 batch takes one; a group batch (MSGR-6.1, src/groups/group-store.ts)
+ * first reads the group and its roster unlocked, then takes the distinct
+ * buckets of the addressed accounts that are active roster members (never one
+ * the request body alone names), in ascending key order, before any row lock.
+ * No other advisory class is ever held alongside it, and every holder of
+ * several takes them in the same order, so it cannot deadlock against itself
+ * or the others.
  */
 export const LOCK_CLASS_MAILBOX = 7_340_105
+
+/** Mailbox advisory lock buckets (a power of 2): the most LOCK_CLASS_MAILBOX locks one transaction holds. */
+export const MAILBOX_LOCK_BUCKETS = 64
+
+/**
+ * SQL for the LOCK_CLASS_MAILBOX key of the aci expression `aci` (text):
+ * hashtext masked to [0, MAILBOX_LOCK_BUCKETS). The one definition every
+ * holder uses, so a 1:1 send and a group send to one mailbox always collide.
+ */
+export function mailboxLockKey(aci: string): string {
+  return `(hashtext(${aci}) & ${MAILBOX_LOCK_BUCKETS - 1})`
+}
 
 /** One envelope of a batch, already validated (decoded content, known type code, unique device). */
 export interface OutgoingEnvelope {
@@ -109,19 +129,25 @@ export async function insertEnvelopes(tx: PoolClient, origin: EnvelopeOrigin, ro
  * Trim each listed mailbox back to MAILBOX_CAP, oldest first. Per mailbox, so
  * one device's backlog never evicts another's mail; the newest rows (the batch
  * just inserted) rank first, so only older envelopes go. Sorted by (aci, deviceId).
+ * Each mailbox is probed on messages_destination_idx, newest first, skipping
+ * MAILBOX_CAP rows: cost is bounded by the cap per mailbox, never by the whole
+ * backlog, and a mailbox at or under the cap yields nothing to delete.
  */
 export async function trimMailboxes(tx: PoolClient, mailboxes: readonly MailboxAddress[]): Promise<MailboxTrim[]> {
   const { rows } = await tx.query<{ destination_aci: string, destination_device_id: number, dropped: number }>(
     `WITH target AS (
        SELECT DISTINCT a, d FROM unnest($1::uuid[], $2::smallint[]) AS t (a, d)
-     ), ranked AS (
-       SELECT m.guid,
-              row_number() OVER (PARTITION BY m.destination_aci, m.destination_device_id
-                                 ORDER BY m.server_timestamp DESC, m.guid DESC) AS rn
-       FROM messages m JOIN target ON m.destination_aci = target.a AND m.destination_device_id = target.d
+     ), excess AS (
+       SELECT x.guid
+       FROM target t CROSS JOIN LATERAL (
+         SELECT m.guid FROM messages m
+         WHERE m.destination_aci = t.a AND m.destination_device_id = t.d
+         ORDER BY m.server_timestamp DESC, m.guid DESC
+         OFFSET $3
+       ) AS x
      ), gone AS (
-       DELETE FROM messages m USING ranked r
-       WHERE m.guid = r.guid AND r.rn > $3
+       DELETE FROM messages m USING excess e
+       WHERE m.guid = e.guid
        RETURNING m.destination_aci, m.destination_device_id
      )
      SELECT destination_aci, destination_device_id, count(*)::int AS dropped FROM gone
@@ -253,7 +279,7 @@ export class MessageStore {
    */
   async storeBatch(batch: MessageBatch): Promise<StoreBatchResult> {
     return withTransaction(this.pool, async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_MAILBOX, batch.destinationAci])
+      await tx.query(`SELECT pg_advisory_xact_lock($1, ${mailboxLockKey('$2::text')})`, [LOCK_CLASS_MAILBOX, batch.destinationAci])
 
       // FOR SHARE on the account and its devices, in that order — the order
       // re-registration takes them in (accounts FOR UPDATE, then DELETE devices,

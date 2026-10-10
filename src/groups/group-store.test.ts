@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { AccountStore } from '../accounts/account-store.js'
 import { runMigrations } from '../db/migrate.js'
 import { ENVELOPE_TYPE_CODES } from '../messages/envelope-type.js'
-import { LOCK_CLASS_MAILBOX } from '../messages/message-store.js'
+import { LOCK_CLASS_MAILBOX, MAILBOX_LOCK_BUCKETS, mailboxLockKey } from '../messages/message-store.js'
 import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { GroupStore, MAX_GROUP_ENVELOPES, MAX_GROUP_MEMBERS } from './group-store.js'
 import type { GroupBatch, GroupMember, GroupPermissions } from './group-store.js'
@@ -85,13 +85,30 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   async function holdMailboxLock(aci: string): Promise<() => Promise<void>> {
     const client = await pool.connect()
     await client.query('BEGIN')
-    await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_CLASS_MAILBOX, aci])
+    await client.query(`SELECT pg_advisory_xact_lock($1, ${mailboxLockKey('$2::text')})`, [LOCK_CLASS_MAILBOX, aci])
     return async () => {
       try {
         await client.query('ROLLBACK')
       } finally {
         client.release()
       }
+    }
+  }
+
+  /**
+   * A fresh aci whose mailbox lock bucket differs from every one of `taken`'s,
+   * so holding its lock blocks only a send that wrongly locks it (buckets are
+   * shared: a random aci lands in a locked one 1 time in MAILBOX_LOCK_BUCKETS).
+   */
+  async function aciOutsideBuckets(taken: string[]): Promise<string> {
+    const keyOf = async (aci: string): Promise<number> => {
+      const { rows } = await pool.query<{ k: number }>(`SELECT ${mailboxLockKey('$1::text')} AS k`, [aci])
+      return rows[0]?.k ?? -1
+    }
+    const used = new Set(await Promise.all(taken.map(keyOf)))
+    for (;;) {
+      const aci = randomUUID()
+      if (!used.has(await keyOf(aci))) return aci
     }
   }
 
@@ -140,7 +157,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const a = await account()
     const b = await account()
     const g = await created(a, [{ aci: b, role: 'member' }])
-    const held = randomUUID()
+    const held = await aciOutsideBuckets([b])
     expect(await sendWhileLocked(held, () => groups.storeGroupBatch(batch(g, a, [[b, 1], [held, 1]]))))
       .toEqual({ kind: 'device-mismatch', missingDevices: [], extraDevices: [{ aci: held, deviceId: 1 }] })
     const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM messages')
@@ -212,6 +229,47 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       .toEqual({ kind: 'invalid', reason: 'the change leaves the group as it is' })
     const { rows } = await pool.query<{ revision: number }>('SELECT revision FROM groups WHERE id = $1', [g])
     expect(rows[0]?.revision).toBe(1)
+  })
+
+  it('a send to a large group holds at most MAILBOX_LOCK_BUCKETS mailbox advisory locks (bounded shared lock table use)', async () => {
+    const members = await Promise.all(Array.from({ length: 300 }, () => account()))
+    const [a] = members
+    if (a === undefined) throw new Error('no creator')
+    const g = await created(a, members.slice(1).map((aci) => ({ aci, role: 'member' as const })))
+    // Count this transaction's mailbox-class advisory locks right after the
+    // lock query, on the same connection, while they are all still held.
+    const held: number[] = []
+    const spyPool = {
+      connect: async () => {
+        const client = await pool.connect()
+        const query = client.query.bind(client) as (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }>
+        const release = client.release.bind(client)
+        Object.assign(client, {
+          query: async (text: string, values?: unknown[]) => {
+            const result = await query(text, values)
+            if (typeof text === 'string' && text.includes('pg_advisory_xact_lock')) {
+              const { rows } = await query(
+                `SELECT count(*)::int AS n FROM pg_locks
+                 WHERE locktype = 'advisory' AND classid = $1 AND pid = pg_backend_pid() AND granted`,
+                [LOCK_CLASS_MAILBOX],
+              )
+              held.push((rows[0] as { n: number }).n)
+            }
+            return result
+          },
+          release: (err?: Error | boolean) => {
+            Object.assign(client, { query, release })
+            release(err)
+          },
+        })
+        return client
+      },
+    } as unknown as Pool
+    const result = await new GroupStore(spyPool).storeGroupBatch(batch(g, a, members.slice(1).map((aci) => [aci, 1])))
+    expect(result.kind).toBe('stored')
+    expect(held.length).toBeGreaterThan(0)
+    expect(Math.max(...held)).toBeGreaterThan(0)
+    expect(Math.max(...held)).toBeLessThanOrEqual(MAILBOX_LOCK_BUCKETS)
   })
 
   it('two group sends over overlapping rosters, many at once, all settle without a deadlock', async () => {
