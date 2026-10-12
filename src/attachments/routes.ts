@@ -52,6 +52,8 @@ function storeUnavailable(request: FastifyRequest, reply: FastifyReply): Fastify
 export function registerAttachmentRoutes(scope: FastifyInstance, deps: AttachmentRouteDeps): void {
   // Both keyed per calling ACCOUNT, not per device: a linked device must not multiply the budget.
   // evictLiveKeys false: a per-account cap must not drop a live window under load (MSGR-11.2-SERVER).
+  // A 1-hour window keeps every recent uploader live; past MAX_TRACKED_BUCKETS a new account still costs
+  // O(1), since making room stops at the first live key instead of rescanning the map (MSGR-11.6-SERVER).
   const hourly = new SlidingWindowLimiter(ATTACHMENT_UPLOADS_PER_HOUR, deps.now, UPLOAD_RATE_WINDOW_MS, { evictLiveKeys: false })
   const daily = new DailyBudgets(ATTACHMENT_UPLOAD_BYTES_PER_DAY, deps.now)
 

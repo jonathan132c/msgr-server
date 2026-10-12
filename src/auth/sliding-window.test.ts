@@ -137,6 +137,28 @@ describe('SlidingWindowLimiter', () => {
     expect(limiter.take('live-0').allowed).toBe(true)
   })
 
+  it('past the cap with every key live on a 1-hour window, a new key never scans the tracked map (MSGR-11.6-SERVER)', () => {
+    // The attachment limiter's exact shape (src/attachments/routes.ts): 100/hour, per account,
+    // evictLiveKeys false. MSGR-5.1-SERVER review: once >100k accounts uploaded inside the hour,
+    // the old prune() re-scanned the whole map on EVERY new uploader and freed nothing. Making
+    // room must stop at the first live key instead of iterating the map.
+    const clock = fakeClock()
+    const hourMs = 3_600_000
+    const limiter = new SlidingWindowLimiter(100, clock.now, hourMs, { evictLiveKeys: false })
+    for (let i = 0; i < MAX_TRACKED_BUCKETS; i += 1) limiter.take(`acct-${i}`)
+    clock.advance(hourMs - 1)
+    const tracked = (limiter as unknown as { entries: Map<string, unknown> }).entries
+    const scan = (): never => { throw new Error('a new key scanned the tracked map') }
+    for (const name of ['entries', 'keys', 'values', 'forEach'] as const) {
+      Object.defineProperty(tracked, name, { value: scan })
+    }
+    Object.defineProperty(tracked, Symbol.iterator, { value: scan })
+    for (let i = 0; i < 1_000; i += 1) expect(limiter.take(`newcomer-${i}`).allowed).toBe(true)
+    // Every live window survived (no eviction for a per-account cap) and the newcomers were added.
+    expect(limiter.size).toBe(MAX_TRACKED_BUCKETS + 1_000)
+    expect(limiter.take('acct-0').allowed).toBe(true)
+  })
+
   it('with evictLiveKeys false, keeps every live key past the cap but still sweeps stale ones (MSGR-11.2-SERVER review)', () => {
     const clock = fakeClock()
     const limiter = new SlidingWindowLimiter(1, clock.now, SLIDING_WINDOW_MS, { evictLiveKeys: false })
