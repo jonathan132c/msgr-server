@@ -30,7 +30,11 @@ interface Entry {
  * MSGR-2.3-SERVER's "a third discovery request within a minute is 429" needs
  * an exact window. Each key keeps only its last `limit` timestamps, so memory
  * is O(keys x limit) — meant for small limits like discovery's 2/min, and
- * still fine at MSGR-5.1-SERVER's 100 attachment uploads per hour. The
+ * still fine at MSGR-5.1-SERVER's 100 attachment uploads per hour. A long
+ * window keeps most keys live, so making room past the cap frees little; that
+ * is why it stops at the first live key rather than scanning the map (see
+ * below), and a new key costs O(1) amortized however many keys are live
+ * (MSGR-11.6-SERVER, answering the MSGR-5.1-SERVER review). The
  * clock is injectable so tests drive time instead of sleeping. Per-process
  * state: it resets on restart and is not shared across instances (the same
  * caveat as TokenBuckets).

@@ -52,6 +52,16 @@ export interface AttachmentSweep {
  * Run sweepExpiredAttachmentsOnce every intervalMs. The timer is unref()'d so
  * it never keeps the process (or a test worker) alive, and a failed sweep is
  * logged rather than thrown: the next tick retries the same rows.
+ *
+ * A tick that arrives while the previous sweep is still in flight is skipped
+ * (one warn line), never run alongside it (ticket MSGR-11.6-SERVER). Deletes
+ * are serial, so a sweep against a hung store can outlast the interval (500
+ * deletes x the 10 s object-store request timeout); an overlapping sweep's
+ * oldest-first expiredIds would re-read the batch still being deleted and send
+ * the same DELETEs again. Skipping loses nothing: the running sweep keeps
+ * looping while full batches succeed, and the next free tick takes the rest.
+ * The guard is released whether the sweep resolves or rejects, so one failed
+ * sweep never wedges the ones after it.
  */
 export function startAttachmentSweep(
   pool: Pool,
@@ -59,13 +69,23 @@ export function startAttachmentSweep(
   intervalMs: number,
   logger: FastifyBaseLogger,
 ): AttachmentSweep {
+  let running = false
   const timer = setInterval(() => {
-    sweepExpiredAttachmentsOnce(pool, objects, logger).then(
-      (deleted) => {
-        if (deleted > 0) logger.info({ deleted }, 'swept expired attachments')
-      },
-      (err: unknown) => logger.error({ err }, 'attachment sweep failed'),
-    )
+    if (running) {
+      logger.warn({ intervalMs }, 'attachment sweep still running; skipping tick')
+      return
+    }
+    running = true
+    sweepExpiredAttachmentsOnce(pool, objects, logger)
+      .then(
+        (deleted) => {
+          if (deleted > 0) logger.info({ deleted }, 'swept expired attachments')
+        },
+        (err: unknown) => logger.error({ err }, 'attachment sweep failed'),
+      )
+      .finally(() => {
+        running = false
+      })
   }, intervalMs)
   timer.unref()
   return { stop: () => clearInterval(timer) }

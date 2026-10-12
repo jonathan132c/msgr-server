@@ -67,6 +67,79 @@ describe('startAttachmentSweep', () => {
     }
   })
 
+  it('skips a tick while a sweep is still in flight (MSGR-11.6-SERVER)', async () => {
+    const id = randomUUID()
+    let selects = 0
+    let secondSelect!: () => void
+    const secondSelectSeen = new Promise<void>((resolve) => {
+      secondSelect = resolve
+    })
+    const fakePool = {
+      query: async (sql: string) => {
+        if (sql.startsWith('SELECT id FROM attachments')) {
+          selects += 1
+          if (selects === 2) secondSelect()
+          return selects === 1 ? { rows: [{ id }], rowCount: 1 } : { rows: [], rowCount: 0 }
+        }
+        return { rows: [], rowCount: 0 }
+      },
+    } as unknown as Pool
+    let deletes = 0
+    let firstDelete!: () => void
+    const firstDeleteSeen = new Promise<void>((resolve) => {
+      firstDelete = resolve
+    })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const capture = new LogCapture()
+    app = buildApp(testConfig(), { logStream: capture })
+    const sweep = startAttachmentSweep(fakePool, {
+      deleteObject: async () => {
+        deletes += 1
+        firstDelete()
+        await held
+      },
+    }, 5, app.log)
+    try {
+      await Promise.race([firstDeleteSeen, timeout('first object delete never started')])
+      // Later ticks fire while the delete is held open: each must be skipped, not run alongside.
+      await capture.waitFor('skip line', (l) => l['msg'] === 'attachment sweep still running; skipping tick')
+      expect(selects).toBe(1)
+      expect(deletes).toBe(1)
+      // Once the sweep finishes, the guard is released and a later tick sweeps again.
+      release()
+      await Promise.race([secondSelectSeen, timeout('no sweep after the in-flight one finished')])
+      expect(deletes).toBe(1)
+    } finally {
+      release()
+      sweep.stop()
+    }
+  })
+
+  it('a failed sweep releases the guard so the next tick retries (MSGR-11.6-SERVER)', async () => {
+    let calls = 0
+    let retried!: () => void
+    const retriedSeen = new Promise<void>((resolve) => {
+      retried = resolve
+    })
+    const failingPool = {
+      query: async () => {
+        calls += 1
+        if (calls === 2) retried()
+        return Promise.reject(new Error('db down'))
+      },
+    } as unknown as Pool
+    app = buildApp(testConfig(), { logStream: new LogCapture() })
+    const sweep = startAttachmentSweep(failingPool, { deleteObject: async () => undefined }, 5, app.log)
+    try {
+      await Promise.race([retriedSeen, timeout('a failed sweep never let the next tick run')])
+    } finally {
+      sweep.stop()
+    }
+  })
+
   it('keeps the row of an object whose delete failed, logging the attachment id', async () => {
     const id = randomUUID()
     const removed: unknown[] = []
