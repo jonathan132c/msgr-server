@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../db/pool.js'
 import { MAX_DEVICES } from '../devices/device-store.js'
-import { LOCK_CLASS_MAILBOX, insertEnvelopes, mailboxLockKey, trimMailboxes } from '../messages/message-store.js'
+import { insertEnvelopes, lockMailboxes, trimMailboxes } from '../messages/message-store.js'
 import type { EnvelopeRow, MailboxAddress, MailboxTrim } from '../messages/message-store.js'
 
 // Groups (MSGR-6.1-SERVER). The relay holds a roster of acis with roles, four
@@ -17,10 +17,11 @@ import type { EnvelopeRow, MailboxAddress, MailboxTrim } from '../messages/messa
 //   only for acis not yet on that group's roster, accounts FOR SHARE.
 // - create: accounts FOR SHARE (no group row exists yet to lock).
 // - group send: an unlocked groups/roster read (404/403 answered there, before
-//   any lock), then mailbox advisory locks (LOCK_CLASS_MAILBOX, bucketed: at
-//   most MAILBOX_LOCK_BUCKETS per transaction, so a full group cannot exhaust
-//   Postgres' shared lock table) only for the buckets of the addressed acis
-//   that are active roster members, in ascending key order,
+//   any lock), then the mailbox lock slot rows (lockMailboxes,
+//   MAILBOX_LOCK_SLOTS: row locks, so a full group needs no shared lock table
+//   entry per member) only for the addressed acis that are active roster
+//   members, ascending, FOR UPDATE: a send of any size waits only for 1:1
+//   sends to its own members' mailboxes (MSGR-11.11),
 //   then the groups row FOR SHARE, then the members' devices FOR SHARE. It
 //   never locks accounts, and never locks a mailbox the request body names
 //   but the roster does not.
@@ -510,23 +511,17 @@ export class GroupStore {
       if (!satisfies(preRoster.get(batch.sourceAci), preLevel)) return { kind: 'forbidden' }
 
       // Mailbox locks only for addressed acis that are active roster members,
-      // one per distinct bucket (at most MAILBOX_LOCK_BUCKETS however large
-      // the group), ascending, before any row lock (see
-      // LOCK_CLASS_MAILBOX). The ORDER BY sorts before the volatile lock call
-      // runs (Postgres evaluates volatile output expressions after the sort),
-      // so the locks are taken in key order. An addressed aci off the roster
-      // is never locked; the locked re-check reports it as an extra device.
+      // before any other row lock (see MAILBOX_LOCK_SLOTS): one slot row per
+      // member however large the group, so a large group send never holds
+      // the lock of an unrelated mailbox beyond a rare slot collision. An
+      // addressed aci off the roster is never locked; the locked re-check
+      // reports it as an extra device.
       const addressed = [...new Set(batch.messages.map((m) => m.destinationAci))]
       const lockAcis = addressed.filter((aci) => {
         const role = preRoster.get(aci)
         return role !== undefined && role !== 'pending'
       })
-      await tx.query(
-        `SELECT k, pg_advisory_xact_lock($1, k)
-         FROM (SELECT DISTINCT ${mailboxLockKey('a')} AS k FROM unnest($2::text[]) AS t (a)) AS keys
-         ORDER BY k`,
-        [LOCK_CLASS_MAILBOX, lockAcis],
-      )
+      await lockMailboxes(tx, lockAcis)
       const locked = new Set(lockAcis)
 
       // The authoritative check, under the group row lock.
