@@ -43,4 +43,16 @@ describe('MailboxNotifier', () => {
     expect(reached).toBe(true)
     expect(errors).toHaveLength(1)
   })
+
+  it('hands every-device listeners the wake kind, ordinary by default, and per-device listeners still nothing (MSGR-8.1)', () => {
+    const notifier = new MailboxNotifier()
+    const device: unknown[][] = []
+    const all: unknown[][] = []
+    notifier.subscribe(ACI, 1, (...args: unknown[]) => device.push(args))
+    notifier.subscribeAll((...args: unknown[]) => all.push(args))
+    notifier.notify(ACI, 1)
+    notifier.notify(ACI, 1, () => undefined, 'call-offer')
+    expect(all).toEqual([[ACI, 1, 'ordinary'], [ACI, 1, 'call-offer']])
+    expect(device).toEqual([[], []])
+  })
 })

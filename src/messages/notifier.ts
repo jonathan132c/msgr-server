@@ -1,8 +1,20 @@
 /** Called with no payload: a listener re-reads the mailbox, so nothing about the envelope travels here. */
 export type MailboxListener = () => void
 
-/** Told which device got mail, and nothing else; push wake (MSGR-1.8) needs the address because an offline device has no per-device listener. */
-export type MailboxAddressListener = (aci: string, deviceId: number) => void
+/**
+ * Which wake a stored envelope asks for (MSGR-8.1-SERVER). The only
+ * envelope-derived bit that ever leaves the route, and the sender declares it
+ * (the `callOffer` flag on PUT /v1/messages): the server cannot read the
+ * ciphertext, so it never infers a call offer on its own.
+ */
+export type WakeKind = 'ordinary' | 'call-offer'
+
+/**
+ * Told which device got mail and which wake it asks for, and nothing else;
+ * push wake (MSGR-1.8) needs the address because an offline device has no
+ * per-device listener, and the kind (MSGR-8.1) to send a call offer as a VoIP push.
+ */
+export type MailboxAddressListener = (aci: string, deviceId: number, kind: WakeKind) => void
 
 /**
  * The in-process "new mail for this device" signal. PUT /v1/messages fires it
@@ -46,9 +58,16 @@ export class MailboxNotifier {
   /**
    * Tell one device's listeners that its mailbox has new envelopes. A throwing
    * listener must not stop the others or fail the sender's already-committed
-   * request, so each call is isolated and the error handed to onError.
+   * request, so each call is isolated and the error handed to onError. The
+   * kind reaches only the every-device (push wake) listeners: a live socket
+   * drains the mailbox the same way whatever the envelope is.
    */
-  notify(aci: string, deviceId: number, onError: (err: unknown) => void = () => undefined): void {
+  notify(
+    aci: string,
+    deviceId: number,
+    onError: (err: unknown) => void = () => undefined,
+    kind: WakeKind = 'ordinary',
+  ): void {
     for (const listener of [...(this.listeners.get(mailboxKey(aci, deviceId)) ?? [])]) {
       try {
         listener()
@@ -58,7 +77,7 @@ export class MailboxNotifier {
     }
     for (const listener of [...this.everyDevice]) {
       try {
-        listener(aci, deviceId)
+        listener(aci, deviceId, kind)
       } catch (err) {
         onError(err)
       }

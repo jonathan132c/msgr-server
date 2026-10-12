@@ -14,6 +14,8 @@ import { UsernameStore } from '../accounts/username-store.js'
 import { AttachmentStore } from '../attachments/attachment-store.js'
 import { registerAttachmentRoutes } from '../attachments/routes.js'
 import { installDeviceAuth } from '../auth/device-auth.js'
+import { registerCallingRoutes } from '../calling/routes.js'
+import { TurnCredentialIssuer } from '../calling/turn.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
@@ -59,7 +61,8 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
  * whose signatures are bearer credentials for the object until they expire,
  * and (MSGR-5.1-SERVER) the presigned attachment download URL, for the same
- * reason (an attachment upload URL is already covered by uploadUrl).
+ * reason (an attachment upload URL is already covered by uploadUrl). An issued
+ * TURN credential (MSGR-8.1-SERVER) is covered by 'password'.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -223,7 +226,7 @@ export const errorEnvelopeSchema = {
  * route (the registration lock, PUT /v1/keys, GET /v1/keys/count,
  * GET /v1/keys/:aci/:deviceId, PUT /v1/messages/:aci, GET /v1/messages,
  * DELETE /v1/messages/:guid, the /v1/accounts/username routes, POST/DELETE
- * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push,
+ * /v1/accounts/username/link, PUT/DELETE /v1/accounts/push, GET /v1/calling/turn,
  * PUT /v1/accounts/discoverability, the /v1/discovery routes, PUT /v1/profile,
  * GET /v1/profile/:aci, POST /v1/profile/avatar/upload-url,
  * POST /v1/attachments/upload-url, GET /v1/attachments/:attachmentId/download-url,
@@ -401,6 +404,8 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       ...(debounceMs === undefined ? {} : { debounceMs }),
     })
     waker.start()
+    // MSGR-8.1-SERVER: undefined without TURN_*, and GET /v1/calling/turn then answers 503.
+    const turn = config.turn === undefined ? undefined : new TurnCredentialIssuer(config.turn, now ?? Date.now)
     // preClose, not onClose: onClose hooks run in reverse registration order, so
     // main.ts's pool.end() would run before an onClose hook added here. Stopping
     // first and letting in-flight wakes settle means none queries a closed pool.
@@ -409,6 +414,8 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       await waker.idle()
       senders.apns.close?.()
       senders.fcm.close?.()
+      // Shares the apns sender's transport (MSGR-8.1), whose close is idempotent.
+      senders['apns-voip'].close?.()
     })
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
@@ -420,6 +427,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       scope.addHook('preHandler', limits.perAccount)
       registerAccountRoutes(scope, { accounts, connections, objects })
       registerPushRoutes(scope, { tokens: pushTokens })
+      registerCallingRoutes(scope, { turn })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
         bundleFetchPerMin: config.bundleFetchPerMin,

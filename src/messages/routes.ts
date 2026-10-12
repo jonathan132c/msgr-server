@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { MAX_DEVICE_ID, authenticatedDevice } from '../auth/device-auth.js'
 import { API_PREFIX, envelopeError, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
-import { ENVELOPE_TYPES, ENVELOPE_TYPE_CODES } from './envelope-type.js'
+import { ENVELOPE_CALL, ENVELOPE_TYPES, ENVELOPE_TYPE_CODES } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
 import type { DeliveryMetrics } from '../metrics/registry.js'
 import { MAILBOX_CAP, deliveredEnvelopeSchema } from './message-store.js'
 import type { MessageStore, OutgoingEnvelope } from './message-store.js'
-import type { MailboxNotifier } from './notifier.js'
+import type { MailboxNotifier, WakeKind } from './notifier.js'
 
 /** Fewest and most envelopes in one PUT /messages batch (ticket MSGR-1.6). */
 export const MAX_BATCH_MESSAGES = 50
@@ -52,6 +52,18 @@ interface WireEnvelope {
   destinationRegistrationId: number
   type: EnvelopeType
   content: string
+  /**
+   * MSGR-8.1-SERVER wire contract: true marks a `call` envelope that carries a
+   * call OFFER, the one call message that warrants a VoIP / high-priority wake.
+   * Offer, answer, ICE, hangup and busy all share the cleartext type `call`
+   * and the server cannot read the ciphertext, so the sender has to say so;
+   * MSGR-8.2-ANDROID and MSGR-8.3-IOS set it on the offer envelope only.
+   * Absent or false means the ordinary wake: a missed offer degrades to an
+   * ordinary wake, whereas an iOS VoIP push that never reports a CallKit call
+   * gets the app killed and its VoIP delivery revoked. It only drives the push
+   * decision and is never stored or redelivered.
+   */
+  callOffer?: boolean
 }
 
 interface SubmitBody {
@@ -84,6 +96,11 @@ export function decodeContent(value: string, field: string, maxBytes: number = M
   return buf
 }
 
+/** The wake one wire envelope asks for (MSGR-8.1): a call offer only when the sender flagged it. */
+export function wakeKindOf(message: { readonly callOffer?: boolean } | undefined): WakeKind {
+  return message?.callOffer === true ? 'call-offer' : 'ordinary'
+}
+
 function toEnvelopes(messages: readonly WireEnvelope[]): OutgoingEnvelope[] {
   const seen = new Set<number>()
   return messages.map((message, i) => {
@@ -108,7 +125,9 @@ function toEnvelopes(messages: readonly WireEnvelope[]): OutgoingEnvelope[] {
  * caller's own mailbox). Register them only inside the scope that installs
  * device auth and the rate limiter (buildApp does): the sender and the
  * mailbox owner are always the authenticated device, and the PUT schema
- * refuses any source field in the body.
+ * refuses any source field in the body. An item's optional `callOffer` flag
+ * (MSGR-8.1-SERVER, `call` envelopes only) makes the recipient's push wake a
+ * VoIP / high-priority one; it is never stored.
  */
 export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRouteDeps): void {
   scope.put<{ Params: { aci: string }, Body: SubmitBody }>(
@@ -142,7 +161,11 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
                   destinationRegistrationId: { type: 'integer', minimum: 0, maximum: MAX_REGISTRATION_ID },
                   type: { type: 'string', enum: [...ENVELOPE_TYPES] },
                   content: { type: 'string', minLength: 1, maxLength: MAX_CONTENT_CHARS, pattern: BASE64_PATTERN },
+                  callOffer: { type: 'boolean' },
                 },
+                // MSGR-8.1: an offer flag on anything but a call envelope is a client bug, refused loudly.
+                if: { required: ['callOffer'], properties: { callOffer: { const: true } } },
+                then: { properties: { type: { const: ENVELOPE_CALL } } },
               },
             },
           },
@@ -218,12 +241,18 @@ export function registerMessageRoutes(scope: FastifyInstance, deps: MessageRoute
             )
           }
           // storeBatch has returned, so its transaction has committed: listeners
-          // never learn of rows that could still roll back.
-          for (const message of messages) {
-            deps.notifier.notify(destinationAci, message.destinationDeviceId, (err) => {
-              request.log.error({ err }, 'mailbox listener failed')
-            })
-          }
+          // never learn of rows that could still roll back. toEnvelopes kept the
+          // body's order, so messages[i] is request.body.messages[i].
+          messages.forEach((message, i) => {
+            deps.notifier.notify(
+              destinationAci,
+              message.destinationDeviceId,
+              (err) => {
+                request.log.error({ err }, 'mailbox listener failed')
+              },
+              wakeKindOf(request.body.messages[i]),
+            )
+          })
           return reply.status(200).send({})
       }
     },

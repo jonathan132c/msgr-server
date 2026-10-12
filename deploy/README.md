@@ -12,17 +12,35 @@ One command brings up the relay behind TLS on a fresh host
   `nonroot` user, read-only root filesystem, `NODE_OPTIONS=--enable-source-maps`).
   It starts only once postgres is healthy and publishes **no** host port: 8080
   is reachable only inside the compose network.
-- **caddy** — the TLS edge (`deploy/Caddyfile`): the only published ports (80,
-  443). Automatic certificates for `MSGR_DOMAIN`, http→https redirect, HSTS and
+- **caddy** — the TLS edge (`deploy/Caddyfile`): the only published HTTP
+  ports (80, 443). Automatic certificates for `MSGR_DOMAIN`, http→https redirect, HSTS and
   the security headers on every response, request bodies capped at 1 MiB, and
   WebSocket upgrades (`/websocket`, `/v1/websocket`) proxied to the server.
+- **coturn** — the TURN relay for calls (MSGR-8.1-SERVER), `coturn/coturn:4.6`
+  configured by `deploy/turnserver.conf`. It accepts only the short-lived
+  credentials the server issues on `GET /v1/calling/turn` (HMAC of expiry and
+  username under the shared `TURN_SECRET`, one-hour TTL), serves plain TURN and
+  TURN over TLS with Caddy's certificate, and refuses to relay to private or
+  loopback addresses. Its ports are listed under "TURN (coturn) ports".
+
+## TURN (coturn) ports
+
+coturn publishes exactly these ports (`src/deploy/coturn.test.ts` holds this
+list and `deploy/compose.yml` in step):
+
+- `3478/tcp` — TURN over TCP.
+- `3478/udp` — TURN over UDP (the usual first choice of a client).
+- `5349/tcp` — TURN over TLS (`turns:`), for networks that only pass TLS.
+- `49160-49200/udp` — the relay ports (`min-port`/`max-port` in
+  `deploy/turnserver.conf`), about 20 concurrent relayed calls.
 
 ## Prerequisites
 
 - A host with Docker Engine and the compose plugin (`docker compose version`).
 - A DNS name (`MSGR_DOMAIN`) with an A/AAAA record pointing at the host.
 - Ports 80 and 443 open to the internet (80 is needed for the ACME challenge
-  and the redirect). Nothing else needs to be open.
+  and the redirect), plus the TURN ports listed under "TURN (coturn) ports".
+  Nothing else needs to be open.
 
 ## First boot
 
@@ -45,6 +63,14 @@ One command brings up the relay behind TLS on a fresh host
      store it in your secret store — see "Rotating the pepper" first.
    - Generate `MSGR_DESTINATION_SEAL_SECRET` the same way; it must differ from
      the pepper (the server refuses to boot when they are equal).
+   - Generate `TURN_SECRET` with `openssl rand -hex 32`. The server and coturn
+     both read it as `${TURN_SECRET}` from `deploy/.env`; it is never written
+     into `deploy/turnserver.conf` or `deploy/compose.yml`.
+   - `TURN_URIS` lists the relay for clients, plain and TLS, e.g.
+     `turn:<MSGR_DOMAIN>:3478?transport=udp,turn:<MSGR_DOMAIN>:3478?transport=tcp,turns:<MSGR_DOMAIN>:5349?transport=tcp`
+     (the server refuses to boot without at least one `turn:` and one `turns:`).
+   - `TURN_EXTERNAL_IP` is the host's public IPv4 address: coturn runs behind
+     Docker's NAT and must advertise the public address in its relay candidates.
 2. `docker compose -f deploy/compose.yml up -d --build`
 3. Watch the server: `docker compose -f deploy/compose.yml logs -f server`.
    The entry script prints `applied NNNN_*.sql` per migration, then the server
@@ -76,6 +102,24 @@ so that path gets 17 MiB at the edge and the server enforces the exact bound.
 `git pull && docker compose -f deploy/compose.yml up -d --build`. New
 migrations apply on boot before the new server starts; migrations are
 forward-only, so take a backup first (below).
+
+### One time: adding the TURN relay (MSGR-8.1)
+
+`docker compose up` refuses to start until `TURN_SECRET`, `TURN_URIS` and
+`TURN_EXTERNAL_IP` are set in `deploy/.env` (see "First boot"). Open the TURN
+ports in the host firewall, then `up -d --build`, and run the
+`MSGR-8.1-SERVER — coturn accepts issued credentials` step in
+`docs/manual-tests.md`.
+
+### coturn and certificate renewal
+
+coturn reads Caddy's certificate for `MSGR_DOMAIN` (from the `caddy_data`
+volume) once, at start, before it drops to `nobody`. After Caddy renews the
+certificate (about every 60 days), restart it:
+`docker compose -f deploy/compose.yml restart coturn`. If Caddy obtained the
+certificate from a fallback issuer rather than Let's Encrypt, its directory
+under `caddy_data` differs and coturn's TLS listener will not start; check
+`docker compose -f deploy/compose.yml logs coturn`.
 
 ### One time: moving an existing deploy off the superuser (MSGR-11.3)
 
@@ -114,7 +158,13 @@ rotation:
 Other secrets (`APP_DB_PASSWORD`/`DATABASE_URL`, `POSTGRES_PASSWORD`,
 `TWILIO_AUTH_TOKEN`, `APNS_KEY_P8`, `FCM_SERVICE_ACCOUNT_JSON`) rotate
 normally: issue the new credential, update `deploy/.env`, `up -d`, revoke the
-old one. Postgres only reads its passwords when the volume is first
+old one.
+
+`TURN_SECRET` rotates by setting the new value in `deploy/.env` and
+`docker compose -f deploy/compose.yml up -d server coturn` (both containers are
+recreated with it). Credentials issued under the old value stop working at
+once; clients fetch a new one, and nothing issued before the rotation outlives
+one TTL (an hour) anyway. Postgres only reads its passwords when the volume is first
 initialised, so for the database:
 
 - `APP_DB_PASSWORD`: as `POSTGRES_USER`, run `ALTER ROLE <APP_DB_USER> PASSWORD '...'`

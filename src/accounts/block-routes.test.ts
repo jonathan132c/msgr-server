@@ -120,11 +120,16 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return aci
   }
 
-  function appWith(capture = new LogCapture(), fcm = new LogPushSender('fcm')): FastifyInstance {
+  function appWith(
+    capture = new LogCapture(),
+    fcm = new LogPushSender('fcm'),
+    apnsVoip = new LogPushSender('apns-voip'),
+    apns = new LogPushSender('apns'),
+  ): FastifyInstance {
     return buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
       logStream: capture,
       accounts: { pool, now: frozenClock() },
-      push: { senders: { apns: new LogPushSender('apns'), fcm } },
+      push: { senders: { apns, fcm, 'apns-voip': apnsVoip } },
     })
   }
 
@@ -245,5 +250,34 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(fcm.wakes).toEqual([])
     const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM messages WHERE destination_aci = $1', [b])
     expect(rows[0]?.n).toBe(0)
+  })
+
+  it('MSGR-8.1: a blocked sender\'s call offer is 200 and sends no VoIP push and no ordinary wake', async () => {
+    const apnsVoip = new LogPushSender('apns-voip')
+    const apns = new LogPushSender('apns')
+    app = appWith(new LogCapture(), new LogPushSender('fcm'), apnsVoip, apns)
+    const a = await account({ 1: 11 })
+    const b = await account({ 1: 21 })
+    for (const platform of ['apns', 'apns-voip']) {
+      const register = await app.inject({ method: 'PUT', url: '/v1/accounts/push', payload: { platform, token: 'cd'.repeat(32) }, headers: as(b) })
+      expect(register.statusCode).toBe(204)
+    }
+    expect((await app.inject({ method: 'PUT', url: `${BLOCKS}/${a}`, headers: as(b) })).statusCode).toBe(204)
+
+    const send = await app.inject({
+      method: 'PUT',
+      url: `/v1/messages/${b}`,
+      payload: {
+        timestamp: 1_700_000_000_123,
+        messages: [{ destinationDeviceId: 1, destinationRegistrationId: 21, type: 'call', callOffer: true, content: randomBytes(64).toString('base64') }],
+      },
+      headers: as(a),
+    })
+    expect(send.statusCode).toBe(200)
+    expect(send.json()).toEqual({})
+    await app.close()
+    app = undefined
+    expect(apnsVoip.wakes).toEqual([])
+    expect(apns.wakes).toEqual([])
   })
 })

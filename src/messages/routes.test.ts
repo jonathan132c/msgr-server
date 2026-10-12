@@ -11,8 +11,9 @@ import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbU
 import { ENVELOPE_TYPE_CODES } from './envelope-type.js'
 import { MAILBOX_CAP, MESSAGE_TTL_DAYS } from './message-store.js'
 import { MailboxNotifier } from './notifier.js'
+import type { WakeKind } from './notifier.js'
 import { MetricsRegistry } from '../metrics/registry.js'
-import { GET_MESSAGES_LIMIT, MAX_CONTENT_BYTES, MESSAGES_BODY_LIMIT } from './routes.js'
+import { GET_MESSAGES_LIMIT, MAX_CONTENT_BYTES, MESSAGES_BODY_LIMIT, wakeKindOf } from './routes.js'
 
 const DB_SUITE = 'mailbox submission routes (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -51,12 +52,14 @@ function frozenClock(): () => number {
   return () => t
 }
 
-/** Records every notify() call, in order. */
+/** Records every notify() call, in order (and, since MSGR-8.1, the wake kind each asked for). */
 class SpyNotifier extends MailboxNotifier {
   readonly calls: Array<{ aci: string, deviceId: number }> = []
-  override notify(aci: string, deviceId: number, onError?: (err: unknown) => void): void {
+  readonly kinds: WakeKind[] = []
+  override notify(aci: string, deviceId: number, onError?: (err: unknown) => void, kind: WakeKind = 'ordinary'): void {
     this.calls.push({ aci, deviceId })
-    super.notify(aci, deviceId, onError)
+    this.kinds.push(kind)
+    super.notify(aci, deviceId, onError, kind)
   }
 }
 
@@ -108,11 +111,28 @@ describe('mailbox submission: wiring, auth and schema before any database work (
     ['a missing destinationRegistrationId', batch([{ destinationDeviceId: 1, type: 'ciphertext', content: 'AAAA' }])],
     ['a missing timestamp', { messages: [envelope(1, 1)] }],
     ['a string timestamp', batch([envelope(1, 1)], { timestamp: '1700000000123' })],
+    ['callOffer: true on a ciphertext envelope (MSGR-8.1)', batch([envelope(1, 1, { callOffer: true })])],
+    ['callOffer: true on a sync envelope (MSGR-8.1)', batch([envelope(1, 1, { type: 'sync', callOffer: true })])],
+    ['a non-boolean callOffer (MSGR-8.1)', batch([envelope(1, 1, { type: 'call', callOffer: 'yes' })])],
   ])('rejects %s with 400 before auth', async (_what, payload) => {
     app = withIdlePool()
     const res = await app.inject({ method: 'PUT', url, payload })
     expect(res.statusCode).toBe(400)
     expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
+  })
+
+  it('accepts callOffer on a call envelope, true or false, and callOffer: false on any type, past validation (401, not 400; MSGR-8.1)', async () => {
+    app = withIdlePool()
+    for (const extra of [{ type: 'call', callOffer: true }, { type: 'call', callOffer: false }, { callOffer: false }, { type: 'call' }]) {
+      expect((await app.inject({ method: 'PUT', url, payload: batch([envelope(1, 1, extra)]) })).statusCode).toBe(401)
+    }
+  })
+
+  it('maps only callOffer === true to the call-offer wake (MSGR-8.1)', () => {
+    expect(wakeKindOf({ callOffer: true })).toBe('call-offer')
+    expect(wakeKindOf({ callOffer: false })).toBe('ordinary')
+    expect(wakeKindOf({})).toBe('ordinary')
+    expect(wakeKindOf(undefined)).toBe('ordinary')
   })
 
   it('rejects a non-uuid aci and any query string with 400', async () => {
@@ -409,6 +429,32 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     ])
     expect(woke).toBe(1)
     expect(await Promise.all(seenAtNotify)).toEqual([1, 1])
+  })
+
+  it('notifies a flagged call offer as call-offer and every other envelope as ordinary, per device, and never stores the flag (MSGR-8.1)', async () => {
+    const spy = new SpyNotifier()
+    app = appWith(new LogCapture(), spy)
+    const sender = await account({ 1: 11 })
+    const recipient = await account({ 1: 101, 2: 102, 3: 103 })
+    const res = await submit(app, sender, recipient, batch([
+      envelope(1, 101, { type: 'call', callOffer: true }),
+      envelope(2, 102, { type: 'call' }),
+      envelope(3, 103, { type: 'call', callOffer: false }),
+    ]))
+    expect(res.statusCode).toBe(200)
+    expect(spy.calls.map((c) => c.deviceId)).toEqual([1, 2, 3])
+    expect(spy.kinds).toEqual(['call-offer', 'ordinary', 'ordinary'])
+    const { rows } = await pool.query<{ type: number }>(
+      'SELECT type FROM messages WHERE destination_aci = $1 ORDER BY destination_device_id',
+      [recipient],
+    )
+    expect(rows.map((r) => r.type)).toEqual([ENVELOPE_TYPE_CODES.call, ENVELOPE_TYPE_CODES.call, ENVELOPE_TYPE_CODES.call])
+    const pulled = await app.inject({ method: 'GET', url: '/v1/messages', headers: { authorization: basic(recipient, 1, PASSWORD) } })
+    expect(pulled.statusCode).toBe(200)
+    const delivered = (pulled.json() as { messages: Array<Record<string, unknown>> }).messages
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]?.['type']).toBe('call')
+    expect(delivered[0]).not.toHaveProperty('callOffer')
   })
 
   it(`holds each device's mailbox at ${MAILBOX_CAP}, dropping the oldest with a warn log that carries no content`, async () => {
