@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { AccountStore } from '../accounts/account-store.js'
 import { runMigrations } from '../db/migrate.js'
 import { ENVELOPE_TYPE_CODES } from '../messages/envelope-type.js'
-import { LOCK_CLASS_MAILBOX, MAILBOX_LOCK_BUCKETS, mailboxLockKey } from '../messages/message-store.js'
+import { MAILBOX_LOCK_SLOTS, MessageStore, lockMailboxes, mailboxLockSlot } from '../messages/message-store.js'
 import { announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { GroupStore, MAX_GROUP_ENVELOPES, MAX_GROUP_MEMBERS } from './group-store.js'
 import type { GroupBatch, GroupMember, GroupPermissions } from './group-store.js'
@@ -79,13 +79,13 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   }
 
   /**
-   * Hold aci's mailbox advisory lock on a second connection until release(),
-   * as a concurrent 1:1 send to that mailbox would.
+   * Hold aci's mailbox lock on a second connection until release(), exactly
+   * as a concurrent 1:1 send to that mailbox takes it (its slot row FOR UPDATE).
    */
   async function holdMailboxLock(aci: string): Promise<() => Promise<void>> {
     const client = await pool.connect()
     await client.query('BEGIN')
-    await client.query(`SELECT pg_advisory_xact_lock($1, ${mailboxLockKey('$2::text')})`, [LOCK_CLASS_MAILBOX, aci])
+    await lockMailboxes(client, [aci])
     return async () => {
       try {
         await client.query('ROLLBACK')
@@ -95,20 +95,22 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     }
   }
 
+  async function slotOf(aci: string): Promise<number> {
+    const { rows } = await pool.query<{ k: number }>(`SELECT ${mailboxLockSlot('$1::text')} AS k`, [aci])
+    const k = rows[0]?.k
+    if (k === undefined) throw new Error('no slot')
+    return k
+  }
+
   /**
-   * A fresh aci whose mailbox lock bucket differs from every one of `taken`'s,
-   * so holding its lock blocks only a send that wrongly locks it (buckets are
-   * shared: a random aci lands in a locked one 1 time in MAILBOX_LOCK_BUCKETS).
+   * A fresh aci whose mailbox lock slot differs from every one of `taken`'s,
+   * so holding its lock blocks only a send that wrongly locks it.
    */
-  async function aciOutsideBuckets(taken: string[]): Promise<string> {
-    const keyOf = async (aci: string): Promise<number> => {
-      const { rows } = await pool.query<{ k: number }>(`SELECT ${mailboxLockKey('$1::text')} AS k`, [aci])
-      return rows[0]?.k ?? -1
-    }
-    const used = new Set(await Promise.all(taken.map(keyOf)))
+  async function aciOutsideSlots(taken: string[]): Promise<string> {
+    const used = new Set(await Promise.all(taken.map(slotOf)))
     for (;;) {
       const aci = randomUUID()
-      if (!used.has(await keyOf(aci))) return aci
+      if (!used.has(await slotOf(aci))) return aci
     }
   }
 
@@ -157,7 +159,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const a = await account()
     const b = await account()
     const g = await created(a, [{ aci: b, role: 'member' }])
-    const held = await aciOutsideBuckets([b])
+    const held = await aciOutsideSlots([b])
     expect(await sendWhileLocked(held, () => groups.storeGroupBatch(batch(g, a, [[b, 1], [held, 1]]))))
       .toEqual({ kind: 'device-mismatch', missingDevices: [], extraDevices: [{ aci: held, deviceId: 1 }] })
     const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM messages')
@@ -231,15 +233,14 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(rows[0]?.revision).toBe(1)
   })
 
-  it('a send to a large group holds at most MAILBOX_LOCK_BUCKETS mailbox advisory locks (bounded shared lock table use)', async () => {
-    const members = await Promise.all(Array.from({ length: 300 }, () => account()))
-    const [a] = members
-    if (a === undefined) throw new Error('no creator')
-    const g = await created(a, members.slice(1).map((aci) => ({ aci, role: 'member' as const })))
-    // Count this transaction's mailbox-class advisory locks right after the
-    // lock query, on the same connection, while they are all still held.
-    const held: number[] = []
-    const spyPool = {
+  /**
+   * A pool whose connections record, after every mailbox lock statement, how
+   * many entries the transaction holds in Postgres' shared lock table, and how
+   * many of them are advisory (counted on the same connection, while every
+   * mailbox lock is still held).
+   */
+  function lockCountingPool(held: { total: number, advisory: number }[]): Pool {
+    return {
       connect: async () => {
         const client = await pool.connect()
         const query = client.query.bind(client) as (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }>
@@ -247,13 +248,12 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
         Object.assign(client, {
           query: async (text: string, values?: unknown[]) => {
             const result = await query(text, values)
-            if (typeof text === 'string' && text.includes('pg_advisory_xact_lock')) {
+            if (typeof text === 'string' && text.includes('mailbox_lock_slots')) {
               const { rows } = await query(
-                `SELECT count(*)::int AS n FROM pg_locks
-                 WHERE locktype = 'advisory' AND classid = $1 AND pid = pg_backend_pid() AND granted`,
-                [LOCK_CLASS_MAILBOX],
+                `SELECT count(*)::int AS total, (count(*) FILTER (WHERE locktype = 'advisory'))::int AS advisory
+                 FROM pg_locks WHERE pid = pg_backend_pid() AND granted`,
               )
-              held.push((rows[0] as { n: number }).n)
+              held.push(rows[0] as { total: number, advisory: number })
             }
             return result
           },
@@ -265,11 +265,152 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
         return client
       },
     } as unknown as Pool
-    const result = await new GroupStore(spyPool).storeGroupBatch(batch(g, a, members.slice(1).map((aci) => [aci, 1])))
+  }
+
+  /** A group of `size` members (creator first) and its creator. */
+  async function groupOf(size: number): Promise<{ g: string, members: string[], creator: string }> {
+    const members = await Promise.all(Array.from({ length: size }, () => account()))
+    const [creator] = members
+    if (creator === undefined) throw new Error('no creator')
+    const g = await created(creator, members.slice(1).map((aci) => ({ aci, role: 'member' as const })))
+    return { g, members, creator }
+  }
+
+  /** Settle `pending` against a bounded wait: 'blocked' if it has not settled within 1 s. */
+  async function blockedFor1s<T>(pending: Promise<T>): Promise<T | 'blocked'> {
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<'blocked'>((resolve) => {
+      timer = setTimeout(() => resolve('blocked'), 1000)
+    })
+    try {
+      return await Promise.race([pending, deadline])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  it('a send to a large group locks one slot row per member and holds no advisory and only a few shared lock table entries', async () => {
+    const { g, members, creator } = await groupOf(300)
+    const held: { total: number, advisory: number }[] = []
+    const result = await new GroupStore(lockCountingPool(held)).storeGroupBatch(batch(g, creator, members.slice(1).map((aci) => [aci, 1])))
     expect(result.kind).toBe('stored')
-    expect(held.length).toBeGreaterThan(0)
-    expect(Math.max(...held)).toBeGreaterThan(0)
-    expect(Math.max(...held)).toBeLessThanOrEqual(MAILBOX_LOCK_BUCKETS)
+    expect(held.length).toBe(1)
+    expect(held[0]?.advisory).toBe(0)
+    // Relation and virtual-xid locks only: nothing per member (row locks live in the tuple).
+    expect(held[0]?.total).toBeLessThan(16)
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM mailbox_lock_slots')
+    expect(rows[0]?.n).toBe(MAILBOX_LOCK_SLOTS)
+  })
+
+  it('every mailbox lock slot exists: slots lie in [0, MAILBOX_LOCK_SLOTS)', async () => {
+    const acis = Array.from({ length: 200 }, () => randomUUID())
+    const { rows } = await pool.query<{ slot: number, present: boolean }>(
+      `SELECT ${mailboxLockSlot('a')} AS slot, EXISTS (SELECT 1 FROM mailbox_lock_slots s WHERE s.slot = ${mailboxLockSlot('a')}) AS present
+       FROM unnest($1::text[]) AS t (a)`,
+      [acis],
+    )
+    expect(rows.length).toBe(200)
+    for (const row of rows) {
+      expect(row.slot).toBeGreaterThanOrEqual(0)
+      expect(row.slot).toBeLessThan(MAILBOX_LOCK_SLOTS)
+      expect(row.present).toBe(true)
+    }
+  })
+
+  it('a large group send does not wait on a 1:1 send to an unrelated mailbox, even one in a 64-key bucket its members fill', async () => {
+    const { g, members, creator } = await groupOf(300)
+    // The bucketed advisory lock this replaced (hashtext(aci) & 63) put the
+    // neighbour in a bucket a member holds, so the send waited until commit.
+    const { rows } = await pool.query<{ b: number }>('SELECT DISTINCT hashtext(a) & 63 AS b FROM unnest($1::text[]) AS t (a)', [members.slice(1)])
+    const memberBuckets = new Set(rows.map((r) => r.b))
+    const memberSlots = new Set(await Promise.all(members.slice(1).map(slotOf)))
+    let neighbour = ''
+    for (;;) {
+      const aci = randomUUID()
+      const { rows: [row] } = await pool.query<{ b: number }>('SELECT hashtext($1::text) & 63 AS b', [aci])
+      if (row !== undefined && memberBuckets.has(row.b) && !memberSlots.has(await slotOf(aci))) {
+        neighbour = aci
+        break
+      }
+    }
+    const result = await sendWhileLocked(neighbour, () => groups.storeGroupBatch(batch(g, creator, members.slice(1).map((aci) => [aci, 1]))))
+    expect(result).toMatchObject({ kind: 'stored' })
+  })
+
+  it('a 1:1 send to an unrelated mailbox does not wait on a large group send in flight', async () => {
+    const { g, members, creator } = await groupOf(300)
+    const memberSlots = new Set(await Promise.all(members.map(slotOf)))
+    let neighbour = await account()
+    while (memberSlots.has(await slotOf(neighbour))) neighbour = await account()
+    const sender = await account()
+    // Hold the group send's own locks, as a group send in flight does, on a second connection.
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await lockMailboxes(client, members.slice(1))
+      const direct = new MessageStore(pool).storeBatch({
+        destinationAci: neighbour,
+        sourceAci: sender,
+        sourceDeviceId: 1,
+        clientTimestamp: 7,
+        messages: [{ destinationDeviceId: 1, destinationRegistrationId: 1, type: ENVELOPE_TYPE_CODES.ciphertext, content: randomBytes(8) }],
+      })
+      expect(await blockedFor1s(direct)).toMatchObject({ kind: 'stored' })
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined)
+      client.release()
+    }
+    expect(await groups.storeGroupBatch(batch(g, creator, members.slice(1).map((aci) => [aci, 1])))).toMatchObject({ kind: 'stored' })
+  })
+
+  it('a small group send waits for a 1:1 send to one of its members, then stores', async () => {
+    const { g, members, creator } = await groupOf(4)
+    const release = await holdMailboxLock(members[2] ?? '')
+    const pending = groups.storeGroupBatch(batch(g, creator, members.slice(1).map((aci) => [aci, 1])))
+    try {
+      expect(await blockedFor1s(pending)).toBe('blocked')
+    } finally {
+      await release()
+    }
+    expect(await pending).toMatchObject({ kind: 'stored' })
+  })
+
+  it('a large group send waits for a 1:1 send to one of its members, then stores', async () => {
+    const { g, members, creator } = await groupOf(300)
+    const release = await holdMailboxLock(members[150] ?? '')
+    const pending = groups.storeGroupBatch(batch(g, creator, members.slice(1).map((aci) => [aci, 1])))
+    try {
+      expect(await blockedFor1s(pending)).toBe('blocked')
+    } finally {
+      await release()
+    }
+    expect(await pending).toMatchObject({ kind: 'stored' })
+  })
+
+  it('small and large group sends and 1:1 sends to shared members, many at once, all settle without a deadlock', async () => {
+    const { g: large, members, creator } = await groupOf(40)
+    const smallMembers = members.slice(0, 6)
+    const small = await created(creator, smallMembers.slice(1).map((aci) => ({ aci, role: 'member' as const })))
+    const sender = await account()
+    const direct = new MessageStore(pool)
+    const sends: Promise<{ kind: string }>[] = []
+    for (let i = 0; i < 24; i += 1) {
+      if (i % 3 === 0) sends.push(groups.storeGroupBatch(batch(large, creator, members.slice(1).reverse().map((aci) => [aci, 1]))))
+      else if (i % 3 === 1) sends.push(groups.storeGroupBatch(batch(small, creator, smallMembers.slice(1).map((aci) => [aci, 1]))))
+      else {
+        sends.push(direct.storeBatch({
+          destinationAci: smallMembers[1 + (i % 5)] ?? '',
+          sourceAci: sender,
+          sourceDeviceId: 1,
+          clientTimestamp: 7,
+          messages: [{ destinationDeviceId: 1, destinationRegistrationId: 1, type: ENVELOPE_TYPE_CODES.ciphertext, content: randomBytes(8) }],
+        }))
+      }
+    }
+    const results = await Promise.all(sends)
+    expect(results.every((r) => r.kind === 'stored')).toBe(true)
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM messages')
+    expect(rows[0]?.n).toBe(8 * 39 + 8 * 5 + 8)
   })
 
   it('two group sends over overlapping rosters, many at once, all settle without a deadlock', async () => {

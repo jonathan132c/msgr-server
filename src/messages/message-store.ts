@@ -11,36 +11,53 @@ export const MESSAGE_TTL_DAYS = 30
 export const MAILBOX_CAP = 10_000
 
 /**
- * pg_advisory_xact_lock class for recipient mailboxes, beside session-store's
- * 7_340_101/7_340_102, account-store's 7_340_103, key-store's 7_340_104 and
- * device-store's 7_340_106. The key is bucketed: mailboxLockKey(aci) maps an
- * aci to one of MAILBOX_LOCK_BUCKETS keys, so a transaction holds at most
- * MAILBOX_LOCK_BUCKETS locks of this class. Advisory locks share Postgres'
- * lock table with row/relation locks (about max_locks_per_transaction x
- * max_connections entries, 6,400 on stock settings), so one lock per member of
- * a 1,000-member group would let a few concurrent group sends exhaust it and
- * fail every lock request on the database with "out of shared memory".
- * Two acis in one bucket merely serialize; mutual exclusion per mailbox holds.
- * A 1:1 batch takes one; a group batch (MSGR-6.1, src/groups/group-store.ts)
- * first reads the group and its roster unlocked, then takes the distinct
- * buckets of the addressed accounts that are active roster members (never one
- * the request body alone names), in ascending key order, before any row lock.
- * No other advisory class is ever held alongside it, and every holder of
- * several takes them in the same order, so it cannot deadlock against itself
- * or the others.
+ * Rows of mailbox_lock_slots (migrations/0015, a power of 2): a recipient
+ * mailbox's lock is the row slot = hashtext(aci) & (MAILBOX_LOCK_SLOTS - 1).
+ * Two acis in one slot merely serialize; mutual exclusion per mailbox holds.
+ *
+ * Row locks, not advisory locks (MSGR-11.11): a row lock is kept in the tuple
+ * header, not in Postgres' shared lock table (about max_locks_per_transaction
+ * x max_connections entries, 6,400 on stock settings), so a 1,000-member group
+ * send takes one slot per member without exhausting that table. The bucketed
+ * advisory class this replaces (7_340_105, 64 keys) bounded the table use but
+ * let a large group send hold nearly every bucket until commit, stalling
+ * unrelated 1:1 sends; with 65,536 slots a send stalls only the 1:1 sends to
+ * its own members' mailboxes (and the rare slot collision).
+ *
+ * A 1:1 batch locks one slot; a group batch (MSGR-6.1,
+ * src/groups/group-store.ts) first reads the group and its roster unlocked,
+ * then locks the slots of the addressed accounts that are active roster
+ * members (never one the request body alone names). Every holder takes its
+ * slots in one statement, ascending, before any other row lock, so it cannot
+ * deadlock against itself or the other lock orders.
  */
-export const LOCK_CLASS_MAILBOX = 7_340_105
-
-/** Mailbox advisory lock buckets (a power of 2): the most LOCK_CLASS_MAILBOX locks one transaction holds. */
-export const MAILBOX_LOCK_BUCKETS = 64
+export const MAILBOX_LOCK_SLOTS = 65_536
 
 /**
- * SQL for the LOCK_CLASS_MAILBOX key of the aci expression `aci` (text):
- * hashtext masked to [0, MAILBOX_LOCK_BUCKETS). The one definition every
- * holder uses, so a 1:1 send and a group send to one mailbox always collide.
+ * SQL for the mailbox_lock_slots slot of the aci expression `aci` (text). The
+ * one definition every holder uses, so a 1:1 send and a group send to one
+ * mailbox always collide.
  */
-export function mailboxLockKey(aci: string): string {
-  return `(hashtext(${aci}) & ${MAILBOX_LOCK_BUCKETS - 1})`
+export function mailboxLockSlot(aci: string): string {
+  return `(hashtext(${aci}) & ${MAILBOX_LOCK_SLOTS - 1})`
+}
+
+/**
+ * Lock the mailboxes of `acis` (see MAILBOX_LOCK_SLOTS) on tx until it ends:
+ * their distinct slot rows FOR UPDATE, ascending. LockRows runs above the sort
+ * and the table is never updated, so the rows are locked in slot order.
+ * Nothing is locked for no acis.
+ */
+export async function lockMailboxes(tx: PoolClient, acis: readonly string[]): Promise<void> {
+  const distinct = [...new Set(acis)]
+  if (distinct.length === 0) return
+  await tx.query(
+    `SELECT slot FROM mailbox_lock_slots
+     WHERE slot IN (SELECT ${mailboxLockSlot('a')} FROM unnest($1::text[]) AS t (a))
+     ORDER BY slot
+     FOR UPDATE`,
+    [distinct],
+  )
 }
 
 /** One envelope of a batch, already validated (decoded content, known type code, unique device). */
@@ -281,7 +298,7 @@ export class MessageStore {
    */
   async storeBatch(batch: MessageBatch): Promise<StoreBatchResult> {
     return withTransaction(this.pool, async (tx) => {
-      await tx.query(`SELECT pg_advisory_xact_lock($1, ${mailboxLockKey('$2::text')})`, [LOCK_CLASS_MAILBOX, batch.destinationAci])
+      await lockMailboxes(tx, [batch.destinationAci])
 
       // FOR SHARE on the account and its devices, in that order — the order
       // re-registration takes them in (accounts FOR UPDATE, then DELETE devices,
