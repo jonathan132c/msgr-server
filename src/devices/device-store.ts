@@ -15,7 +15,8 @@ export const LINK_CODE_TTL_MINUTES = 10
 
 // pg_advisory_xact_lock class for one account's device set, beside migrate's
 // 7_340_001, session-store's 7_340_101/102, account-store's 7_340_103,
-// key-store's and username-store's 7_340_104 and message-store's 7_340_105.
+// key-store's and username-store's 7_340_104 (7_340_105, the retired mailbox
+// class, is no longer taken: mailboxes lock mailbox_lock_slots rows).
 // Link and unlink take it alone (no other advisory lock is held while it is),
 // so it cannot deadlock against those; it is what makes the MAX_DEVICES count
 // and the insert one atomic step when two new devices link at once.
