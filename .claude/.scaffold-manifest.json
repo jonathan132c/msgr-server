@@ -16,7 +16,6 @@
     "hooks/testq_state.py": "scaffold-bootstrap",
     "hooks/turn-limit.sh": "scaffold-bootstrap",
     "settings.json": "scaffold-bootstrap",
-    "skills/quality-gate/SKILL.md": "scaffold-bootstrap",
     "skills/run-relay-server/SKILL.md": "scaffold-bootstrap",
     "workflows/domain-review.js": "scaffold-bootstrap"
   },
@@ -37,7 +36,6 @@
     "hooks/testq_state.py": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
     "hooks/turn-limit.sh": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
     "settings.json": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
-    "skills/quality-gate/SKILL.md": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
     "skills/run-relay-server/SKILL.md": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
     "workflows/domain-review.js": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b"
   },
@@ -58,11 +56,17 @@
     "hooks/testq_state.py": "c5714ecf9aef08a133d444cc748d91dc1c8e1d67bf273a61e2bc3d2421faf70e",
     "hooks/turn-limit.sh": "072bb8acbb7a206f24025e0eab51ae49573ebefc236aabfb7b7408c3572cd005",
     "settings.json": "8ae9fce6aa711e1e00e2ff226c84f5570b257db36861a54bfff730c9de6b4632",
-    "skills/quality-gate/SKILL.md": "9e51ed20c23fbfed0355f4729da895d7b02ca37b47dcd4e7626a1a8356d01cb6",
     "skills/run-relay-server/SKILL.md": "02064d668b4461e54d89472efd3e43a63dd0f9fbf614599414d99b25df7e4ee6",
     "workflows/domain-review.js": "1311895e5bcaac6bc9cc7753040ad4d9a4f8aa38dd08f6b34485e55a4a881c25"
   },
   "generator": "scaffold-bootstrap",
   "generator_input_sha": "bb61a4eaebaf81c631c97feba7e43710f1bb00d574a667adf0d60f30d9f2b28b",
+  "repository_owned": {
+    "skills/quality-gate/SKILL.md": {
+      "previous_sha256": "9e51ed20c23fbfed0355f4729da895d7b02ca37b47dcd4e7626a1a8356d01cb6",
+      "reason": "Repository maintains this canonical source alongside its own CI and runtime contracts; preserve its committed implementation during additive scaffolding.",
+      "reviewed_sha256": "e85879a5f1f3a917e76561960e6a43c07ecfd770f6aadf8edb6e7b9247a0142b"
+    }
+  },
   "version": 1
 }

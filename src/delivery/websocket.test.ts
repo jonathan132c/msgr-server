@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { AddressInfo } from 'node:net'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
 import pg from 'pg'
@@ -12,6 +11,7 @@ import type { DeleteResult, DeliveredEnvelope, PendingPage } from '../messages/m
 import { MailboxNotifier } from '../messages/notifier.js'
 import { DeliveryMetrics, MetricsRegistry } from '../metrics/registry.js'
 import { buildApp } from '../server/app.js'
+import { listen, within } from '../testing/ws-client.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
 import { CLOSE_ACCOUNT_DELETED, CLOSE_REPLACED, ConnectionRegistry, MAX_IN_FLIGHT, UNLINKED_DEVICE_TOMBSTONE_MS, installWebsocketDelivery } from './websocket.js'
@@ -23,15 +23,6 @@ const PASSWORD = 'device-password-0123456789abcdef'
 
 function basic(aci: string, deviceId: number, password: string): string {
   return `Basic ${Buffer.from(`${aci}.${deviceId}:${password}`).toString('base64')}`
-}
-
-/** Reject with a named error after ms, so a missing signal fails loudly instead of hanging the suite. */
-function within<T>(what: string, ms: number, promise: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms waiting for ${what}`)), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 /** A ws client that queues every frame and lets a test await the next one, the close, or the handshake. */
@@ -102,11 +93,6 @@ async function open(port: number, authorization: string, options: { autoPong?: b
   const result = await connect(port, authorization, '/v1/websocket', options)
   if (result.kind !== 'open') throw new Error(`expected the upgrade to succeed, got ${JSON.stringify(result)}`)
   return result.client
-}
-
-async function listen(app: FastifyInstance): Promise<number> {
-  await app.listen({ port: 0, host: '127.0.0.1' })
-  return (app.server.address() as AddressInfo).port
 }
 
 let app: FastifyInstance | undefined

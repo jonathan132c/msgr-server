@@ -1,3 +1,4 @@
+import coverageBaseline from './coverage-baseline.json'
 import { defineConfig } from 'vitest/config'
 
 // Pin the worker pool and per-test timeout. Unpinned, vitest sizes its default
@@ -6,6 +7,13 @@ import { defineConfig } from 'vitest/config'
 // delivery lanes run their gates at once.
 export default defineConfig({
   test: {
+    coverage: {
+      provider: 'v8',
+      thresholds: coverageBaseline.floors,
+      reporter: ['text', 'json-summary', 'json', 'lcov'],
+      include: ["src/**/*.{ts,tsx,js,jsx}"],
+      exclude: ['**/*.test.*', '**/*.spec.*', '**/*.d.ts', '**/test-setup.*', '**/vitest.setup.*'],
+    },
     include: ['src/**/*.test.ts'],
     maxWorkers: 4,
     minWorkers: 1,
