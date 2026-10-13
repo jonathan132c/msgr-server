@@ -173,6 +173,18 @@ function quotaProblems(confText: string): string[] {
   return problems
 }
 
+/**
+ * denied-peer-ip entries that would refuse every peer: coturn 4.6 matches a bare
+ * IPv6 unspecified address (`::`) against all peers, so listing it turns the
+ * relay off for public peers too (seen live: "A peer IP 8.8.8.8 denied in the range: ::").
+ */
+function deniesEveryPeer(confText: string): string[] {
+  return [...confText.matchAll(/^denied-peer-ip=(.*)$/gm)]
+    .map((m) => (m[1] ?? '').trim())
+    .filter((range) => ['::', '0::0', '::/0', '0.0.0.0-255.255.255.255', '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'].includes(range))
+    .map((range) => `deploy/turnserver.conf: denied-peer-ip=${range} refuses every peer`)
+}
+
 /** Problems with the README's log-retention section versus coturn's compose log cap; empty when it quotes both values. */
 function logRetentionProblems(composeText: string, readmeText: string): string[] {
   const options = yamlAt(coturnService(composeText), 'logging', 'options')
@@ -224,6 +236,10 @@ describe('the coturn deploy artifacts (MSGR-8.1-SERVER AC3)', () => {
     ]) {
       expect(CONF).toContain(`denied-peer-ip=${range}`)
     }
+  })
+
+  it('denies no range that would refuse every peer, so public peers still relay (MSGR-11.19-SERVER)', () => {
+    expect(deniesEveryPeer(CONF)).toEqual([])
   })
 
   it('runs coturn hardened: all capabilities dropped but its three, no-new-privileges, read-only root, capped logs (MSGR-11.19-SERVER)', () => {
@@ -312,6 +328,11 @@ describe('the coturn checkers go red on broken artifacts (MSGR-8.1 AC3 negative 
       'coturn: logging.options.max-size is not set',
       'coturn: logging.options.max-file is not set',
     ])
+  })
+
+  it('flags a denied-peer-ip of the IPv6 unspecified address, which coturn matches against every peer (MSGR-11.19-SERVER)', () => {
+    expect(deniesEveryPeer(`${CONF}\ndenied-peer-ip=::\n`)).toEqual(['deploy/turnserver.conf: denied-peer-ip=:: refuses every peer'])
+    expect(deniesEveryPeer('denied-peer-ip=::1\ndenied-peer-ip=::ffff:0.0.0.0-::ffff:255.255.255.255\n')).toEqual([])
   })
 
   it('flags a missing user-quota and a total-quota beyond the relay ports (MSGR-11.19-SERVER)', () => {
