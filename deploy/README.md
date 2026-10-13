@@ -223,3 +223,59 @@ rest (it holds number hashes and ciphertext metadata), and test a restore
 regularly. For a file-level snapshot instead, stop the stack first
 (`docker compose -f deploy/compose.yml stop postgres`) so the volume is
 consistent, then snapshot the volume or its backing disk.
+
+## Nightly AWS deployment
+
+The `Deploy` workflow runs at **09:37 UTC daily** (02:37 PDT / 01:37 PST),
+with a manual `workflow_dispatch` option. GitHub schedules can be delayed;
+this is a daily schedule, not an exact-time guarantee. The workflow checks
+out `main` and requires a successful `claude-quality-gate.yml` push run for
+that exact commit. Missing, pending or failed CI refuses deployment.
+
+The existing GitHub variables are `DEPLOY_HOST`, `DEPLOY_USER`,
+`DEPLOY_HOST_KEY` (pinned SSH host key) and `MSGR_DOMAIN`; the SSH identity is
+`DEPLOY_SSH_KEY`. Missing configuration fails loudly. Only tracked files are
+archived to `/opt/msgr-server/.deploy/releases/<sha>`. Each release links to
+the host's existing `/opt/msgr-server/deploy/.env`, kept mode 0600. The
+Compose project name remains `msgr`, preserving its named database volumes.
+
+`scripts/deploy/nightly.sh <40-character-sha> <domain>` takes an exclusive
+host lock. When the success marker and HTTPS `/healthz` both name that SHA,
+it checks TURN TLS and exits without building or restarting. Otherwise it validates Compose,
+builds while the old service runs, takes a private custom-format Postgres
+dump, starts the new service, and waits for the exact SHA over trusted TLS.
+It then starts TURN and verifies the public TLS listener's hostname and
+certificate before atomically recording `.deploy/deployed-sha`. A failed
+step leaves the success marker unchanged, so the next run retries.
+
+Backups live outside release trees in `.deploy/backups/`. Keep them private
+and copy them to your backup storage. This script intentionally does not
+prune backups or roll migrations backward. For recovery, stop writers and
+restore the matching dump using the procedure above before starting a
+compatible older release; do not run an older image against an incompatible
+new schema. Review disk usage and prune obsolete releases/backups according
+to the operator's retention policy.
+
+For the existing Lightsail host, TURN also needs the published TCP/UDP ports
+above opened in its Lightsail firewall. The host's `OBJECT_STORE_*` settings
+must name a private S3-compatible bucket and a bucket-scoped credential.
+These settings serve encrypted attachments, avatars and backups; leaving
+them blank makes those routes return 503. Push additionally needs the real
+APNs and FCM credentials described in `.env.example`.
+
+### Two clients on this relay
+
+The entrypoint discovers the coturn container's single IPv4 address with
+`hostname -i`, binds relay allocations to it, and maps the public address to
+that exact private address. It allows that one relay address through the
+private-peer deny rules, enabling two endpoints to use the same relay.
+Ambiguous or non-IPv4 discovery fails startup. Other private addresses,
+including the database and application containers, remain denied.
+
+This exception is needed because coturn translates its public relay address
+back to its private address before checking peer permissions. Live testing
+originally failed with `403 (Forbidden IP)` for this same-relay case. After
+the fix, UDP, TCP and TLS each relayed all ten test packets with zero loss;
+a request to reach the database container still returned 403. Coturn's
+[allow/deny precedence](https://github.com/coturn/coturn/wiki/turnserver)
+permits an exact-address exception while retaining the surrounding deny range.

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { KNOWN_MSGR_KEYS, loadConfig } from '../config.js'
+import { KNOWN_MSGR_KEYS, OBJECT_STORE_KEYS, loadConfig } from '../config.js'
 import { TEST_ENV } from '../testing/fixtures.js'
 import { parseYaml, readRepoFile, repoPath, yamlAt, yamlListValues } from '../testing/deploy-artifacts.js'
 import type { YamlNode } from '../testing/deploy-artifacts.js'
@@ -133,6 +133,11 @@ describe('deploy/compose.yml', () => {
     expect(() => loadConfig(passed)).not.toThrow()
     // And every optional tuning key is passed too, or setting it in deploy/.env silently does nothing.
     for (const key of Object.keys(TEST_ENV)) expect(keys, `server.environment lacks ${key}`).toContain(key)
+  })
+
+  it('passes object-store settings so attachments, avatars and backups can reach storage', () => {
+    const keys = (yamlAt(service('server').children, 'environment')?.children ?? []).map((entry) => entry.key)
+    for (const key of OBJECT_STORE_KEYS) expect(keys, `server.environment lacks ${key}`).toContain(key)
   })
 
   it('lists every interpolated key in deploy/.env.example, each with a one-line meaning', () => {
