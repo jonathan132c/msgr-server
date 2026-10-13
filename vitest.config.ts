@@ -6,6 +6,13 @@ import { defineConfig } from 'vitest/config'
 // delivery lanes run their gates at once.
 export default defineConfig({
   test: {
+    coverage: {
+      provider: 'v8',
+      thresholds: {"lines": 95, "branches": 85, "functions": 95, "statements": 93},
+      reporter: ['text', 'json-summary', 'json', 'lcov'],
+      include: ["src/**/*.{ts,tsx,js,jsx}"],
+      exclude: ['**/*.test.*', '**/*.spec.*', '**/*.d.ts', '**/test-setup.*', '**/vitest.setup.*'],
+    },
     include: ['src/**/*.test.ts'],
     maxWorkers: 4,
     minWorkers: 1,

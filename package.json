@@ -9,10 +9,12 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --coverage && node scripts/ci/coverage-check.mjs",
     "test:watch": "vitest",
     "start": "node dist/server/main.js",
-    "migrate": "npm run build && node dist/db/migrate-cli.js"
+    "migrate": "npm run build && node dist/db/migrate-cli.js",
+    "test:coverage-check": "node scripts/ci/coverage-check.mjs --self-test",
+    "test:coverage-signal": "node scripts/ci/coverage-signal.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
@@ -25,6 +27,7 @@
     "@types/node": "^22.10.2",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.1",
+    "@vitest/coverage-v8": "5.0.3",
     "typescript": "^5.7.2",
     "vitest": "^5.0.3"
   }
