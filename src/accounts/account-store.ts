@@ -207,6 +207,11 @@ export class AccountStore {
    * uploader_aci foreign key is ON DELETE SET NULL, so the DELETE FROM accounts
    * below nulls it in this same transaction, while recipients can still fetch
    * the ciphertext they were sent until the 45-day sweep removes the objects.
+   *
+   * Secure backups (MSGR-9.1-SERVER) are deliberately left alone: a backup is
+   * keyed by a backupId derived from the recovery key and is linked to no
+   * account (0016), so a wiped phone can restore it before registering. It
+   * ends by a signed DELETE /v1/backups or 180 days without use.
    */
   async deleteAccount(aci: string): Promise<DeleteAccountResult> {
     return withTransaction(this.pool, async (tx) => {

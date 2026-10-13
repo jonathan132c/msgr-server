@@ -14,6 +14,10 @@ import { UsernameStore } from '../accounts/username-store.js'
 import { AttachmentStore } from '../attachments/attachment-store.js'
 import { registerAttachmentRoutes } from '../attachments/routes.js'
 import { installDeviceAuth } from '../auth/device-auth.js'
+import { BackupStore } from '../backups/backup-store.js'
+import { registerBackupRoutes } from '../backups/routes.js'
+import { StubSubscriptionProvider } from '../backups/subscriptions.js'
+import type { SubscriptionProvider } from '../backups/subscriptions.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
@@ -59,7 +63,9 @@ import { clientIp, errorSchema, noQuery, sendError } from './http.js'
  * (MSGR-2.2-SERVER) the profile ciphertexts plus the presigned avatar URLs,
  * whose signatures are bearer credentials for the object until they expire,
  * and (MSGR-5.1-SERVER) the presigned attachment download URL, for the same
- * reason (an attachment upload URL is already covered by uploadUrl).
+ * reason (an attachment upload URL is already covered by uploadUrl), and
+ * (MSGR-9.1-SERVER) a backup's archive download URL plus the store receipt
+ * PUT /v1/backups/tier hands its subscription provider.
  */
 export const REDACTED_FIELDS: readonly string[] = [
   'number',
@@ -79,6 +85,8 @@ export const REDACTED_FIELDS: readonly string[] = [
   'uploadUrl',
   'avatarUrl',
   'downloadUrl',
+  'archiveDownloadUrl',
+  'receipt',
   // MSGR-7.1: a link code, and every field of the provisioning envelope the server relays but must never keep.
   'linkCode',
   'ephemeralPublicKey',
@@ -130,6 +138,12 @@ export interface PushDeps {
   readonly debounceMs?: number
 }
 
+/** Secure backups (MSGR-9.1-SERVER) knobs, wired with opts.accounts; production defaults when absent. */
+export interface BackupDeps {
+  /** Tier entitlement; the P2 StubSubscriptionProvider (grants any tier) when absent. Tests pass a denying fake. */
+  readonly subscriptions?: SubscriptionProvider
+}
+
 /** Options a caller (main.ts or a test) may pass to buildApp. */
 export interface BuildAppOptions {
   /** Where JSON log lines go; stdout (pino's default) when absent. Tests inject a capture stream. */
@@ -170,6 +184,8 @@ export interface BuildAppOptions {
   readonly objectStore?: ObjectStore
   /** Provisioning sockets waiting for a linking envelope (MSGR-7.1), wired with opts.accounts; a fresh registry when absent. */
   readonly provisioning?: ProvisioningRegistry
+  /** Secure backups (MSGR-9.1-SERVER), wired with opts.accounts; production defaults when absent. */
+  readonly backups?: BackupDeps
 }
 
 /**
@@ -229,7 +245,8 @@ export const errorEnvelopeSchema = {
  * POST /v1/attachments/upload-url, GET /v1/attachments/:attachmentId/download-url,
  * POST /v1/devices/link-code, GET /v1/devices, DELETE /v1/devices/:deviceId
  * and PUT /v1/provisioning/:address), the unauthenticated
- * GET /v1/accounts/username/link/:linkId and PUT /v1/devices/link, plus
+ * GET /v1/accounts/username/link/:linkId and PUT /v1/devices/link, the
+ * recovery-key-signed /v1/backups routes (MSGR-9.1-SERVER), plus
  * WebSocket delivery on /v1/websocket and /websocket, the provisioning socket
  * on /v1/provisioning/address and /provisioning/address, and push wake for
  * devices without a live socket. GET /metrics is always
@@ -385,6 +402,16 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     registerUsernameLinkResolveRoute(app, {
       links: usernameLinks,
       resolvePerMin: config.usernameLinkResolvePerMin,
+      ...(now === undefined ? {} : { now }),
+    })
+    // Root app, outside device auth: a backup belongs to a recovery key, not an
+    // account, so a wiped phone restores before it registers. Every request but
+    // PUT /v1/backups/auth is signed by the backup's auth key instead.
+    registerBackupRoutes(app, {
+      backups: new BackupStore(pool),
+      objects,
+      subscriptions: opts.backups?.subscriptions ?? new StubSubscriptionProvider(),
+      rateLimit: limits.perIp,
       ...(now === undefined ? {} : { now }),
     })
     const senders = opts.push?.senders ?? createPushSenders(config)

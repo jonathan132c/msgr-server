@@ -32,6 +32,8 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/profiles/        encrypted profiles (MSGR-2.2-SERVER): ProfileStore, PUT /v1/profile, GET /v1/profile/:aci,
                          POST /v1/profile/avatar/upload-url, and the ObjectStore port (SigV4-presigning S3 store,
                          in-memory store for tests, a 503-answering store when OBJECT_STORE_* is unset)
+    src/backups/         secure backups (MSGR-9.1-SERVER): BackupStore, the recovery-key-signed /v1/backups routes,
+                         the request-signature check (libsignal XEdDSA), the subscription-provider port and the sweep
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
     src/discovery/       contact discovery (MSGR-2.3): DiscoveryStore (read-only lookup), GET /v1/discovery/pepper,
                          POST /v1/discovery/numbers; see docs/discovery.md for the privacy ceiling
@@ -152,6 +154,18 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   CHECKed not equal). The blocker side cascades with the account; `blocked_aci`
   has no foreign key (any well-formed aci can be blocked) and is indexed for
   `deleteAccount`'s explicit delete of the rows naming a deleted account.
+- `backups` (0016) holds one secure backup per 16-byte `backup_id`: the auth
+  PUBLIC key (`auth_public_key`, CHECKed to 33 bytes starting 0x05), a random
+  `generation` the object keys derive from (`backups/<generation>/archive`,
+  `backup-media/<generation>/<mediaId>`), `tier` (`free`/`paid`),
+  `archive_bytes` (bigint, <= 5 GiB), `created_at`, `archive_updated_at` and
+  `last_used_at`. `backup_media` (0016) holds `(backup_id, media_id, size,
+  created_at)` per paid-tier media object and cascades with the backup;
+  `backup_deletions` (0016) queues object keys for a re-delete once every
+  upload URL for them is dead. No column could decrypt an archive: the
+  archiveKey, the media keys, the auth private key and the recovery key never
+  leave the client, and `src/db/schema.test.ts` pins the column lists. A backup
+  is linked to no account, so account deletion leaves it.
 - `POST /v1/registration` consumes the session (`consumed_at`) in the same
   transaction that creates or re-registers the account, so a refused (423)
   registration leaves the session usable for the retry with the PIN.
@@ -440,6 +454,57 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     up to 32 keys left unclaimed past 10 minutes, and deleting the account
     deletes the objects of its unclaimed keys along with its avatar. Each
     call also re-deletes up to 32 keys whose deferred re-delete is due.
+- Secure backups (MSGR-9.1-SERVER), on the root app, outside device auth: a
+  backup belongs to a recovery key, not an account, so a wiped phone restores
+  before it registers. The client derives a 16-byte `backupId`, an auth key
+  pair and an archiveKey from its recovery key (HKDF-SHA256, empty salt, info
+  `msgr-backup-id` / `msgr-backup-auth` / `msgr-backup-archive`; the contract
+  and its test vector are pinned in `src/backups/contract.test.ts`); only the
+  `backupId` and the auth PUBLIC key ever reach the server.
+  - Every route but `PUT /v1/backups/auth` is signed. Headers:
+    `X-Backup-Id` (standard base64 of the 16-byte backupId),
+    `X-Backup-Timestamp` (ms since the epoch) and `X-Backup-Signature`
+    (standard base64 of the 64-byte libsignal XEdDSA signature) over the UTF-8
+    string `<METHOD>\n<path and query>\n<timestamp>\n<lowercase hex SHA-256 of
+    the body>`, where the path is the `/v1/...` request target exactly as sent
+    (the edge proxy passes it through unchanged) and a body-less request hashes
+    zero bytes. A missing or malformed header, a timestamp more than 5 minutes
+    off, a wrong key, or a body, path or method other than the signed one is
+    the one fixed 401 `UNAUTHORIZED`. A well-formed, fresh request naming a
+    backupId with no live backup is 404 `NOT_FOUND`, so a deleted or expired
+    backup reads as gone. There is no nonce cache: a captured request replays
+    within the 5-minute window, which TLS makes impractical and every signed
+    route tolerates.
+  - `PUT /v1/backups/auth` `{publicKey}` with `X-Backup-Id` → 204 registers the
+    33-byte key (base64, 0x05 first; else 400). Idempotent for the same key;
+    409 `BACKUP_EXISTS` for another key while the backup is live: the server
+    cannot reset a backup, only a request signed by its key deletes it.
+  - `POST /v1/backups/upload-url` `{contentLength}` → 200 `{uploadUrl,
+    uploadHeaders: {"content-length"}}`: a presigned PUT for the sealed archive,
+    valid 1 hour, overwriting the previous one. 413 `PAYLOAD_TOO_LARGE` above
+    100 MiB on the free tier and above 5 GiB on the paid tier.
+  - `POST /v1/backups/media/upload-url` `{mediaId, contentLength}` → 200
+    `{uploadUrl, uploadHeaders}` for one re-sealed attachment (`mediaId`
+    `[A-Za-z0-9_-]{1,64}`; the same id always maps to the same object). 403
+    `PAID_TIER_REQUIRED` on the free tier; 413 above 100 MiB plus the chunked
+    AEAD's nonce and tags (104859228 bytes).
+  - `GET /v1/backups/media/{mediaId}/download-url` → 200 `{downloadUrl}`
+    (10 minutes, `cache-control: no-store`) or 404.
+  - `GET /v1/backups/info` → 200 `{tier, createdAt, lastUsedAt, archiveBytes?,
+    archiveUpdatedAt?, archiveDownloadUrl?, mediaCount, mediaBytes}`
+    (`cache-control: no-store`). `archiveBytes` is the size the latest archive
+    URL was signed for.
+  - `PUT /v1/backups/tier` `{tier: "free"|"paid", receipt?}` → 200 `{tier}` as
+    the subscription provider grants it, else 403 `NOT_ENTITLED`. P2 wires a
+    stub provider that grants any tier; billing is a later spike.
+  - `DELETE /v1/backups` → 204: the backup and its media rows go in one
+    transaction and every object is deleted right after; it is immediate and
+    unrecoverable. Each key is also queued for a re-delete once its 1-hour
+    upload URL is dead, so a late PUT cannot leave an object behind.
+  - A backup with no verified request for 180 days is 404 at once (database
+    clock); the hourly sweep deletes its rows and objects. Upload/download URLs
+    answer 503 `UNAVAILABLE` when no object store is configured. Backup routes
+    share the per-IP rate limit (`RATE_LIMIT_PER_MIN`).
 - `GET /metrics` (unprefixed, no device auth) serves Prometheus text counters
   `msgr_envelopes_pushed_total`, `msgr_envelopes_acked_total` and
   `msgr_envelopes_redelivered_total`, plus `msgr_push_attempts_total` and
@@ -455,7 +520,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - Logs are pino JSON lines carrying the server-minted `reqId`; `number`,
   `password`, `pin`, `code`, `authorization`, `nickname`, `reservationToken` and
   `token` (a push token), `nameCiphertext`, `aboutCiphertext`, `uploadUrl` and
-`avatarUrl` (presigned URLs are bearer credentials until they expire) are logged as `[Redacted]`.
+`avatarUrl`, `downloadUrl` and `archiveDownloadUrl` (presigned URLs are bearer credentials until they expire) and a
+  backup tier `receipt` are logged as `[Redacted]`.
   The one deliberate exception is the dev-only `log` verification sender's
   `verificationCode` field; never select it where real users can register.
 

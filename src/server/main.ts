@@ -1,4 +1,5 @@
 import { ATTACHMENT_SWEEP_INTERVAL_MS, startAttachmentSweep } from '../attachments/sweep.js'
+import { BACKUP_SWEEP_INTERVAL_MS, startBackupSweep } from '../backups/sweep.js'
 import { loadConfigOrReport } from '../config.js'
 import { createPool } from '../db/pool.js'
 import { ConnectionRegistry } from '../delivery/websocket.js'
@@ -26,7 +27,7 @@ if (config === undefined) {
   // Held here, like the mailbox: push wake (MSGR-1.8) asks it about live sockets and adds its counters to metrics.
   const connections = new ConnectionRegistry()
   const metrics = new MetricsRegistry()
-  // One object store for the process: the avatar/attachment routes mint URLs on it and the attachment sweep (MSGR-5.1) deletes through it.
+  // One object store for the process: the avatar/attachment/backup routes mint URLs on it and the attachment (MSGR-5.1) and backup (MSGR-9.1) sweeps delete through it.
   const objects = createObjectStore(config)
   const app = buildApp(config, { registration: { pool }, accounts: { pool }, mailbox, connections, metrics, objectStore: objects })
   const sweep = startSessionSweep(pool, SESSION_SWEEP_INTERVAL_MS, app.log)
@@ -36,11 +37,13 @@ if (config === undefined) {
     connections.closeDevice(aci, deviceId, code, reason)
   })
   const attachmentSweep = startAttachmentSweep(pool, objects, ATTACHMENT_SWEEP_INTERVAL_MS, app.log)
+  const backupSweep = startBackupSweep(pool, objects, BACKUP_SWEEP_INTERVAL_MS, app.log)
   app.addHook('onClose', async () => {
     sweep.stop()
     messageSweep.stop()
     deviceSweep.stop()
     attachmentSweep.stop()
+    backupSweep.stop()
     await pool.end()
   })
   await app.listen({ port: config.port, host: '0.0.0.0' })

@@ -38,6 +38,21 @@ const PLAINTEXT_PROFILE_COLUMNS = new Set(['name', 'display_name', 'given_name',
 const ATTACHMENT_COLUMNS = ['id', 'size', 'created_at', 'uploader_aci']
 const ATTACHMENT_FORBIDDEN = /key|file|name|content|mime|type/
 
+// Secure backups (MSGR-9.1-SERVER AC4: "the backups table holds no column
+// that could decrypt an archive"). The archive is sealed under an archiveKey
+// and each media object under a media key that only the client derives from
+// its recovery key; the server keeps the backupId, the auth PUBLIC key that
+// checks request signatures, a random generation the object keys derive from,
+// the tier, byte counts and timestamps. Pinned as exact allowlists, plus a
+// name guard that fails any key, nonce, ciphertext, recovery or secret column:
+// auth_public_key is the ONE column allowed to say "key", and only as bytea
+// (the 33-byte CHECK keeps a 32-byte private scalar or archiveKey out of it).
+const BACKUP_COLUMNS = ['backup_id', 'auth_public_key', 'generation', 'tier', 'archive_bytes', 'created_at', 'archive_updated_at', 'last_used_at']
+const BACKUP_MEDIA_COLUMNS = ['backup_id', 'media_id', 'size', 'created_at']
+const BACKUP_TABLES = new Set(['backups', 'backup_media', 'backup_deletions'])
+const BACKUP_FORBIDDEN = /key|recovery|private|secret|seed|nonce|cipher|plain|password|kdf|salt|token/
+const BACKUP_KEY_EXEMPTIONS: Record<string, string> = { 'backups.auth_public_key': 'bytea', 'backup_deletions.object_key': 'text' }
+
 interface Column {
   table: string
   name: string
@@ -115,6 +130,13 @@ function attachmentMetadataViolations(columns: readonly Column[]): string[] {
     .map((column) => `${column.table}.${column.name} (${column.type})`)
 }
 
+function backupSecretViolations(columns: readonly Column[]): string[] {
+  return columns
+    .filter((column) => BACKUP_TABLES.has(column.table) && BACKUP_FORBIDDEN.test(column.name))
+    .filter((column) => BACKUP_KEY_EXEMPTIONS[`${column.table}.${column.name}`] !== column.type)
+    .map((column) => `${column.table}.${column.name} (${column.type})`)
+}
+
 async function repoColumns(): Promise<Column[]> {
   const dir = defaultMigrationsDir()
   const columns: Column[] = []
@@ -154,6 +176,22 @@ describe('declaredColumns', () => {
     ])
     expect(attachmentMetadataViolations(declaredColumns('ALTER TABLE attachments ADD COLUMN mime text;'))).toEqual(['attachments.mime (text)'])
     expect(attachmentMetadataViolations(declaredColumns('ALTER TABLE attachments ADD COLUMN encryption_key bytea;'))).toEqual(['attachments.encryption_key (bytea)'])
+  })
+
+  it('finds a backup column that could decrypt an archive, which the guard must reject (MSGR-9.1-SERVER)', () => {
+    const columns = declaredColumns(
+      'CREATE TABLE backups (backup_id bytea PRIMARY KEY, auth_public_key bytea, archive_key bytea, recovery_key text, auth_private_key bytea, archive_nonce bytea, tier text);',
+    )
+    expect(backupSecretViolations(columns)).toEqual([
+      'backups.archive_key (bytea)',
+      'backups.recovery_key (text)',
+      'backups.auth_private_key (bytea)',
+      'backups.archive_nonce (bytea)',
+    ])
+    expect(backupSecretViolations(declaredColumns('ALTER TABLE backup_media ADD COLUMN media_key bytea;'))).toEqual(['backup_media.media_key (bytea)'])
+    expect(backupSecretViolations(declaredColumns('ALTER TABLE backups ADD COLUMN kdf_salt bytea;'))).toEqual(['backups.kdf_salt (bytea)'])
+    // The exemption is pinned to its type: a text "public key" could hold anything.
+    expect(backupSecretViolations(declaredColumns('CREATE TABLE backups (auth_public_key text);'))).toEqual(['backups.auth_public_key (text)'])
   })
 
   it('rejects an exempt name re-typed to hold a number', () => {
@@ -264,6 +302,26 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'group_invite_links', name: 'created_at', type: 'timestamptz' },
     ])
     expect(columns).toContainEqual({ table: 'messages', name: 'group_id', type: 'uuid' })
+  })
+
+  it('MSGR-9.1 AC4: adds backups and backup_media with no column that could decrypt an archive (0016)', async () => {
+    const all = await repoColumns()
+    expect(all.filter((c) => c.table === 'backups')).toEqual([
+      { table: 'backups', name: 'backup_id', type: 'bytea' },
+      { table: 'backups', name: 'auth_public_key', type: 'bytea' },
+      { table: 'backups', name: 'generation', type: 'uuid' },
+      { table: 'backups', name: 'tier', type: 'text' },
+      { table: 'backups', name: 'archive_bytes', type: 'bigint' },
+      { table: 'backups', name: 'created_at', type: 'timestamptz' },
+      { table: 'backups', name: 'archive_updated_at', type: 'timestamptz' },
+      { table: 'backups', name: 'last_used_at', type: 'timestamptz' },
+    ])
+    expect(all.filter((c) => c.table === 'backup_media').map((c) => c.name)).toEqual(BACKUP_MEDIA_COLUMNS)
+    expect(all.filter((c) => c.table === 'backup_deletions')).toEqual([
+      { table: 'backup_deletions', name: 'object_key', type: 'text' },
+      { table: 'backup_deletions', name: 'delete_after', type: 'timestamptz' },
+    ])
+    expect(backupSecretViolations(all)).toEqual([])
   })
 
   it('adds blocks holding only (blocker_aci, blocked_aci) pairs and a timestamp (0011, MSGR-2.5)', async () => {
@@ -466,6 +524,39 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
       [group],
     )
     expect(left).toEqual([{ m: 0, l: 0 }])
+  })
+
+  it('MSGR-9.1 AC4: the live backups tables hold exactly the allowlisted columns, and auth_public_key refuses a 32-byte secret (0016)', async () => {
+    const live = async (table: string) => (await pool.query<{ column_name: string, udt_name: string }>(
+      `SELECT column_name, udt_name FROM information_schema.columns
+       WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`,
+      [schema, table],
+    )).rows
+    const backups = await live('backups')
+    expect(backups.map((r) => r.column_name)).toEqual(BACKUP_COLUMNS)
+    expect(backups.map((r) => r.udt_name)).toEqual(['bytea', 'bytea', 'uuid', 'text', 'int8', 'timestamptz', 'timestamptz', 'timestamptz'])
+    expect((await live('backup_media')).map((r) => r.column_name)).toEqual(BACKUP_MEDIA_COLUMNS)
+    const columns = [
+      ...backups.map((r) => ({ table: 'backups', name: r.column_name, type: r.udt_name })),
+      ...(await live('backup_media')).map((r) => ({ table: 'backup_media', name: r.column_name, type: r.udt_name })),
+    ]
+    expect(backupSecretViolations(columns)).toEqual([])
+
+    const insert = (id: Buffer, key: Buffer, generation: string) =>
+      pool.query('INSERT INTO backups (backup_id, auth_public_key, generation) VALUES ($1, $2, $3)', [id, key, generation])
+    // 32 bytes is the size of a private key or the archiveKey: refused.
+    await expect(insert(Buffer.alloc(16, 1), Buffer.alloc(32, 5), 'e1c9a7e5-5b2f-4c8d-9e0a-1f2b3c4d5e6f')).rejects.toThrow(/backups_auth_public_key_shape/)
+    await expect(insert(Buffer.alloc(16, 1), Buffer.concat([Buffer.from([6]), Buffer.alloc(32, 5)]), 'e2c9a7e5-5b2f-4c8d-9e0a-1f2b3c4d5e6f')).rejects.toThrow(/backups_auth_public_key_shape/)
+    await expect(insert(Buffer.alloc(15, 1), Buffer.concat([Buffer.from([5]), Buffer.alloc(32, 5)]), 'e3c9a7e5-5b2f-4c8d-9e0a-1f2b3c4d5e6f')).rejects.toThrow(/backups_backup_id_len/)
+    await insert(Buffer.alloc(16, 1), Buffer.concat([Buffer.from([5]), Buffer.alloc(32, 5)]), 'e4c9a7e5-5b2f-4c8d-9e0a-1f2b3c4d5e6f')
+    await expect(pool.query('UPDATE backups SET archive_bytes = 5368709121')).rejects.toThrow(/backups_archive_bytes_check/)
+    await pool.query('UPDATE backups SET archive_bytes = 5368709120')
+    await expect(pool.query(`UPDATE backups SET tier = 'gold'`)).rejects.toThrow(/backups_tier_check/)
+    await expect(pool.query(`INSERT INTO backup_media (backup_id, media_id, size) VALUES ($1, 'a/b', 1)`, [Buffer.alloc(16, 1)])).rejects.toThrow(/backup_media_media_id_shape/)
+    await pool.query(`INSERT INTO backup_media (backup_id, media_id, size) VALUES ($1, 'att-1', 1)`, [Buffer.alloc(16, 1)])
+    await pool.query('DELETE FROM backups WHERE backup_id = $1', [Buffer.alloc(16, 1)])
+    const { rows } = await pool.query('SELECT 1 FROM backup_media')
+    expect(rows).toEqual([])
   })
 
   it('refuses a registration lock hash without its timestamp (accounts_registration_lock_pair)', async () => {

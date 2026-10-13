@@ -3,6 +3,9 @@ import { testConfig } from '../testing/fixtures.js'
 import {
   ATTACHMENT_MAX_BYTES,
   AVATAR_MAX_BYTES,
+  BACKUP_ARCHIVE_MAX_BYTES,
+  BACKUP_FREE_ARCHIVE_MAX_BYTES,
+  BACKUP_MEDIA_MAX_BYTES,
   InMemoryObjectStore,
   ObjectStoreError,
   ObjectStoreUnavailableError,
@@ -33,7 +36,23 @@ describe('objectMaxBytes (MSGR-5.1-SERVER)', () => {
     expect(ATTACHMENT_MAX_BYTES).toBe(100 * 1024 * 1024)
   })
 
-  it.each(['other/x', 'attachment/x', 'x', '', 'toString/x', '__proto__/x'])('has no cap for the unknown prefix %j', (key) => {
+  it('MSGR-9.1: caps a backup archive at 5 GiB and a backup media object at a re-sealed 100 MiB attachment', () => {
+    const archive = 'backups/2f1c9a7e-5b2f-4c8d-9e0a-1f2b3c4d5e6f/archive'
+    const media = 'backup-media/2f1c9a7e-5b2f-4c8d-9e0a-1f2b3c4d5e6f/AbC_-123'
+    expect(BACKUP_ARCHIVE_MAX_BYTES).toBe(5 * 1024 ** 3)
+    expect(BACKUP_FREE_ARCHIVE_MAX_BYTES).toBe(100 * 1024 * 1024)
+    // 100 MiB plaintext + 12-byte base nonce + 101 chunk tags of 16 bytes.
+    expect(BACKUP_MEDIA_MAX_BYTES).toBe(104_857_600 + 12 + 1616)
+    expect(objectMaxBytes(archive)).toBe(BACKUP_ARCHIVE_MAX_BYTES)
+    expect(objectMaxBytes(media)).toBe(BACKUP_MEDIA_MAX_BYTES)
+    const store = new S3ObjectStore(S3_CONFIG, { now: () => AT })
+    expect(store.signedUploadUrl(archive, BACKUP_ARCHIVE_MAX_BYTES, 3600).headers['content-length']).toBe('5368709120')
+    expect(() => store.signedUploadUrl(archive, BACKUP_ARCHIVE_MAX_BYTES + 1, 3600)).toThrow(RangeError)
+    expect(store.signedUploadUrl(media, BACKUP_MEDIA_MAX_BYTES, 3600).headers['content-length']).toBe(String(BACKUP_MEDIA_MAX_BYTES))
+    expect(() => store.signedUploadUrl(media, BACKUP_MEDIA_MAX_BYTES + 1, 3600)).toThrow(RangeError)
+  })
+
+  it.each(['other/x', 'attachment/x', 'backup/x', 'backupmedia/x', 'x', '', 'toString/x', '__proto__/x'])('has no cap for the unknown prefix %j', (key) => {
     expect(objectMaxBytes(key)).toBeUndefined()
   })
 })

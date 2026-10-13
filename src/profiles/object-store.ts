@@ -2,8 +2,9 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { FastifyBaseLogger } from 'fastify'
 import type { Config, ObjectStoreConfig } from '../config.js'
 
-// The object store port: avatars (MSGR-2.2-SERVER) and attachments
-// (MSGR-5.1-SERVER). The server never sees an object's bytes: the client
+// The object store port: avatars (MSGR-2.2-SERVER), attachments
+// (MSGR-5.1-SERVER) and secure backups (MSGR-9.1-SERVER: one sealed archive
+// per backup plus, on the paid tier, re-sealed attachment media). The server never sees an object's bytes: the client
 // encrypts it (an avatar under its profile key, an attachment under a
 // per-attachment key it sends only inside the E2E message envelope) and
 // uploads it straight to the store through a presigned PUT URL, and other
@@ -17,12 +18,32 @@ export const AVATAR_MAX_BYTES = 1_048_576
 /** Largest attachment object a presigned upload accepts: 100 MiB (ticket MSGR-5.1-SERVER). */
 export const ATTACHMENT_MAX_BYTES = 104_857_600
 
+/**
+ * Largest backup archive object a presigned upload accepts: 5 GiB, the paid
+ * tier's cap and also S3's single-PUT ceiling (ticket MSGR-9.1-SERVER). The
+ * free tier's lower cap is the route's job: a key prefix cannot know the tier.
+ */
+export const BACKUP_ARCHIVE_MAX_BYTES = 5_368_709_120
+
+/** Largest backup archive the free tier may upload: 100 MiB (ticket MSGR-9.1-SERVER). Enforced by POST /v1/backups/upload-url. */
+export const BACKUP_FREE_ARCHIVE_MAX_BYTES = 104_857_600
+
+/**
+ * Largest backup media object: a 100 MiB attachment re-sealed under the
+ * chunked AEAD contract (ticket MSGR-9.1-SERVER), i.e. the plaintext plus the
+ * 12-byte base nonce plus one 16-byte tag per 1 MiB chunk. 100 MiB is exactly
+ * 100 chunks; one more tag covers a final (possibly empty) chunk, so 101 tags.
+ */
+export const BACKUP_MEDIA_MAX_BYTES = ATTACHMENT_MAX_BYTES + 12 + 16 * 101
+
 // The cap per key prefix (the key's first path segment). Keyed by the
 // server-minted prefix rather than passed by the caller, so the in-memory
 // store can enforce it on the body from the URL alone, whatever URL arrives.
 const MAX_BYTES_BY_PREFIX: Readonly<Record<string, number>> = Object.freeze({
   avatars: AVATAR_MAX_BYTES,
   attachments: ATTACHMENT_MAX_BYTES,
+  backups: BACKUP_ARCHIVE_MAX_BYTES,
+  'backup-media': BACKUP_MEDIA_MAX_BYTES,
 })
 
 /** The largest object an upload to `key` may carry, from its first path segment; undefined for a prefix no route mints (ticket MSGR-5.1-SERVER). */
@@ -49,7 +70,7 @@ export interface SignedUpload {
   readonly headers: Readonly<Record<string, string>>
 }
 
-/** The object store the profile, attachment and account-deletion code depend on. */
+/** The object store the profile, attachment, backup and account-deletion code depend on. */
 export interface ObjectStore {
   /**
    * A presigned PUT for exactly `contentLength` bytes (1..objectMaxBytes(key))
