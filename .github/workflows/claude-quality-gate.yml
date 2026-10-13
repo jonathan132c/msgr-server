@@ -44,7 +44,7 @@ jobs:
         # The database suites skip LOUDLY without MSGR_TEST_DATABASE_URL; the service below makes them run.
         env:
           MSGR_TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/scratch
-        run: npm test
+        run: npm run test:coverage
       - name: Build
         run: npm run build
       - name: Dependency audit
