@@ -62,6 +62,51 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await store.delete(aci, 1)).toBe(false)
   })
 
+  it('stores an apns-voip token beside the regular one without replacing it (MSGR-8.1)', async () => {
+    const aci = await account([1])
+    await store.upsert(aci, 1, { platform: 'apns', token: 'regular' })
+    await store.upsert(aci, 1, { platform: 'apns-voip', token: 'voip' })
+    expect(await store.get(aci, 1)).toEqual({ platform: 'apns', token: 'regular' })
+    expect(await store.get(aci, 1, 'regular')).toEqual({ platform: 'apns', token: 'regular' })
+    expect(await store.get(aci, 1, 'voip')).toEqual({ platform: 'apns-voip', token: 'voip' })
+    // A rotated VoIP token replaces only the VoIP slot.
+    await store.upsert(aci, 1, { platform: 'apns-voip', token: 'voip-2' })
+    expect(await store.get(aci, 1, 'voip')).toEqual({ platform: 'apns-voip', token: 'voip-2' })
+    expect(await store.get(aci, 1)).toEqual({ platform: 'apns', token: 'regular' })
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM push_tokens WHERE aci = $1', [aci])
+    expect(rows[0]?.n).toBe(2)
+  })
+
+  it('replaces only the regular slot when a device switches provider, keeping its VoIP token (MSGR-8.1)', async () => {
+    const aci = await account([1])
+    await store.upsert(aci, 1, { platform: 'apns', token: 'regular' })
+    await store.upsert(aci, 1, { platform: 'apns-voip', token: 'voip' })
+    await store.upsert(aci, 1, { platform: 'fcm', token: 'switched' })
+    expect(await store.get(aci, 1)).toEqual({ platform: 'fcm', token: 'switched' })
+    expect(await store.get(aci, 1, 'voip')).toEqual({ platform: 'apns-voip', token: 'voip' })
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM push_tokens WHERE aci = $1', [aci])
+    expect(rows[0]?.n).toBe(2)
+  })
+
+  it('deletes both slots with no onlyToken, and with onlyToken just the named one (MSGR-8.1)', async () => {
+    const aci = await account([1])
+    await store.upsert(aci, 1, { platform: 'apns', token: 'regular' })
+    await store.upsert(aci, 1, { platform: 'apns-voip', token: 'voip' })
+    expect(await store.delete(aci, 1, 'voip')).toBe(true)
+    expect(await store.get(aci, 1, 'voip')).toBeUndefined()
+    expect(await store.get(aci, 1)).toEqual({ platform: 'apns', token: 'regular' })
+    await store.upsert(aci, 1, { platform: 'apns-voip', token: 'voip' })
+    expect(await store.delete(aci, 1)).toBe(true)
+    expect(await store.get(aci, 1)).toBeUndefined()
+    expect(await store.get(aci, 1, 'voip')).toBeUndefined()
+  })
+
+  it('answers undefined for the VoIP slot of a device with only a regular token', async () => {
+    const aci = await account([1])
+    await store.upsert(aci, 1, { platform: 'fcm', token: 'only' })
+    expect(await store.get(aci, 1, 'voip')).toBeUndefined()
+  })
+
   it('drops the token with its device (re-registration deletes devices)', async () => {
     const aci = await account([1])
     await store.upsert(aci, 1, { platform: 'fcm', token: 'gone-with-device' })

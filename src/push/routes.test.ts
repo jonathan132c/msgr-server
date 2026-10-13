@@ -9,7 +9,7 @@ import { MetricsRegistry } from '../metrics/registry.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
-import { LogPushSender } from './push-sender.js'
+import { LogPushSender, fcmWakeMessage } from './push-sender.js'
 import { MAX_PUSH_TOKEN_LENGTH } from './routes.js'
 import { PushTokenStore } from './token-store.js'
 
@@ -19,6 +19,7 @@ announceDbSkip(DB_SUITE)
 const PUSH = '/v1/accounts/push'
 const PASSWORD = 'device-password-0123456789abcdef'
 const APNS_TOKEN = '0f'.repeat(32)
+const VOIP_TOKEN = 'e1'.repeat(32)
 const FCM_TOKEN = 'dGVzdC1mY20tdG9rZW4:APA91b_secret-ish-token.0123'
 
 interface ErrorBody {
@@ -79,6 +80,8 @@ describe('push token routes: wiring, auth and schema before any database work (n
     ['a token with a path separator', { platform: 'fcm', token: 'abc/def' }],
     ['a non-hex APNs token', { platform: 'apns', token: 'z'.repeat(64) }],
     ['a short APNs token', { platform: 'apns', token: 'ab'.repeat(8) }],
+    ['a non-hex apns-voip token (MSGR-8.1)', { platform: 'apns-voip', token: FCM_TOKEN }],
+    ['a short apns-voip token (MSGR-8.1)', { platform: 'apns-voip', token: 'ab'.repeat(8) }],
     ['a client-chosen device id', { platform: 'fcm', token: FCM_TOKEN, deviceId: 2 }],
     ['an aci in the body', { platform: 'fcm', token: FCM_TOKEN, aci: randomUUID() }],
   ])('rejects %s with 400 before auth', async (_what, payload) => {
@@ -92,6 +95,7 @@ describe('push token routes: wiring, auth and schema before any database work (n
     app = withIdlePool()
     expect((await app.inject({ method: 'PUT', url: PUSH, payload: { platform: 'apns', token: APNS_TOKEN } })).statusCode).toBe(401)
     expect((await app.inject({ method: 'PUT', url: PUSH, payload: { platform: 'fcm', token: FCM_TOKEN } })).statusCode).toBe(401)
+    expect((await app.inject({ method: 'PUT', url: PUSH, payload: { platform: 'apns-voip', token: VOIP_TOKEN } })).statusCode).toBe(401)
   })
 
   it('rejects any query string with 400', async () => {
@@ -143,12 +147,18 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return aci
   }
 
-  function appWith(capture: LogCapture, fcm = new LogPushSender('fcm'), apns = new LogPushSender('apns'), metrics = new MetricsRegistry()): FastifyInstance {
+  function appWith(
+    capture: LogCapture,
+    fcm = new LogPushSender('fcm'),
+    apns = new LogPushSender('apns'),
+    metrics = new MetricsRegistry(),
+    apnsVoip = new LogPushSender('apns-voip'),
+  ): FastifyInstance {
     return buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
       logStream: capture,
       accounts: { pool, now: frozenClock() },
       metrics,
-      push: { senders: { apns, fcm } },
+      push: { senders: { apns, fcm, 'apns-voip': apnsVoip } },
     })
   }
 
@@ -211,5 +221,104 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(metrics.render()).toContain('msgr_push_attempts_total 1\n')
     expect(metrics.render()).toContain('msgr_push_failures_total 0\n')
     expect(capture.raw.join('\n')).not.toContain(FCM_TOKEN)
+  })
+
+  // MSGR-8.1-SERVER AC2, end to end: PUT /v1/accounts/push -> PUT /v1/messages -> the log push senders.
+  describe('call-offer wakes (MSGR-8.1)', () => {
+    async function register(target: FastifyInstance, aci: string, platform: string, token: string): Promise<void> {
+      const res = await target.inject({ method: 'PUT', url: PUSH, payload: { platform, token }, headers: { authorization: basic(aci, 1, PASSWORD) } })
+      expect(res.statusCode).toBe(204)
+    }
+
+    async function sendCall(target: FastifyInstance, from: string, to: string, registrationId: number, extra: Record<string, unknown>): Promise<number> {
+      const res = await target.inject({
+        method: 'PUT',
+        url: `/v1/messages/${to}`,
+        payload: {
+          timestamp: 1_700_000_000_123,
+          messages: [{ destinationDeviceId: 1, destinationRegistrationId: registrationId, type: 'call', content: randomBytes(64).toString('base64'), ...extra }],
+        },
+        headers: { authorization: basic(from, 1, PASSWORD) },
+      })
+      return res.statusCode
+    }
+
+    it('stores an apns-voip token beside the regular one: both PUTs keep two rows, and DELETE removes both', async () => {
+      const aci = await account({ 1: 31 })
+      app = appWith(new LogCapture())
+      await register(app, aci, 'apns', APNS_TOKEN)
+      await register(app, aci, 'apns-voip', VOIP_TOKEN)
+      expect(await tokens.get(aci, 1)).toEqual({ platform: 'apns', token: APNS_TOKEN })
+      expect(await tokens.get(aci, 1, 'voip')).toEqual({ platform: 'apns-voip', token: VOIP_TOKEN })
+      const del = await app.inject({ method: 'DELETE', url: PUSH, headers: { authorization: basic(aci, 1, PASSWORD) } })
+      expect(del.statusCode).toBe(204)
+      const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM push_tokens WHERE aci = $1', [aci])
+      expect(rows[0]?.n).toBe(0)
+    })
+
+    it('an offer envelope to an offline device with an apns-voip token sends one content-free VoIP push and no background wake (AC2)', async () => {
+      const sender = await account({ 1: 1 })
+      const recipient = await account({ 1: 41 })
+      const apns = new LogPushSender('apns')
+      const voip = new LogPushSender('apns-voip')
+      const capture = new LogCapture()
+      app = appWith(capture, new LogPushSender('fcm'), apns, new MetricsRegistry(), voip)
+      await register(app, recipient, 'apns', APNS_TOKEN)
+      await register(app, recipient, 'apns-voip', VOIP_TOKEN)
+      expect(await sendCall(app, sender, recipient, 41, { callOffer: true })).toBe(200)
+      // close() waits for in-flight wakes: the wake's own completion signal, not a sleep.
+      await app.close()
+      app = undefined
+      expect(voip.wakes).toEqual([{ platform: 'apns-voip', payload: { aps: {} } }])
+      expect(apns.wakes).toEqual([])
+      expect(capture.raw.join('\n')).not.toContain(VOIP_TOKEN)
+    })
+
+    it('an answer envelope (type call, no callOffer) to the same device sends the ordinary background wake only (AC2)', async () => {
+      const sender = await account({ 1: 1 })
+      const recipient = await account({ 1: 42 })
+      const apns = new LogPushSender('apns')
+      const voip = new LogPushSender('apns-voip')
+      app = appWith(new LogCapture(), new LogPushSender('fcm'), apns, new MetricsRegistry(), voip)
+      await register(app, recipient, 'apns', APNS_TOKEN)
+      await register(app, recipient, 'apns-voip', VOIP_TOKEN)
+      expect(await sendCall(app, sender, recipient, 42, {})).toBe(200)
+      await app.close()
+      app = undefined
+      expect(apns.wakes).toEqual([{ platform: 'apns', payload: { aps: { 'content-available': 1 } } }])
+      expect(voip.wakes).toEqual([])
+    })
+
+    it('callOffer: false is an ordinary wake too', async () => {
+      const sender = await account({ 1: 1 })
+      const recipient = await account({ 1: 44 })
+      const apns = new LogPushSender('apns')
+      const voip = new LogPushSender('apns-voip')
+      app = appWith(new LogCapture(), new LogPushSender('fcm'), apns, new MetricsRegistry(), voip)
+      await register(app, recipient, 'apns', APNS_TOKEN)
+      await register(app, recipient, 'apns-voip', VOIP_TOKEN)
+      expect(await sendCall(app, sender, recipient, 44, { callOffer: false })).toBe(200)
+      await app.close()
+      app = undefined
+      expect(apns.wakes).toHaveLength(1)
+      expect(voip.wakes).toEqual([])
+    })
+
+    it('an offer envelope to an offline FCM device sends one high-priority data-only wake (AC2)', async () => {
+      const sender = await account({ 1: 1 })
+      const recipient = await account({ 1: 43 })
+      const fcm = new LogPushSender('fcm')
+      const voip = new LogPushSender('apns-voip')
+      app = appWith(new LogCapture(), fcm, new LogPushSender('apns'), new MetricsRegistry(), voip)
+      await register(app, recipient, 'fcm', FCM_TOKEN)
+      expect(await sendCall(app, sender, recipient, 43, { callOffer: true })).toBe(200)
+      await app.close()
+      app = undefined
+      expect(fcm.wakes).toEqual([{ platform: 'fcm', payload: { wake: '1' } }])
+      expect(voip.wakes).toEqual([])
+      const message = fcmWakeMessage(FCM_TOKEN).message
+      expect(message.android.priority).toBe('high')
+      expect(message).not.toHaveProperty('notification')
+    })
   })
 })

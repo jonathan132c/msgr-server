@@ -154,7 +154,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
       logStream: capture,
       accounts: { pool, now: frozenClock() },
-      push: { senders: { apns: new LogPushSender('apns'), fcm: new LogPushSender('fcm') } },
+      push: { senders: { apns: new LogPushSender('apns'), fcm: new LogPushSender('fcm'), 'apns-voip': new LogPushSender('apns-voip') } },
     })
   }
 

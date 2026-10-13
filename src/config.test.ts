@@ -8,12 +8,13 @@ import {
   DEFAULT_USERNAME_LINK_RESOLVE_PER_MIN,
   DEFAULT_USERNAME_LOOKUP_PER_MIN,
   SECRET_KEYS,
+  TURN_CREDENTIAL_TTL_SECONDS,
   configDigest,
   loadConfig,
   loadConfigOrReport,
 } from './config.js'
 import { buildSha } from './version.js'
-import { apnsTestEnv, fcmTestEnv, testPushKeys } from './testing/fixtures.js'
+import { TEST_TURN_SECRET, apnsTestEnv, fcmTestEnv, testPushKeys, testTurnEnv } from './testing/fixtures.js'
 
 // loadConfig takes env as an argument, so cases pass crafted objects instead of
 // stubbing process.env — no module-level env read to reset.
@@ -370,6 +371,47 @@ describe('loadConfig: object store (MSGR-2.2-SERVER)', () => {
   })
 })
 
+describe('loadConfig: TURN relay (MSGR-8.1-SERVER)', () => {
+  it('boots without TURN: the key is absent, not undefined', () => {
+    expect('turn' in loadConfig(valid)).toBe(false)
+  })
+
+  it('parses TURN_SECRET and a comma-separated TURN_URIS list, trimming spaces', () => {
+    const config = loadConfig({ ...valid, TURN_SECRET: TEST_TURN_SECRET, TURN_URIS: ' turn:t.example.test:3478?transport=udp , turns:t.example.test:5349?transport=tcp' })
+    expect(config.turn).toEqual({
+      secret: TEST_TURN_SECRET,
+      uris: ['turn:t.example.test:3478?transport=udp', 'turns:t.example.test:5349?transport=tcp'],
+    })
+    expect(TURN_CREDENTIAL_TTL_SECONDS).toBe(3600)
+  })
+
+  it('names the missing key when only one TURN_* key is set, never echoing the secret', () => {
+    const err = errorOf({ ...valid, TURN_SECRET: TEST_TURN_SECRET })
+    expect(err.key).toBe('TURN_URIS')
+    expect(err.message).not.toContain(TEST_TURN_SECRET)
+    expect(errorOf({ ...valid, TURN_URIS: testTurnEnv()['TURN_URIS'] }).key).toBe('TURN_SECRET')
+  })
+
+  it('refuses a TURN_SECRET shorter than 32 characters without echoing it', () => {
+    const err = errorOf({ ...valid, ...testTurnEnv(), TURN_SECRET: 'short-turn-secret' })
+    expect(err.key).toBe('TURN_SECRET')
+    expect(err.message).not.toContain('short-turn-secret')
+  })
+
+  it.each([
+    ['no TLS URI', 'turn:t.example.test:3478?transport=udp,turn:t.example.test:3478?transport=tcp'],
+    ['no plain URI', 'turns:t.example.test:5349'],
+    ['a stun: URI', 'stun:t.example.test,turn:t.example.test,turns:t.example.test'],
+    ['an http URL', 'https://t.example.test,turns:t.example.test'],
+    ['an unknown transport', 'turn:t.example.test?transport=sctp,turns:t.example.test'],
+    ['a port out of range', 'turn:t.example.test:70000,turns:t.example.test'],
+    ['credentials in the URI', 'turn:user@t.example.test,turns:t.example.test'],
+    ['an empty entry', 'turn:t.example.test,,turns:t.example.test'],
+  ])('refuses TURN_URIS with %s', (_what, uris) => {
+    expect(errorOf({ ...valid, ...testTurnEnv(), TURN_URIS: uris }).key).toBe('TURN_URIS')
+  })
+})
+
 describe('loadConfigOrReport', () => {
   it('reports APNS_KEY_P8 on stderr when APNS_TOPIC is set without it, so boot exits non-zero (AC5)', () => {
     const lines: string[] = []
@@ -421,7 +463,15 @@ describe('configDigest', () => {
       'APNS_KEY_P8',
       'FCM_SERVICE_ACCOUNT_JSON',
       'OBJECT_STORE_SECRET_ACCESS_KEY',
+      'TURN_SECRET',
     ])
+  })
+
+  it('excludes the secret TURN_SECRET but covers TURN_URIS, and only when TURN is configured (MSGR-8.1)', () => {
+    const turn = { ...valid, ...testTurnEnv() }
+    expect(configDigest(loadConfig({ ...turn, TURN_SECRET: 'b'.repeat(40) }))).toBe(configDigest(loadConfig(turn)))
+    expect(configDigest(loadConfig({ ...turn, TURN_URIS: 'turn:a.example.test,turns:a.example.test:5349' }))).not.toBe(configDigest(loadConfig(turn)))
+    expect(configDigest(loadConfig(turn))).not.toBe(configDigest(loadConfig(valid)))
   })
 
   it('excludes the secret OBJECT_STORE_SECRET_ACCESS_KEY but covers the rest of the block', () => {

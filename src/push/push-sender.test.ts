@@ -9,7 +9,9 @@ import { TEST_ENV, apnsTestEnv, fcmTestEnv } from '../testing/fixtures.js'
 import {
   APNS_JWT_TTL_MS,
   APNS_ORIGINS,
+  APNS_VOIP_PAYLOAD,
   APNS_WAKE_PAYLOAD,
+  ApnsProviderToken,
   ApnsPushSender,
   FCM_API_BASE,
   FCM_SCOPE,
@@ -107,6 +109,74 @@ describe('LogPushSender', () => {
     const sender = new LogPushSender('apns')
     await sender.send(APNS_TOKEN)
     expect(sender.wakes).toEqual([{ platform: 'apns', payload: { aps: { 'content-available': 1 } } }])
+  })
+
+  it('records the apns-voip wake as an empty aps: no alert, sound, badge or data (MSGR-8.1)', async () => {
+    const sender = new LogPushSender('apns-voip')
+    await sender.send(APNS_TOKEN)
+    expect(sender.wakes).toEqual([{ platform: 'apns-voip', payload: { aps: {} } }])
+    expect(sender.wakes[0]?.payload).toBe(APNS_VOIP_PAYLOAD)
+  })
+})
+
+describe('ApnsPushSender kind voip (MSGR-8.1)', () => {
+  it('sends a PushKit push: push type voip, priority 10, the .voip topic, expiration 0, body exactly {aps: {}}', async () => {
+    const http2 = recordingHttp2(200)
+    await new ApnsPushSender(apnsConfig(), http2.post, () => 1_700_000_000_000, undefined, { kind: 'voip' }).send(APNS_TOKEN)
+    const call = http2.calls[0]
+    expect(call?.path).toBe(`/3/device/${APNS_TOKEN}`)
+    expect(call?.body).toBe('{"aps":{}}')
+    expect(call?.headers).toEqual({
+      authorization: expect.stringMatching(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/) as unknown,
+      'apns-push-type': 'voip',
+      'apns-priority': '10',
+      'apns-topic': 'app.msgr.ios.voip',
+      'apns-expiration': '0',
+      'content-type': 'application/json',
+    })
+  })
+
+  it('leaves the background sender\'s headers exactly as MSGR-1.8 sent them', async () => {
+    const http2 = recordingHttp2(200)
+    await new ApnsPushSender(apnsConfig(), http2.post).send(APNS_TOKEN)
+    expect(Object.keys(http2.calls[0]?.headers ?? {}).sort()).toEqual(['apns-priority', 'apns-push-type', 'apns-topic', 'authorization', 'content-type'])
+  })
+
+  it('maps a VoIP 410 to an unregistered PushSendError like the background sender', async () => {
+    const http2 = recordingHttp2(410, JSON.stringify({ reason: 'Unregistered' }))
+    const err = await sendError(new ApnsPushSender(apnsConfig(), http2.post, Date.now, undefined, { kind: 'voip' }).send(APNS_TOKEN))
+    expect(err).toMatchObject({ status: 410, reason: 'Unregistered', unregistered: true })
+  })
+
+  it('shares one provider JWT between the background and VoIP senders, so one connection never alternates tokens', async () => {
+    const http2 = recordingHttp2(200)
+    let now = 1_700_000_000_000
+    const shared = new ApnsProviderToken(apnsConfig(), () => now)
+    const background = new ApnsPushSender(apnsConfig(), http2.post, () => now, undefined, { providerToken: shared })
+    const voip = new ApnsPushSender(apnsConfig(), http2.post, () => now, undefined, { kind: 'voip', providerToken: shared })
+    await background.send(APNS_TOKEN)
+    now += 1_000
+    await voip.send(APNS_TOKEN)
+    const auth = http2.calls.map((c) => c.headers['authorization'])
+    expect(auth[0]).toBe(auth[1])
+  })
+
+  it('re-signs the shared JWT for both senders after either one is refused with 403', async () => {
+    let status = 403
+    const calls: string[] = []
+    const post: Http2Post = async (_origin, _path, headers) => {
+      calls.push(headers['authorization'] ?? '')
+      return { status, body: '{"reason":"ExpiredProviderToken"}' }
+    }
+    let now = 1_700_000_000_000
+    const shared = new ApnsProviderToken(apnsConfig(), () => now)
+    const voip = new ApnsPushSender(apnsConfig(), post, () => now, undefined, { kind: 'voip', providerToken: shared })
+    const background = new ApnsPushSender(apnsConfig(), post, () => now, undefined, { providerToken: shared })
+    await sendError(voip.send(APNS_TOKEN))
+    status = 200
+    now += 1_000
+    await background.send(APNS_TOKEN)
+    expect(calls[1]).not.toBe(calls[0])
   })
 })
 
@@ -280,13 +350,26 @@ describe('createPushSenders', () => {
       fetch: fakeFetch([]).fetch,
     })
     expect(senders.apns).toBeInstanceOf(ApnsPushSender)
+    expect(senders['apns-voip']).toBeInstanceOf(ApnsPushSender)
     expect(senders.fcm).toBeInstanceOf(FcmPushSender)
+  })
+
+  it('builds the apns-voip sender from the APNS_* credentials, sending VoIP pushes on the shared provider JWT (MSGR-8.1)', async () => {
+    const http2 = recordingHttp2(200)
+    const senders = createPushSenders(loadConfig({ ...TEST_ENV, ...apnsTestEnv() }), { http2: http2.post, now: () => 1_700_000_000_000 })
+    await senders.apns.send(APNS_TOKEN)
+    await senders['apns-voip'].send(APNS_TOKEN)
+    expect(http2.calls.map((c) => c.headers['apns-push-type'])).toEqual(['background', 'voip'])
+    expect(http2.calls[1]?.headers['apns-topic']).toBe('app.msgr.ios.voip')
+    expect(http2.calls[0]?.headers['authorization']).toBe(http2.calls[1]?.headers['authorization'])
   })
 
   it('fails every send loudly for a platform with no credentials, rather than silently doing nothing', async () => {
     const senders = createPushSenders(loadConfig(TEST_ENV))
     expect(senders.apns).toBeInstanceOf(UnconfiguredPushSender)
     expect(senders.fcm).toBeInstanceOf(UnconfiguredPushSender)
+    expect(senders['apns-voip']).toBeInstanceOf(UnconfiguredPushSender)
+    expect(await sendError(senders['apns-voip'].send(APNS_TOKEN))).toMatchObject({ reason: UNCONFIGURED_REASON, unregistered: false })
     expect(await sendError(senders.apns.send(APNS_TOKEN))).toMatchObject({ reason: UNCONFIGURED_REASON, unregistered: false })
     expect(await sendError(senders.fcm.send(FCM_TOKEN))).toMatchObject({ reason: UNCONFIGURED_REASON, unregistered: false })
   })
