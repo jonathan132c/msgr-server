@@ -1,0 +1,108 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { readRepoFile, repoPath } from '../testing/deploy-artifacts.js'
+
+const SHA = 'a'.repeat(40)
+const dirs: string[] = []
+const python = execFileSync('which', ['python3'], { encoding: 'utf8' }).trim()
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'msgr-nightly-'))
+  dirs.push(root)
+  const bin = join(root, 'bin')
+  const state = join(root, 'state')
+  mkdirSync(bin)
+  mkdirSync(state)
+  mkdirSync(join(root, 'scripts/deploy'), { recursive: true })
+  mkdirSync(join(root, 'deploy'))
+  cpSync(repoPath('scripts/deploy/nightly.sh'), join(root, 'scripts/deploy/nightly.sh'))
+  writeFileSync(join(root, 'deploy/.env'), '')
+  const executable = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 })
+  executable('flock', 'exit "${LOCK_FAIL:-0}"')
+  executable('sleep', 'exit 0')
+  executable('docker', `echo "$*" >> "$TEST_ROOT/calls"
+if [[ -n "\${FAIL_STEP:-}" && "$*" == *"$FAIL_STEP"* ]]; then exit 1; fi
+case "$*" in
+  *'ps -q postgres'*) echo postgres-id ;;
+  *'pg_dump'*) echo backup ;;
+esac`)
+  executable('curl', 'printf \'{"buildSha":"%s"}\\n\' "${HEALTH_SHA:-$MSGR_BUILD_SHA}"')
+  executable('python3', `if [[ "$1" == scripts/deploy/check-turn.py ]]; then exit "\${TURN_FAIL:-0}"; fi\nexec '${python}' "$@"`)
+  const run = (extra: Record<string, string> = {}, sha = SHA) => spawnSync('bash', ['scripts/deploy/nightly.sh', sha, 'relay.example.com'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`, TEST_ROOT: root, MSGR_DEPLOY_STATE_DIR: state, ...extra },
+  })
+  const calls = () => existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8') : ''
+  return { root, state, run, calls, marker: join(state, 'deployed-sha') }
+}
+
+describe('nightly deployment behavior', () => {
+  it('backs up before restarting, passes env explicitly, then records the verified commit', () => {
+    const f = fixture()
+    expect(f.run().status).toBe(0)
+    const calls = f.calls()
+    expect(calls).toContain('compose --env-file deploy/.env -f deploy/compose.yml config --quiet')
+    expect(calls.indexOf('build server')).toBeLessThan(calls.indexOf('pg_dump'))
+    expect(calls.indexOf('pg_dump')).toBeLessThan(calls.indexOf('up -d'))
+    expect(readFileSync(f.marker, 'utf8').trim()).toBe(SHA)
+  })
+
+  it('does no build, backup or restart when the same commit is already healthy', () => {
+    const f = fixture()
+    writeFileSync(f.marker, SHA)
+    expect(f.run().status).toBe(0)
+    expect(f.calls()).toBe('')
+  })
+
+  it.each(['config --quiet', 'build server', 'pg_dump', 'up -d'])('preserves the previous marker when %s fails', (step) => {
+    const f = fixture()
+    writeFileSync(f.marker, 'b'.repeat(40))
+    expect(f.run({ FAIL_STEP: step }).status).not.toBe(0)
+    expect(readFileSync(f.marker, 'utf8')).toBe('b'.repeat(40))
+  })
+
+  it('does not call an old revision healthy or mark an unsuccessful deployment', () => {
+    const f = fixture()
+    expect(f.run({ HEALTH_SHA: 'dev' }).status).not.toBe(0)
+    expect(existsSync(f.marker)).toBe(false)
+    expect(f.calls()).not.toContain('up -d coturn')
+  })
+
+  it('refuses success if TURN TLS never becomes ready', () => {
+    const f = fixture()
+    expect(f.run({ TURN_FAIL: '1' }).status).not.toBe(0)
+    expect(existsSync(f.marker)).toBe(false)
+  })
+
+  it('refuses concurrent deployments before touching Docker', () => {
+    const f = fixture()
+    expect(f.run({ LOCK_FAIL: '1' }).status).not.toBe(0)
+    expect(f.calls()).toBe('')
+  })
+
+  it('rejects a non-commit identifier', () => {
+    const f = fixture()
+    expect(f.run({}, 'main').status).not.toBe(0)
+    expect(f.calls()).toBe('')
+  })
+})
+
+describe('nightly workflow signal', () => {
+  const workflow = readRepoFile('.github/workflows/deploy.yml')
+  it('runs nightly and manually on main, checking CI on the actual checked-out commit', () => {
+    expect(workflow).toContain("cron: '37 9 * * *'")
+    expect(workflow).toContain('workflow_dispatch: {}')
+    expect(workflow).not.toMatch(/^  push:/m)
+    expect(workflow).toContain("github.ref == 'refs/heads/main'")
+    expect(workflow).toContain('sha=$(git rev-parse HEAD)')
+    expect(workflow).toContain('head_sha=$sha&event=push')
+    expect(workflow).toContain('test "$conclusion" = success')
+    expect(workflow).toContain('git archive HEAD')
+    expect(workflow).toContain('nightly.sh')
+    expect(workflow).toContain('StrictHostKeyChecking yes')
+    expect(workflow).toContain('cancel-in-progress: false')
+  })
+})
