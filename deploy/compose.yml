@@ -175,11 +175,17 @@ services:
         umask 077
         conf=/tmp/turnserver.conf
         certs=/caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/$$MSGR_DOMAIN
+        relay_ip=$$(hostname -i)
+        # One IPv4 address on this container only; refuse ambiguous discovery.
+        case "$$relay_ip" in ""|*[!0-9.]*) exit 1 ;; esac
         cp /etc/coturn/turnserver.conf "$$conf"
         {
           echo "static-auth-secret=$$TURN_SECRET"
           echo "realm=$$MSGR_DOMAIN"
-          echo "external-ip=$$TURN_EXTERNAL_IP"
+          echo "relay-ip=$$relay_ip"
+          echo "external-ip=$$TURN_EXTERNAL_IP/$$relay_ip"
+          # Permit calls whose two endpoints use this same public relay.
+          echo "allowed-peer-ip=$$relay_ip"
           echo "cert=$$certs/$$MSGR_DOMAIN.crt"
           echo "pkey=$$certs/$$MSGR_DOMAIN.key"
         } >> "$$conf"

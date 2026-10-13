@@ -262,3 +262,20 @@ must name a private S3-compatible bucket and a bucket-scoped credential.
 These settings serve encrypted attachments, avatars and backups; leaving
 them blank makes those routes return 503. Push additionally needs the real
 APNs and FCM credentials described in `.env.example`.
+
+### Two clients on this relay
+
+The entrypoint discovers the coturn container's single IPv4 address with
+`hostname -i`, binds relay allocations to it, and maps the public address to
+that exact private address. It allows that one relay address through the
+private-peer deny rules, enabling two endpoints to use the same relay.
+Ambiguous or non-IPv4 discovery fails startup. Other private addresses,
+including the database and application containers, remain denied.
+
+This exception is needed because coturn translates its public relay address
+back to its private address before checking peer permissions. Live testing
+originally failed with `403 (Forbidden IP)` for this same-relay case. After
+the fix, UDP, TCP and TLS each relayed all ten test packets with zero loss;
+a request to reach the database container still returned 403. Coturn's
+[allow/deny precedence](https://github.com/coturn/coturn/wiki/turnserver)
+permits an exact-address exception while retaining the surrounding deny range.

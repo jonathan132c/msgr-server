@@ -238,6 +238,14 @@ describe('the coturn deploy artifacts (MSGR-8.1-SERVER AC3)', () => {
     }
   })
 
+  it('allows only its own discovered relay address through the private-peer ban for hairpin calls', () => {
+    expect(COMPOSE).toContain('relay_ip=$$(hostname -i)')
+    expect(COMPOSE).toContain('echo "relay-ip=$$relay_ip"')
+    expect(COMPOSE).toContain('echo "external-ip=$$TURN_EXTERNAL_IP/$$relay_ip"')
+    expect(COMPOSE).toContain('echo "allowed-peer-ip=$$relay_ip"')
+    expect(CONF).not.toMatch(/^allowed-peer-ip=/m)
+  })
+
   it('denies no range that would refuse every peer, so public peers still relay (MSGR-11.19-SERVER)', () => {
     expect(deniesEveryPeer(CONF)).toEqual([])
   })
