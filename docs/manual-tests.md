@@ -101,3 +101,38 @@ Steps and expected observations:
    - Expect both runs to fail the allocation with `401` `Unauthorized`.
 
 Expected observation: accepted until the TTL, rejected after it.
+
+## MSGR-11.19-SERVER — hardened coturn
+
+Proves that the hardened coturn service in `deploy/compose.yml` still starts
+and relays, and that its quotas and extra denied ranges hold. The deploy shape
+is pinned by `src/deploy/coturn.test.ts`; only a live run proves the image
+accepts it.
+
+Setup: the same as "MSGR-8.1-SERVER — coturn accepts issued credentials"
+(live stack, TURN ports open, one device credential, a second host with
+Docker), after `docker compose -f deploy/compose.yml up -d`.
+
+Steps and expected observations:
+1. `docker inspect $(docker compose -f deploy/compose.yml ps -q coturn) --format '{{json .HostConfig}}'`
+   - Expect `CapDrop` `["ALL"]`, `CapAdd` exactly `SETUID`, `SETGID` and
+     `NET_BIND_SERVICE`, `ReadonlyRootfs` `true`, `SecurityOpt` containing
+     `no-new-privileges:true`, and `LogConfig` `{"Type":"json-file","Config":{"max-file":"3","max-size":"10m"}}`.
+2. `docker compose -f deploy/compose.yml logs coturn`
+   - Expect the TLS listener on 5349 to be up, and no `Cannot create pid
+     file`, SQLite or permission-denied errors.
+3. Repeat steps 1 and 2 of the MSGR-8.1-SERVER step (fetch a credential,
+   allocate plain and over TLS).
+   - Expect both allocations to succeed, as before.
+4. From the second host, ask for more allocations than `user-quota` (6) under
+   one credential:
+   `docker run --rm coturn/coturn:4.6 turnutils_uclient -t -m 8 -u '<username>' -w '<password>' -p 3478 ${MSGR_DOMAIN}`
+   - Expect the allocations past the sixth to fail with `486`
+     `Allocation Quota Reached`.
+5. Ask the relay to reach a CGNAT address:
+   `docker run --rm coturn/coturn:4.6 turnutils_uclient -t -e 100.64.0.1 -u '<username>' -w '<password>' -p 3478 ${MSGR_DOMAIN}`
+   - Expect the permission to be refused with `403` `Forbidden IP`.
+
+Expected observation: coturn runs and relays with only its three capabilities,
+caps one user's allocations, refuses the reserved ranges, and keeps a bounded
+log.

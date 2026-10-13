@@ -111,6 +111,83 @@ function secretProblems(composeText: string, confText: string, readmeText: strin
   return problems
 }
 
+// MSGR-11.19-SERVER (the MSGR-8.1 review nits): coturn's container hardening,
+// its allocation quotas and the retention of its logs. Pure checkers again, so
+// the negative cases below can feed them broken copies.
+
+/** The only capabilities coturn keeps: SETUID/SETGID for its drop to nobody, NET_BIND_SERVICE for the image's file-capability turnserver binary. */
+const COTURN_CAPS = ['NET_BIND_SERVICE', 'SETGID', 'SETUID']
+
+/** The README section stating what coturn logs and how long it is kept. */
+const LOG_RETENTION_HEADING = '## coturn logs and retention'
+
+/** Every key and value under a node, depth first, so a block-scalar entrypoint can be searched as text. */
+function descendantText(node: YamlNode | undefined): string[] {
+  if (node === undefined) return []
+  return node.children.flatMap((child) => [child.key, child.value, ...descendantText(child)])
+}
+
+function coturnService(composeText: string): YamlNode[] {
+  return services(composeText).find((s) => s.key === 'coturn')?.children ?? []
+}
+
+/** Problems with coturn's container hardening and log cap; empty when every option is in place. */
+function hardeningProblems(composeText: string): string[] {
+  const coturn = coturnService(composeText)
+  const problems: string[] = []
+  if (coturn.length === 0) return ['deploy/compose.yml: no services.coturn']
+  if (!yamlListValues(yamlAt(coturn, 'cap_drop')).includes('ALL')) problems.push('coturn: cap_drop does not drop ALL')
+  const added = yamlListValues(yamlAt(coturn, 'cap_add'))
+  for (const cap of added.filter((c) => !COTURN_CAPS.includes(c))) problems.push(`coturn: cap_add grants ${cap}`)
+  if (!yamlListValues(yamlAt(coturn, 'security_opt')).includes('no-new-privileges:true')) problems.push('coturn: security_opt lacks no-new-privileges:true')
+  if (yamlAt(coturn, 'read_only')?.value !== 'true') problems.push('coturn: root filesystem is not read_only')
+  if (!descendantText(yamlAt(coturn, 'entrypoint')).some((t) => /--proc-user=nobody(\s|$)/.test(t))) problems.push('coturn: entrypoint does not drop to --proc-user=nobody')
+  if (yamlAt(coturn, 'logging', 'driver')?.value !== 'json-file') problems.push('coturn: logging.driver is not json-file')
+  for (const option of ['max-size', 'max-file']) {
+    if ((yamlAt(coturn, 'logging', 'options', option)?.value ?? '') === '') problems.push(`coturn: logging.options.${option} is not set`)
+  }
+  return problems
+}
+
+/** A line-anchored `key=value` of turnserver.conf, or undefined. */
+function confValue(confText: string, key: string): string | undefined {
+  return new RegExp(`^${key}=(.*)$`, 'm').exec(confText)?.[1]?.trim()
+}
+
+/** Problems with the allocation quotas: positive integers, user-quota < total-quota <= the relay port count. */
+function quotaProblems(confText: string): string[] {
+  const problems: string[] = []
+  const int = (key: string): number | undefined => {
+    const raw = confValue(confText, key)
+    if (raw === undefined || !/^[0-9]+$/.test(raw) || Number(raw) <= 0) {
+      problems.push(`deploy/turnserver.conf: ${key} is not a positive integer`)
+      return undefined
+    }
+    return Number(raw)
+  }
+  const [minPort, maxPort, user, total] = [int('min-port'), int('max-port'), int('user-quota'), int('total-quota')]
+  if (minPort === undefined || maxPort === undefined || user === undefined || total === undefined) return problems
+  const relayPorts = maxPort - minPort + 1
+  if (user >= total) problems.push(`deploy/turnserver.conf: user-quota ${user} is not below total-quota ${total}`)
+  if (total > relayPorts) problems.push(`deploy/turnserver.conf: total-quota ${total} exceeds the ${relayPorts} relay ports`)
+  return problems
+}
+
+/** Problems with the README's log-retention section versus coturn's compose log cap; empty when it quotes both values. */
+function logRetentionProblems(composeText: string, readmeText: string): string[] {
+  const options = yamlAt(coturnService(composeText), 'logging', 'options')
+  const size = yamlAt(options?.children ?? [], 'max-size')?.value
+  const files = yamlAt(options?.children ?? [], 'max-file')?.value
+  const at = readmeText.indexOf(`\n${LOG_RETENTION_HEADING}\n`)
+  if (at < 0) return [`deploy/README.md: no "${LOG_RETENTION_HEADING}" section`]
+  const section = readmeText.slice(at + 1).split(/\n## /)[0] ?? ''
+  const problems: string[] = []
+  if (size === undefined || files === undefined) problems.push('deploy/compose.yml: coturn has no logging max-size/max-file')
+  if (size !== undefined && !section.includes(`\`max-size: '${size}'\``)) problems.push(`deploy/README.md: retention section does not state max-size '${size}'`)
+  if (files !== undefined && !section.includes(`\`max-file: '${files}'\``)) problems.push(`deploy/README.md: retention section does not state max-file '${files}'`)
+  return problems
+}
+
 describe('the coturn deploy artifacts (MSGR-8.1-SERVER AC3)', () => {
   it('publishes exactly the ports deploy/README.md documents under "TURN (coturn) ports"', () => {
     expect(composePorts(COMPOSE).ports.sort()).toEqual(['3478/tcp', '3478/udp', '49160-49200/udp', '5349/tcp'])
@@ -137,9 +214,29 @@ describe('the coturn deploy artifacts (MSGR-8.1-SERVER AC3)', () => {
   })
 
   it('denies relaying to the private ranges, so a credential cannot reach postgres or the server on the compose network', () => {
-    for (const range of ['10.0.0.0-10.255.255.255', '127.0.0.0-127.255.255.255', '172.16.0.0-172.31.255.255', '192.168.0.0-192.168.255.255']) {
+    for (const range of [
+      '10.0.0.0-10.255.255.255', '127.0.0.0-127.255.255.255', '172.16.0.0-172.31.255.255', '192.168.0.0-192.168.255.255',
+      // MSGR-11.19-SERVER: CGNAT, IETF protocol assignments, the TEST-NETs, benchmarking, class E,
+      // IPv4-mapped and NAT64 IPv6 (both reach IPv4 private space), and IPv6 documentation.
+      '100.64.0.0-100.127.255.255', '192.0.0.0-192.0.0.255', '192.0.2.0-192.0.2.255', '198.18.0.0-198.19.255.255',
+      '198.51.100.0-198.51.100.255', '203.0.113.0-203.0.113.255', '240.0.0.0-255.255.255.255',
+      '::ffff:0.0.0.0-::ffff:255.255.255.255', '64:ff9b::-64:ff9b::ffff:ffff', '2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
+    ]) {
       expect(CONF).toContain(`denied-peer-ip=${range}`)
     }
+  })
+
+  it('runs coturn hardened: all capabilities dropped but its three, no-new-privileges, read-only root, capped logs (MSGR-11.19-SERVER)', () => {
+    expect(hardeningProblems(COMPOSE)).toEqual([])
+    expect(yamlListValues(yamlAt(coturnService(COMPOSE), 'cap_add')).sort()).toEqual(COTURN_CAPS)
+  })
+
+  it('caps allocations per user and in total within the relay port range (MSGR-11.19-SERVER)', () => {
+    expect(quotaProblems(CONF)).toEqual([])
+  })
+
+  it('states coturn\'s log retention in deploy/README.md with the compose cap\'s own values (MSGR-11.19-SERVER)', () => {
+    expect(logRetentionProblems(COMPOSE, README)).toEqual([])
   })
 })
 
@@ -188,5 +285,50 @@ describe('the coturn checkers go red on broken artifacts (MSGR-8.1 AC3 negative 
   it('flags a README that shows a TURN_SECRET value, but not one that names the key', () => {
     expect(secretProblems(COMPOSE, CONF, `${README}\nTURN_SECRET=0123456789abcdef\n`)).toContain('deploy/README.md: TURN_SECRET is given a literal value')
     expect(secretProblems(COMPOSE, CONF, `${README}\nSet \`TURN_SECRET=\` in deploy/.env, read as \`\${TURN_SECRET}\`.\n`)).toEqual([])
+  })
+  it('flags coturn keeping all capabilities, gaining an extra one, or skipping the drop to nobody (MSGR-11.19-SERVER)', () => {
+    const keepsAll = COMPOSE.replace(/(cap_drop:\n)\s*- ALL\n/, '$1')
+    expect(keepsAll).not.toBe(COMPOSE)
+    expect(hardeningProblems(keepsAll)).toContain('coturn: cap_drop does not drop ALL')
+    const extra = COMPOSE.replace(/(cap_add:\n)/, '$1      - SYS_ADMIN\n')
+    expect(extra).not.toBe(COMPOSE)
+    expect(hardeningProblems(extra)).toEqual(['coturn: cap_add grants SYS_ADMIN'])
+    const noDrop = COMPOSE.replace(' --proc-user=nobody', '')
+    expect(noDrop).not.toBe(COMPOSE)
+    expect(hardeningProblems(noDrop)).toEqual(['coturn: entrypoint does not drop to --proc-user=nobody'])
+  })
+
+  it('flags coturn without no-new-privileges, a read-only root or a log cap (MSGR-11.19-SERVER)', () => {
+    const noNnp = COMPOSE.replace('- no-new-privileges:true', '- seccomp=unconfined')
+    expect(noNnp).not.toBe(COMPOSE)
+    expect(hardeningProblems(noNnp)).toEqual(['coturn: security_opt lacks no-new-privileges:true'])
+    const writable = COMPOSE.replace(/(coturn:[\s\S]*?read_only: )true/, '$1false')
+    expect(writable).not.toBe(COMPOSE)
+    expect(hardeningProblems(writable)).toEqual(['coturn: root filesystem is not read_only'])
+    const unlogged = COMPOSE.replace(/\n    logging:\n(      .*\n|        .*\n)*/, '\n')
+    expect(unlogged).not.toBe(COMPOSE)
+    expect(hardeningProblems(unlogged)).toEqual([
+      'coturn: logging.driver is not json-file',
+      'coturn: logging.options.max-size is not set',
+      'coturn: logging.options.max-file is not set',
+    ])
+  })
+
+  it('flags a missing user-quota and a total-quota beyond the relay ports (MSGR-11.19-SERVER)', () => {
+    const noUser = CONF.replace(/^user-quota=.*$/m, '')
+    expect(noUser).not.toBe(CONF)
+    expect(quotaProblems(noUser)).toEqual(['deploy/turnserver.conf: user-quota is not a positive integer'])
+    const tooMany = CONF.replace(/^total-quota=.*$/m, 'total-quota=1000')
+    expect(tooMany).not.toBe(CONF)
+    expect(quotaProblems(tooMany)).toEqual(['deploy/turnserver.conf: total-quota 1000 exceeds the 41 relay ports'])
+  })
+
+  it('flags a README retention statement that no longer matches the compose log cap, or is missing (MSGR-11.19-SERVER)', () => {
+    const moreFiles = COMPOSE.replace(/max-file: '([0-9]+)'/, 'max-file: \'9\'')
+    expect(moreFiles).not.toBe(COMPOSE)
+    expect(logRetentionProblems(moreFiles, README)).toEqual(['deploy/README.md: retention section does not state max-file \'9\''])
+    expect(logRetentionProblems(COMPOSE, README.replace(LOG_RETENTION_HEADING, '## Logs'))).toEqual([
+      `deploy/README.md: no "${LOG_RETENTION_HEADING}" section`,
+    ])
   })
 })
