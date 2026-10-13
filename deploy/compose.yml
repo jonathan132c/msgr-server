@@ -121,13 +121,44 @@ services:
       MSGR_DOMAIN: ${MSGR_DOMAIN:?set MSGR_DOMAIN in deploy/.env}
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
-      # Caddy's certificate for MSGR_DOMAIN, for TLS on 5349.
+      # Caddy's certificate for MSGR_DOMAIN, for TLS on 5349. The whole volume,
+      # not only that domain's directory (MSGR-11.19-SERVER, declined): a
+      # volume subpath must already exist when the container is created, and
+      # on a fresh host Caddy has not issued the certificate yet, so it would
+      # break the one-command first boot (and needs Docker Engine 26+). The
+      # hardening below bounds what a compromised coturn can do with it.
       - caddy_data:/caddy:ro
+    # Read-only root (MSGR-11.19-SERVER): coturn writes only its tmpfs config
+    # copy and pid file (/tmp) and its SQLite user db (/var/lib/coturn, open
+    # to the nobody it drops to).
+    read_only: true
     tmpfs:
       - /tmp
-    # Starts as root only because Caddy writes its private key root-only;
-    # turnserver drops to nobody once the certificate is loaded.
+      - /var/lib/coturn:mode=1777
+    # Starts as root only because Caddy writes its private key 0600 and
+    # root-owned: uid 0 reads it as the file's owner, so no DAC_OVERRIDE is
+    # needed. turnserver drops to nobody once the certificate is loaded.
     user: '0:0'
+    # Every capability dropped but three (MSGR-11.19-SERVER): SETUID/SETGID
+    # for the --proc-user/--proc-group drop, and NET_BIND_SERVICE because the
+    # image's turnserver binary carries it as a file capability, and exec of
+    # such a binary fails (EPERM) when the cap is outside the bounding set.
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    # coturn logs each session's <expiry>:<aci> username with the client IP
+    # (MSGR-11.19-SERVER): keep at most 3 x 10 MB on the host, oldest rotated
+    # out. deploy/README.md "coturn logs and retention" states the same values.
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     # $$ defers expansion to the container shell, so no value is baked in
     # here. The secret is appended to a 0600 tmpfs copy of the config by the
     # shell's own echo (a builtin), so it never appears on any argv.

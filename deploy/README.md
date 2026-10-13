@@ -20,8 +20,15 @@ One command brings up the relay behind TLS on a fresh host
   configured by `deploy/turnserver.conf`. It accepts only the short-lived
   credentials the server issues on `GET /v1/calling/turn` (HMAC of expiry and
   username under the shared `TURN_SECRET`, one-hour TTL), serves plain TURN and
-  TURN over TLS with Caddy's certificate, and refuses to relay to private or
-  loopback addresses. Its ports are listed under "TURN (coturn) ports".
+  TURN over TLS with Caddy's certificate, and refuses to relay to private,
+  loopback or other reserved addresses (CGNAT, the documentation and
+  benchmarking ranges, class E, IPv4-mapped and NAT64 IPv6). Each user may
+  hold at most 6 relay allocations and the relay at most 41 in total
+  (`user-quota`/`total-quota`), so one account cannot take every relay port.
+  The container drops every capability but `SETUID`, `SETGID` and
+  `NET_BIND_SERVICE`, runs with `no-new-privileges` on a read-only root
+  filesystem, and keeps its logs size-capped (see "coturn logs and
+  retention"). Its ports are listed under "TURN (coturn) ports".
 
 ## TURN (coturn) ports
 
@@ -33,6 +40,26 @@ list and `deploy/compose.yml` in step):
 - `5349/tcp` — TURN over TLS (`turns:`), for networks that only pass TLS.
 - `49160-49200/udp` — the relay ports (`min-port`/`max-port` in
   `deploy/turnserver.conf`), about 20 concurrent relayed calls.
+
+## coturn logs and retention
+
+coturn logs to its container's stdout. At its default verbosity it records,
+when each relay session opens and closes, the session's TURN username
+(`<expiry>:<aci>`, so the account) together with the client's IP address and
+the time: a record of which account connected from where.
+
+Docker keeps that log on the host in its `json-file` driver, capped by the
+coturn service's `logging:` options in `deploy/compose.yml`: `max-size: '10m'`
+and `max-file: '3'`. At most three 10 MB files are kept, the oldest is
+rotated out first, and all of them are deleted when the container is
+recreated (`up -d` after a config change, `down`). `docker compose -f
+deploy/compose.yml logs coturn` still reads them. The driver is set for
+coturn only, so it overrides any host-wide default (journald, a log shipper)
+for this service.
+
+Do not extend that retention: do not ship coturn's container logs to a
+central log store, and leave `/var/lib/docker/containers` out of host
+backups or snapshots.
 
 ## Prerequisites
 
@@ -114,7 +141,8 @@ ports in the host firewall, then `up -d --build`, and run the
 ### coturn and certificate renewal
 
 coturn reads Caddy's certificate for `MSGR_DOMAIN` (from the `caddy_data`
-volume) once, at start, before it drops to `nobody`. After Caddy renews the
+volume) once, at start, as root but with every capability dropped except
+`SETUID`, `SETGID` and `NET_BIND_SERVICE`, before it drops to `nobody`. After Caddy renews the
 certificate (about every 60 days), restart it:
 `docker compose -f deploy/compose.yml restart coturn`. If Caddy obtained the
 certificate from a fallback issuer rather than Let's Encrypt, its directory
