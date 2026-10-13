@@ -16,9 +16,15 @@ export MSGR_BUILD_SHA="$sha"
 compose=(docker compose --env-file deploy/.env -f deploy/compose.yml)
 healthy() {
   curl --fail --silent --show-error --max-time 10 "https://$domain/healthz" |
-    python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("buildSha") == sys.argv[1] else 1)' "$sha"
+    python3 -c 'import json,sys
+try:
+    healthy = json.load(sys.stdin).get("buildSha") == sys.argv[1]
+except (ValueError, AttributeError):
+    healthy = False
+sys.exit(0 if healthy else 1)' "$sha"
 }
 if [[ -f "$state/deployed-sha" ]] && [[ $(cat "$state/deployed-sha") == "$sha" ]] && healthy; then
+  python3 scripts/deploy/check-turn.py "$domain"
   echo "Unchanged and healthy: $sha"
   exit 0
 fi

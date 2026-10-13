@@ -57,6 +57,13 @@ describe('nightly deployment behavior', () => {
     expect(f.calls()).toBe('')
   })
 
+  it('refuses an unchanged revision when its TURN listener has failed', () => {
+    const f = fixture()
+    writeFileSync(f.marker, SHA)
+    expect(f.run({ TURN_FAIL: '1' }).status).not.toBe(0)
+    expect(f.calls()).toBe('')
+  })
+
   it.each(['config --quiet', 'build server', 'pg_dump', 'up -d'])('preserves the previous marker when %s fails', (step) => {
     const f = fixture()
     writeFileSync(f.marker, 'b'.repeat(40))

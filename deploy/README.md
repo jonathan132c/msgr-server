@@ -241,7 +241,7 @@ Compose project name remains `msgr`, preserving its named database volumes.
 
 `scripts/deploy/nightly.sh <40-character-sha> <domain>` takes an exclusive
 host lock. When the success marker and HTTPS `/healthz` both name that SHA,
-it exits without building or restarting. Otherwise it validates Compose,
+it checks TURN TLS and exits without building or restarting. Otherwise it validates Compose,
 builds while the old service runs, takes a private custom-format Postgres
 dump, starts the new service, and waits for the exact SHA over trusted TLS.
 It then starts TURN and verifies the public TLS listener's hostname and
