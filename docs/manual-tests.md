@@ -69,3 +69,35 @@ Steps and expected observations (steps 1-2 run in an admin session opened with
      200: migrations ran and the server is healthy under the app role.
 5. After a backup and restore (`deploy/README.md`, "Backups"), repeat step 2.
    - Expect the same owners: `pg_restore --clean` keeps the recorded ownership.
+
+## MSGR-8.1-SERVER — coturn accepts issued credentials
+
+Proves that the coturn relay in `deploy/compose.yml` accepts the TURN
+credentials `GET /v1/calling/turn` issues, and only until they expire. The
+scheme is pinned by `src/calling/turn.test.ts` and the deploy shape by
+`src/deploy/coturn.test.ts`. Run against the stack from "MSGR-1.9-SERVER —
+live deploy".
+
+Setup:
+1. The live stack, with `TURN_SECRET`, `TURN_URIS` and `TURN_EXTERNAL_IP` set
+   in `deploy/.env` (see `deploy/README.md`), and the TURN ports from
+   `deploy/README.md` ("TURN (coturn) ports") open to the internet.
+2. One registered device credential: `<aci>.1` and its password `<pw>`.
+3. A second host with Docker, to run coturn's test client as
+   `docker run --rm coturn/coturn:4.6 turnutils_uclient ...`.
+
+Steps and expected observations:
+1. `curl -sS -u '<aci>.1:<pw>' https://${MSGR_DOMAIN}/v1/calling/turn`
+   - Expect 200 with `{"username":"<expiry>:<aci>","password":"...","uris":[...],"ttl":3600}`:
+     the username's expiry is about one hour from now (`date +%s` plus 3600), and
+     `uris` holds at least one `turn:` and one `turns:` URI.
+2. From the second host, allocate with that username and password, plain and over TLS:
+   `docker run --rm coturn/coturn:4.6 turnutils_uclient -t -u '<username>' -w '<password>' -p 3478 ${MSGR_DOMAIN}`
+   and `docker run --rm coturn/coturn:4.6 turnutils_uclient -t -S -u '<username>' -w '<password>' -p 5349 ${MSGR_DOMAIN}`
+   - Expect both runs to report the allocation succeeded (no `401`
+     `Unauthorized`): coturn recomputed the HMAC from its own copy of the secret.
+3. After the username's expiry epoch has passed (more than an hour after step 1;
+   check with `date +%s`), repeat step 2 with the same username and password.
+   - Expect both runs to fail the allocation with `401` `Unauthorized`.
+
+Expected observation: accepted until the TTL, rejected after it.

@@ -82,7 +82,10 @@ describe('deploy/compose.yml', () => {
     expect(yamlAt(server.children, 'build', 'dockerfile')?.value).toBe('Dockerfile')
   })
 
-  it('exposes only the caddy edge, on 80 and 443, and hands it MSGR_DOMAIN (MSGR-1.9 AC1)', () => {
+  // MSGR-8.1-SERVER added coturn as the one other published service: TURN has
+  // to be reachable directly (UDP relay ports cannot go through an HTTP proxy).
+  // Its exact ports are pinned against deploy/README.md by coturn.test.ts.
+  it('publishes only the caddy edge, on 80 and 443, and the coturn relay, and hands caddy MSGR_DOMAIN (MSGR-1.9 AC1, MSGR-8.1)', () => {
     const caddy = service('caddy')
     expect(yamlAt(caddy.children, 'image')?.value).toMatch(/^caddy:2/)
     const ports = yamlListValues(yamlAt(caddy.children, 'ports'))
@@ -91,7 +94,7 @@ describe('deploy/compose.yml', () => {
     expect(yamlAt(caddy.children, 'environment', 'MSGR_DOMAIN')?.value).toMatch(/^\$\{MSGR_DOMAIN[:}]/)
     expect(yamlListValues(yamlAt(caddy.children, 'volumes'))).toContain('./Caddyfile:/etc/caddy/Caddyfile:ro')
     const published = (yamlAt(compose, 'services')?.children ?? []).filter((s) => yamlAt(s.children, 'ports') !== undefined)
-    expect(published.map((s) => s.key)).toEqual(['caddy'])
+    expect(published.map((s) => s.key)).toEqual(['caddy', 'coturn'])
   })
 
   it('carries no literal secret: every environment value is a ${VAR} interpolation, and no env_file', () => {

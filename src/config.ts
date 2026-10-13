@@ -76,6 +76,26 @@ export interface ObjectStoreConfig {
   readonly secretAccessKey: string
 }
 
+/** The TURN_* keys: any one set makes both required (MSGR-8.1-SERVER call relay). */
+export const TURN_KEYS: readonly string[] = ['TURN_SECRET', 'TURN_URIS']
+
+/** Shortest TURN_SECRET accepted: the HMAC key every TURN credential hangs on (MSGR-8.1-SERVER). */
+export const MIN_TURN_SECRET_LENGTH = 32
+
+/** How long an issued TURN credential is valid, in seconds (ticket MSGR-8.1-SERVER: "1-hour TTL"). */
+export const TURN_CREDENTIAL_TTL_SECONDS = 3600
+
+/** One TURN_URIS entry: turn: or turns:, a host name or IPv4 address, an optional port and transport. */
+export const TURN_URI_PATTERN = /^turns?:[A-Za-z0-9.-]+(:[0-9]{1,5})?(\?transport=(udp|tcp))?$/
+
+/** The coturn relay the server issues credentials for (MSGR-8.1-SERVER); present only when the TURN_* keys are set. */
+export interface TurnConfig {
+  /** TURN_SECRET: coturn's static-auth-secret, the HMAC key of every issued credential. SECRET — never logged or digested. */
+  readonly secret: string
+  /** TURN_URIS: the URIs clients are handed, at least one plain turn: and one TLS turns:. */
+  readonly uris: readonly string[]
+}
+
 /** The OAuth token endpoint a service-account JSON without token_uri uses. */
 export const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
@@ -131,6 +151,8 @@ export interface Config {
   readonly fcm?: FcmConfig
   /** OBJECT_STORE_*: present when any OBJECT_STORE_* key is set (then all are required); absent means avatar uploads are refused. */
   readonly objectStore?: ObjectStoreConfig
+  /** TURN_*: present when any TURN_* key is set (then both are required); absent means GET /v1/calling/turn answers 503. */
+  readonly turn?: TurnConfig
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -167,6 +189,7 @@ export const SECRET_KEYS: readonly string[] = [
   'APNS_KEY_P8',
   'FCM_SERVICE_ACCOUNT_JSON',
   'OBJECT_STORE_SECRET_ACCESS_KEY',
+  'TURN_SECRET',
 ]
 
 /** Thrown for any missing, malformed or unknown config key; the message always names the key. */
@@ -349,6 +372,38 @@ function objectStoreConfig(env: NodeJS.ProcessEnv): ObjectStoreConfig | undefine
   }
 }
 
+// The explicit port of a TURN URI, or 0 when it names none.
+function turnPort(uri: string): number {
+  return Number(/^turns?:[^:?]+:([0-9]+)/.exec(uri)?.[1] ?? 0)
+}
+
+/**
+ * TURN relay config, or undefined when no TURN_* key is set. A partial set is
+ * a half-provisioned deploy (it would boot and then hand out credentials for
+ * no relay, or none at all), so it fails boot naming every missing key. Calls
+ * that must relay ("Always relay calls") need both a plain and a TLS URI.
+ */
+function turnConfig(env: NodeJS.ProcessEnv): TurnConfig | undefined {
+  if (!TURN_KEYS.some((key) => isSet(env, key))) return undefined
+  const missing = TURN_KEYS.filter((key) => !isSet(env, key))
+  if (missing.length > 0) {
+    throw new ConfigError(missing.join(', '), 'is required when any TURN_* key is set')
+  }
+  // Secret: the length check never echoes the value, and configDigest never reads this field.
+  const secret = required(env, 'TURN_SECRET')
+  if (secret.length < MIN_TURN_SECRET_LENGTH) {
+    throw new ConfigError('TURN_SECRET', `must be at least ${MIN_TURN_SECRET_LENGTH} characters`)
+  }
+  const uris = required(env, 'TURN_URIS').split(',').map((entry) => entry.trim())
+  if (uris.some((uri) => !TURN_URI_PATTERN.test(uri) || turnPort(uri) > 65535)) {
+    throw new ConfigError('TURN_URIS', 'must be a comma-separated list of turn:host[:port][?transport=udp|tcp] or turns: URIs')
+  }
+  if (!uris.some((uri) => uri.startsWith('turn:')) || !uris.some((uri) => uri.startsWith('turns:'))) {
+    throw new ConfigError('TURN_URIS', 'must name at least one plain turn: and one TLS turns: URI')
+  }
+  return { secret, uris }
+}
+
 function jsonString(record: Record<string, unknown>, field: string): string | undefined {
   const value = record[field]
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
@@ -459,6 +514,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // Optional like the push providers: without it the profile routes still work
     // and only an avatar upload is refused (503), never silently dropped.
     ...optional('objectStore', objectStoreConfig(env)),
+    // Optional like the object store: without it GET /v1/calling/turn answers 503.
+    ...optional('turn', turnConfig(env)),
     buildSha,
   }
 }
@@ -514,6 +571,8 @@ export function configDigest(config: Config): string {
           OBJECT_STORE_ENDPOINT: config.objectStore.endpoint,
           OBJECT_STORE_REGION: config.objectStore.region,
         }),
+    // Likewise only when configured; TURN_SECRET never feeds the digest.
+    ...(config.turn === undefined ? {} : { TURN_URIS: config.turn.uris }),
   }
   return createHash('sha256').update(JSON.stringify(publicView)).digest('hex')
 }

@@ -18,10 +18,25 @@ export const APNS_WAKE_PAYLOAD: Readonly<Record<string, unknown>> = Object.freez
   aps: Object.freeze({ 'content-available': 1 }),
 })
 
+/**
+ * The whole APNs VoIP (PushKit) body for a call-offer wake (MSGR-8.1-SERVER):
+ * an empty aps with no alert, sound, badge or data. PushKit wakes the app, and
+ * the app reports the CallKit call itself from the offer it then decrypts,
+ * naming the caller from its own contacts (MSGR-8.3-IOS); Apple learns only
+ * that this device is being called.
+ */
+export const APNS_VOIP_PAYLOAD: Readonly<Record<string, unknown>> = Object.freeze({
+  aps: Object.freeze({}),
+})
+
 /** The whole FCM data map: one key, so the payload says nothing beyond "wake". */
 export const FCM_WAKE_DATA: Readonly<Record<string, string>> = Object.freeze({ wake: '1' })
 
-/** The FCM v1 messages:send body for one token: data-only (no notification block), high priority so Android delivers it in Doze. */
+/**
+ * The FCM v1 messages:send body for one token: data-only (no notification
+ * block), high priority so Android delivers it in Doze. Already the
+ * high-priority wake a call offer needs (MSGR-8.1), so FCM has one wake shape.
+ */
 export function fcmWakeMessage(token: string): { message: { token: string, data: Record<string, string>, android: { priority: 'high' } } } {
   return { message: { token, data: { ...FCM_WAKE_DATA }, android: { priority: 'high' } } }
 }
@@ -94,7 +109,9 @@ export class LogPushSender implements PushSender {
   ) {}
 
   async send(_token: string): Promise<void> {
-    const payload = this.platform === 'apns' ? APNS_WAKE_PAYLOAD : FCM_WAKE_DATA
+    const payload = this.platform === 'apns-voip'
+      ? APNS_VOIP_PAYLOAD
+      : this.platform === 'apns' ? APNS_WAKE_PAYLOAD : FCM_WAKE_DATA
     this.wakes.push({ platform: this.platform, payload })
     this.logger?.info({ platform: this.platform }, LOG_PUSH_SENDER_MESSAGE)
   }
@@ -225,53 +242,24 @@ function transportError(err: unknown): PushSendError {
 }
 
 /**
- * APNs over HTTP/2 with token-based (.p8) auth: a background push
- * (apns-push-type background, priority 5, which is what Apple requires for
- * content-available) whose whole body is APNS_WAKE_PAYLOAD.
+ * The APNs provider JWT (ES256, signed with the .p8 key), reused for
+ * APNS_JWT_TTL_MS. One instance is shared by the background and VoIP senders
+ * (MSGR-8.1-SERVER): they share one HTTP/2 connection, and two senders
+ * alternating their own JWTs on it would draw TooManyProviderTokenUpdates.
  */
-export class ApnsPushSender implements PushSender {
+export class ApnsProviderToken {
   private readonly key: KeyObject
-  private readonly origin: string
   private jwt: { value: string, issuedAt: number } | undefined
 
   constructor(
     private readonly apns: ApnsConfig,
-    private readonly post: Http2Post,
     private readonly now: () => number = Date.now,
-    private readonly onClose: () => void = () => undefined,
   ) {
     this.key = createPrivateKey(apns.keyP8)
-    this.origin = APNS_ORIGINS[apns.env]
   }
 
-  async send(token: string): Promise<void> {
-    const headers = {
-      authorization: `bearer ${this.providerToken()}`,
-      'apns-push-type': 'background',
-      'apns-priority': '5',
-      'apns-topic': this.apns.topic,
-      'content-type': 'application/json',
-    }
-    let res: PushHttpResponse
-    try {
-      // encodeURIComponent: the route already restricts APNs tokens to hex; this keeps the path one segment regardless.
-      res = await this.post(this.origin, `/3/device/${encodeURIComponent(token)}`, headers, JSON.stringify(APNS_WAKE_PAYLOAD))
-    } catch (err) {
-      throw transportError(err)
-    }
-    if (res.status === 200) return
-    const body = parseJson(res.body)
-    const reason = reasonCode(typeof body === 'object' && body !== null ? (body as { reason?: unknown }).reason : undefined)
-    // A rejected provider token is re-signed on the next send rather than reused for the rest of its TTL.
-    if (res.status === 403) this.jwt = undefined
-    throw new PushSendError(res.status, reason, res.status === 410)
-  }
-
-  close(): void {
-    this.onClose()
-  }
-
-  private providerToken(): string {
+  /** The current JWT, signed afresh when none is cached or the cached one has aged out. */
+  value(): string {
     const now = this.now()
     if (this.jwt !== undefined && now - this.jwt.issuedAt < APNS_JWT_TTL_MS) return this.jwt.value
     const value = signJwt(
@@ -281,6 +269,87 @@ export class ApnsPushSender implements PushSender {
     )
     this.jwt = { value, issuedAt: now }
     return value
+  }
+
+  /** Forget the cached JWT, so the next send re-signs (Apple refused it). */
+  reset(): void {
+    this.jwt = undefined
+  }
+}
+
+/** Which APNs push an ApnsPushSender sends: the silent mailbox wake, or the PushKit call-offer wake (MSGR-8.1). */
+export type ApnsPushKind = 'background' | 'voip'
+
+/** ApnsPushSender options beyond the transport; each defaults to the MSGR-1.8 background sender. */
+export interface ApnsSenderOptions {
+  /** 'background' when absent. */
+  readonly kind?: ApnsPushKind
+  /** A provider JWT shared with another sender on the same connection; a private one when absent. */
+  readonly providerToken?: ApnsProviderToken
+}
+
+/**
+ * APNs over HTTP/2 with token-based (.p8) auth. kind 'background' (the
+ * default) sends a background push (apns-push-type background, priority 5,
+ * which is what Apple requires for content-available) whose whole body is
+ * APNS_WAKE_PAYLOAD. kind 'voip' (MSGR-8.1-SERVER) sends a PushKit push to a
+ * VoIP token: apns-push-type voip, priority 10, topic `<bundle id>.voip`,
+ * expiration 0 (a call offer that cannot be delivered now is worthless
+ * later), and APNS_VOIP_PAYLOAD as the whole body.
+ */
+export class ApnsPushSender implements PushSender {
+  private readonly origin: string
+  private readonly kind: ApnsPushKind
+  private readonly providerToken: ApnsProviderToken
+
+  constructor(
+    private readonly apns: ApnsConfig,
+    private readonly post: Http2Post,
+    now: () => number = Date.now,
+    private readonly onClose: () => void = () => undefined,
+    options: ApnsSenderOptions = {},
+  ) {
+    this.origin = APNS_ORIGINS[apns.env]
+    this.kind = options.kind ?? 'background'
+    this.providerToken = options.providerToken ?? new ApnsProviderToken(apns, now)
+  }
+
+  async send(token: string): Promise<void> {
+    const authorization = `bearer ${this.providerToken.value()}`
+    const headers: Record<string, string> = this.kind === 'voip'
+      ? {
+          authorization,
+          'apns-push-type': 'voip',
+          'apns-priority': '10',
+          'apns-topic': `${this.apns.topic}.voip`,
+          'apns-expiration': '0',
+          'content-type': 'application/json',
+        }
+      : {
+          authorization,
+          'apns-push-type': 'background',
+          'apns-priority': '5',
+          'apns-topic': this.apns.topic,
+          'content-type': 'application/json',
+        }
+    const payload = this.kind === 'voip' ? APNS_VOIP_PAYLOAD : APNS_WAKE_PAYLOAD
+    let res: PushHttpResponse
+    try {
+      // encodeURIComponent: the route already restricts APNs tokens to hex; this keeps the path one segment regardless.
+      res = await this.post(this.origin, `/3/device/${encodeURIComponent(token)}`, headers, JSON.stringify(payload))
+    } catch (err) {
+      throw transportError(err)
+    }
+    if (res.status === 200) return
+    const body = parseJson(res.body)
+    const reason = reasonCode(typeof body === 'object' && body !== null ? (body as { reason?: unknown }).reason : undefined)
+    // A rejected provider token is re-signed on the next send rather than reused for the rest of its TTL.
+    if (res.status === 403) this.providerToken.reset()
+    throw new PushSendError(res.status, reason, res.status === 410)
+  }
+
+  close(): void {
+    this.onClose()
   }
 }
 
@@ -394,21 +463,29 @@ export interface PushTransports {
  * credentials are configured, otherwise an UnconfiguredPushSender that fails
  * every send loudly. Push config is optional per provider, so a deploy with
  * no iOS app still boots; a token for a provider it cannot reach is a counted
- * failure, never a silent no-op.
+ * failure, never a silent no-op. The 'apns-voip' sender (MSGR-8.1-SERVER)
+ * uses the APNS_* credentials, and shares the background sender's HTTP/2
+ * connection and provider JWT.
  */
 export function createPushSenders(config: Pick<Config, 'apns' | 'fcm'>, transports: PushTransports = {}): PushSenders {
   const now = transports.now ?? Date.now
   let apns: PushSender = new UnconfiguredPushSender('apns')
+  let apnsVoip: PushSender = new UnconfiguredPushSender('apns-voip')
   if (config.apns !== undefined) {
-    if (transports.http2 === undefined) {
+    const providerToken = new ApnsProviderToken(config.apns, now)
+    let post = transports.http2
+    let onClose: () => void = () => undefined
+    if (post === undefined) {
+      // Http2Transport.close() clears its sessions, so the second sender's close is a no-op.
       const transport = new Http2Transport()
-      apns = new ApnsPushSender(config.apns, transport.post, now, () => transport.close())
-    } else {
-      apns = new ApnsPushSender(config.apns, transports.http2, now)
+      post = transport.post
+      onClose = () => transport.close()
     }
+    apns = new ApnsPushSender(config.apns, post, now, onClose, { kind: 'background', providerToken })
+    apnsVoip = new ApnsPushSender(config.apns, post, now, onClose, { kind: 'voip', providerToken })
   }
   const fcm: PushSender = config.fcm === undefined
     ? new UnconfiguredPushSender('fcm')
     : new FcmPushSender(config.fcm, transports.fetch ?? fetch, now)
-  return { apns, fcm }
+  return { apns, fcm, 'apns-voip': apnsVoip }
 }

@@ -84,7 +84,7 @@ const LIVE = 'last_used_at > now() - make_interval(days => $2)'
 
 /**
  * The backups, backup_media and backup_deletions tables (MSGR-9.1-SERVER,
- * migration 0016). They hold a backup's id, its auth PUBLIC key, its tier,
+ * migration 0017). They hold a backup's id, its auth PUBLIC key, its tier,
  * byte counts and timestamps only: the archiveKey and every media key stay on
  * the client. Every age comparison uses the database clock (now()), so tests
  * move time by updating last_used_at.

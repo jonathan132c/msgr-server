@@ -102,6 +102,8 @@ function declaredColumns(sql: string): Column[] {
   }
   const add = /alter\s+table\s+([a-z_][a-z0-9_]*)[^;]*?add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?"?([a-z_][a-z0-9_]*)"?\s+([a-z0-9_]+)/gi
   for (let match = add.exec(text); match !== null; match = add.exec(text)) {
+    // ADD CONSTRAINT / ADD PRIMARY KEY (0016) declares no column.
+    if (CONSTRAINT_WORDS.has((match[2] ?? '').toLowerCase())) continue
     columns.push({
       table: (match[1] ?? '').toLowerCase(),
       name: (match[2] ?? '').toLowerCase(),
@@ -151,6 +153,11 @@ describe('declaredColumns', () => {
     const columns = declaredColumns('CREATE TABLE t (id uuid PRIMARY KEY, phone_number text, PRIMARY KEY (id));')
     expect(columns.map((c) => c.name)).toEqual(['id', 'phone_number'])
     expect(rawNumberViolations(columns)).toEqual(['t.phone_number (text)'])
+  })
+
+  it('reads ALTER TABLE ... ADD CONSTRAINT / ADD PRIMARY KEY as no column, but still sees an ADD COLUMN (0016)', () => {
+    const sql = "ALTER TABLE t ADD CONSTRAINT t_check CHECK (x IN ('a'));\nALTER TABLE t ADD PRIMARY KEY (a, b);\nALTER TABLE t ADD phone text;"
+    expect(declaredColumns(sql)).toEqual([{ table: 't', name: 'phone', type: 'text' }])
   })
 
   it('catches a column added later by ALTER TABLE', () => {
@@ -234,7 +241,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     ])
   })
 
-  it('adds push_tokens keyed one row per device, holding a token and its platform but no message metadata (0008)', async () => {
+  it('adds push_tokens holding a token and its platform but no message metadata (0008; 0016 adds no column)', async () => {
     const columns = (await repoColumns()).filter((c) => c.table === 'push_tokens')
     expect(columns).toEqual([
       { table: 'push_tokens', name: 'aci', type: 'uuid' },
@@ -304,7 +311,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns).toContainEqual({ table: 'messages', name: 'group_id', type: 'uuid' })
   })
 
-  it('MSGR-9.1 AC4: adds backups and backup_media with no column that could decrypt an archive (0016)', async () => {
+  it('MSGR-9.1 AC4: adds backups and backup_media with no column that could decrypt an archive (0017)', async () => {
     const all = await repoColumns()
     expect(all.filter((c) => c.table === 'backups')).toEqual([
       { table: 'backups', name: 'backup_id', type: 'bytea' },
@@ -383,13 +390,17 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     ).rejects.toThrow(/accounts_username_hash_len/)
   })
 
-  it('keeps one push token per device, refuses an unknown platform, and cascades with the device (0008)', async () => {
+  it('keeps one regular and one apns-voip push token per device, refuses an unknown platform, and cascades with the device (0008, 0016)', async () => {
     const aci = '6c3f2a0e-1b2c-4d5e-8f90-123456789abc'
     await pool.query(`INSERT INTO accounts (aci, number_hash) VALUES ($1, '\\x03')`, [aci])
     await pool.query(`INSERT INTO devices (aci, device_id, password_hash, registration_id) VALUES ($1, 1, 'h', 1)`, [aci])
     await pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'fcm', 'a')`, [aci])
     await expect(
       pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'apns', 'b')`, [aci]),
+    ).rejects.toThrow(/push_tokens_one_regular/)
+    await pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'apns-voip', 'v')`, [aci])
+    await expect(
+      pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'apns-voip', 'w')`, [aci]),
     ).rejects.toThrow(/push_tokens_pkey/)
     await expect(
       pool.query(`INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, 1, 'gcm', 'c')`, [aci]),
@@ -526,7 +537,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     expect(left).toEqual([{ m: 0, l: 0 }])
   })
 
-  it('MSGR-9.1 AC4: the live backups tables hold exactly the allowlisted columns, and auth_public_key refuses a 32-byte secret (0016)', async () => {
+  it('MSGR-9.1 AC4: the live backups tables hold exactly the allowlisted columns, and auth_public_key refuses a 32-byte secret (0017)', async () => {
     const live = async (table: string) => (await pool.query<{ column_name: string, udt_name: string }>(
       `SELECT column_name, udt_name FROM information_schema.columns
        WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`,

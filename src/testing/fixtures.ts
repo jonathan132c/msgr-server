@@ -11,6 +11,7 @@ import type { Config } from '../config.js'
  * A valid env for loadConfig; ARGON2_MEMORY_KIB is small so hashing stays fast in tests.
  * Every APNS_* / FCM_* key stays unset: push providers are optional, and a
  * half-set provider would fail every suite's boot (MSGR-1.8 fails closed).
+ * TURN_* stays unset for the same reason (MSGR-8.1); testTurnEnv() adds it.
  */
 export const TEST_ENV: NodeJS.ProcessEnv = {
   DATABASE_URL: 'postgres://user:secret@db:5432/msgr',
@@ -113,5 +114,16 @@ export function fcmTestEnv(): NodeJS.ProcessEnv {
       private_key: testPushKeys().fcmPrivateKey,
       token_uri: 'https://oauth2.example.test/token',
     }),
+  }
+}
+
+/** The TURN_SECRET testTurnEnv() sets: 32+ characters, obviously not a real secret. */
+export const TEST_TURN_SECRET = 'test-turn-secret-not-a-real-secret-0123456789'
+
+/** A complete TURN_* env block for loadConfig (MSGR-8.1-SERVER): a plain and a TLS URI. */
+export function testTurnEnv(): NodeJS.ProcessEnv {
+  return {
+    TURN_SECRET: TEST_TURN_SECRET,
+    TURN_URIS: 'turn:turn.msgr.example.test:3478?transport=udp,turn:turn.msgr.example.test:3478?transport=tcp,turns:turn.msgr.example.test:5349?transport=tcp',
   }
 }

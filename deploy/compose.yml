@@ -1,5 +1,5 @@
-# msgr production stack (MSGR-1.9): Postgres, the relay server, and a Caddy
-# TLS edge. From the repo root:
+# msgr production stack (MSGR-1.9): Postgres, the relay server, a Caddy TLS
+# edge, and (MSGR-8.1) a coturn TURN relay for calls. From the repo root:
 #   docker compose -f deploy/compose.yml up -d
 # Every value comes from deploy/.env (gitignored; deploy/.env.example lists the
 # keys). This file carries NO literal secret: every environment value is a
@@ -12,6 +12,11 @@
 # the database owner. Only postgres receives the APP_DB_* keys (the server
 # gets them inside DATABASE_URL). deploy/ is in .dockerignore, so the script
 # never enters the server image.
+#
+# coturn and the server share TURN_SECRET (MSGR-8.1-SERVER): the server signs
+# short-lived credentials with it, coturn checks them. coturn only ever reads
+# it from its environment at start ($$TURN_SECRET in its entrypoint): it is
+# never in deploy/turnserver.conf, never on a command line.
 name: msgr
 
 services:
@@ -78,12 +83,14 @@ services:
       FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
       MSGR_METRICS_ALLOW_CIDRS: ${MSGR_METRICS_ALLOW_CIDRS:-}
       MSGR_BUILD_SHA: ${MSGR_BUILD_SHA:-}
+      TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET in deploy/.env}
+      TURN_URIS: ${TURN_URIS:?set TURN_URIS in deploy/.env}
 
   caddy:
     image: caddy:2
     restart: unless-stopped
-    # The only published ports: 80 (ACME http-01 + the http->https redirect)
-    # and 443 (TLS, plus UDP for HTTP/3).
+    # The HTTP edge's published ports: 80 (ACME http-01 + the http->https
+    # redirect) and 443 (TLS, plus UDP for HTTP/3). coturn publishes the TURN ports.
     ports:
       - '80:80'
       - '443:443'
@@ -96,6 +103,53 @@ services:
       - caddy_config:/config
     depends_on:
       - server
+
+  # The TURN relay for calls (MSGR-8.1-SERVER), configured by
+  # deploy/turnserver.conf. Its published ports are exactly the ones
+  # deploy/README.md lists under "TURN (coturn) ports".
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    ports:
+      - '3478:3478'
+      - '3478:3478/udp'
+      - '5349:5349'
+      - '49160-49200:49160-49200/udp'
+    environment:
+      TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET in deploy/.env}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:?set TURN_EXTERNAL_IP in deploy/.env}
+      MSGR_DOMAIN: ${MSGR_DOMAIN:?set MSGR_DOMAIN in deploy/.env}
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      # Caddy's certificate for MSGR_DOMAIN, for TLS on 5349.
+      - caddy_data:/caddy:ro
+    tmpfs:
+      - /tmp
+    # Starts as root only because Caddy writes its private key root-only;
+    # turnserver drops to nobody once the certificate is loaded.
+    user: '0:0'
+    # $$ defers expansion to the container shell, so no value is baked in
+    # here. The secret is appended to a 0600 tmpfs copy of the config by the
+    # shell's own echo (a builtin), so it never appears on any argv.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        umask 077
+        conf=/tmp/turnserver.conf
+        certs=/caddy/caddy/certificates/acme-v02.api.letsencrypt.org-directory/$$MSGR_DOMAIN
+        cp /etc/coturn/turnserver.conf "$$conf"
+        {
+          echo "static-auth-secret=$$TURN_SECRET"
+          echo "realm=$$MSGR_DOMAIN"
+          echo "external-ip=$$TURN_EXTERNAL_IP"
+          echo "cert=$$certs/$$MSGR_DOMAIN.crt"
+          echo "pkey=$$certs/$$MSGR_DOMAIN.key"
+        } >> "$$conf"
+        exec turnserver -c "$$conf" --proc-user=nobody --proc-group=nogroup
+    depends_on:
+      - caddy
 
 volumes:
   pgdata:

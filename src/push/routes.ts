@@ -13,9 +13,10 @@ export interface PushRouteDeps {
 export const MAX_PUSH_TOKEN_LENGTH = 4096
 
 /**
- * PUT /v1/accounts/push body. An APNs device token is hex (it becomes a URL
- * path segment on Apple's API, so nothing else may get in); an FCM token is
- * the URL-safe alphabet Google issues.
+ * PUT /v1/accounts/push body. An APNs device token, regular or PushKit
+ * ('apns-voip', MSGR-8.1-SERVER), is hex (it becomes a URL path segment on
+ * Apple's API, so nothing else may get in); an FCM token is the URL-safe
+ * alphabet Google issues.
  */
 export const pushTokenBody = {
   type: 'object',
@@ -25,7 +26,7 @@ export const pushTokenBody = {
     platform: { type: 'string', enum: [...PUSH_PLATFORMS] },
     token: { type: 'string', minLength: 1, maxLength: MAX_PUSH_TOKEN_LENGTH, pattern: '^[A-Za-z0-9_:.-]+$' },
   },
-  if: { properties: { platform: { const: 'apns' } } },
+  if: { properties: { platform: { enum: ['apns', 'apns-voip'] } } },
   then: { properties: { token: { type: 'string', pattern: '^[0-9A-Fa-f]{64,200}$' } } },
 } as const
 
@@ -35,8 +36,11 @@ const noContent = { type: 'null' } as const
 
 /**
  * The push token routes (MSGR-1.8): PUT /v1/accounts/push stores the calling
- * device's {platform, token} (one per device, replacing any earlier one) and
- * DELETE /v1/accounts/push removes it. The device is always the
+ * device's {platform, token} and DELETE /v1/accounts/push removes it. Since
+ * MSGR-8.1-SERVER a device holds two slots side by side: a regular token
+ * (apns or fcm; a new one replaces the old whatever its provider) and an
+ * 'apns-voip' PushKit token that only call offers use. DELETE removes both.
+ * The device is always the
  * authenticated one, never a body field. Register them only inside the scope
  * that installs device auth and the rate limiter (buildApp does).
  */

@@ -154,14 +154,14 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   CHECKed not equal). The blocker side cascades with the account; `blocked_aci`
   has no foreign key (any well-formed aci can be blocked) and is indexed for
   `deleteAccount`'s explicit delete of the rows naming a deleted account.
-- `backups` (0016) holds one secure backup per 16-byte `backup_id`: the auth
+- `backups` (0017) holds one secure backup per 16-byte `backup_id`: the auth
   PUBLIC key (`auth_public_key`, CHECKed to 33 bytes starting 0x05), a random
   `generation` the object keys derive from (`backups/<generation>/archive`,
   `backup-media/<generation>/<mediaId>`), `tier` (`free`/`paid`),
   `archive_bytes` (bigint, <= 5 GiB), `created_at`, `archive_updated_at` and
-  `last_used_at`. `backup_media` (0016) holds `(backup_id, media_id, size,
+  `last_used_at`. `backup_media` (0017) holds `(backup_id, media_id, size,
   created_at)` per paid-tier media object and cascades with the backup;
-  `backup_deletions` (0016) queues object keys for a re-delete once every
+  `backup_deletions` (0017) queues object keys for a re-delete once every
   upload URL for them is dead. No column could decrypt an archive: the
   archiveKey, the media keys, the auth private key and the recovery key never
   leave the client, and `src/db/schema.test.ts` pins the column lists. A backup
