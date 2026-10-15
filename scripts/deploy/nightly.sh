@@ -29,6 +29,16 @@ if [[ -f "$state/deployed-sha" ]] && [[ $(cat "$state/deployed-sha") == "$sha" ]
   exit 0
 fi
 test -f deploy/.env || { echo 'deploy/.env missing' >&2; exit 1; }
+if [[ ! -r deploy/.env ]]; then
+  # Keep the host's private env private. Elevate only Compose, using existing
+  # noninteractive authorization, and never switch Docker daemons implicitly.
+  daemon=$(docker info --format '{{.ID}}')
+  privileged=(sudo -n env "MSGR_BUILD_SHA=$sha")
+  privileged_daemon=$("${privileged[@]}" docker info --format '{{.ID}}')
+  [[ -n "$daemon" && "$daemon" == "$privileged_daemon" ]] || { echo 'Privileged Docker daemon differs' >&2; exit 1; }
+  compose=("${privileged[@]}" "${compose[@]}")
+fi
+# The actual client/plugin/config permission is authoritative, before mutation.
 "${compose[@]}" config --quiet
 # Build before stopping anything; build failures leave the running service alone.
 "${compose[@]}" build server

@@ -279,3 +279,9 @@ the fix, UDP, TCP and TLS each relayed all ten test packets with zero loss;
 a request to reach the database container still returned 403. Coturn's
 [allow/deny precedence](https://github.com/coturn/coturn/wiki/turnserver)
 permits an exact-address exception while retaining the surrounding deny range.
+
+The nightly deploy keeps the canonical `deploy/.env` owner and permissions intact.
+If the deploy user cannot read it, Compose uses existing noninteractive `sudo`
+authorization and must reach the same Docker daemon as the deploy user. The real
+`compose config --quiet` preflight must pass before build, backup, or restart.
+No sudo grant or file-permission change is made by the deployment.
