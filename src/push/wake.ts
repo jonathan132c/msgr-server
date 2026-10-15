@@ -8,6 +8,9 @@ import type { PushChannel, PushToken, PushTokenLookup } from './token-store.js'
 /** At most one wake per device per this many ms (ticket MSGR-1.8: "at most one per device per 10 s"). */
 export const WAKE_DEBOUNCE_MS = 10_000
 
+/** Give a healthy socket two seconds to ACK before checking whether it actually delivered the mailbox. */
+export const SOCKET_ACK_GRACE_MS = 2_000
+
 /** Debounce entries kept before expired ones are swept; bounds memory without a timer. */
 export const WAKE_DEBOUNCE_SWEEP_AT = 10_000
 
@@ -22,6 +25,8 @@ export interface PushWakerDeps {
   readonly notifier: MailboxNotifier
   /** Whether the device has a live delivery socket (ConnectionRegistry). */
   readonly connections: { has(aci: string, deviceId: number): boolean }
+  /** Durable mailbox state: a registered socket alone cannot prove receipt. */
+  readonly pending: { hasPending(aci: string, deviceId: number): Promise<boolean> }
   readonly tokens: PushTokenLookup
   readonly senders: PushSenders
   readonly metrics: PushMetrics
@@ -35,8 +40,10 @@ export interface PushWakerDeps {
 /**
  * Turns "new mail for (aci, deviceId)" into at most one content-free wake.
  *
- * A device with a live WebSocket is skipped: MSGR-1.7 delivery is already
- * draining its mailbox. Otherwise the first notification in a debounce window
+ * A registered WebSocket gets a short ACK grace. If its mailbox remains
+ * pending, a wake still goes out: a suspended app or half-open socket cannot
+ * indefinitely suppress APNs/FCM. A socket that ACKed everything gets no push.
+ * Otherwise the first notification in a debounce window
  * looks up the device's token and wakes it; the rest of a burst is dropped,
  * since one wake makes the app fetch everything pending. The debounce is
  * process-local, which is enough: it limits provider traffic, not
@@ -55,6 +62,8 @@ export interface PushWakerDeps {
 export class PushWaker {
   private readonly lastWake = new Map<string, number>()
   private readonly inFlight = new Set<Promise<void>>()
+  private readonly deferred = new Map<string, { timer: ReturnType<typeof setTimeout>, dirty: boolean }>()
+  private generation = 0
   private readonly now: () => number
   private readonly debounceMs: number
   private unsubscribe: (() => void) | undefined
@@ -74,23 +83,83 @@ export class PushWaker {
   stop(): void {
     this.unsubscribe?.()
     this.unsubscribe = undefined
+    this.generation += 1
+    for (const entry of this.deferred.values()) {
+      clearTimeout(entry.timer)
+    }
+    this.deferred.clear()
   }
 
-  /** Resolves once every wake started so far has settled (shutdown and tests). */
+  /** Joins running mailbox checks and provider sends. stop() cancels future timers before shutdown joins them. */
   async idle(): Promise<void> {
     while (this.inFlight.size > 0) await Promise.all([...this.inFlight])
   }
 
   private onMail(aci: string, deviceId: number, kind: WakeKind): void {
-    if (this.deps.connections.has(aci, deviceId)) return
+    if (this.deps.connections.has(aci, deviceId)) {
+      this.deferPending(aci, deviceId, SOCKET_ACK_GRACE_MS)
+      return
+    }
+    this.dispatchWake(aci, deviceId, kind)
+  }
+
+  private dispatchWake(aci: string, deviceId: number, kind: WakeKind): void {
     const now = this.now()
     const key = `${aci.toLowerCase()}.${deviceId}${kind === 'call-offer' ? '#offer' : ''}`
     const last = this.lastWake.get(key)
-    if (last !== undefined && now - last < this.debounceMs) return
+    if (last !== undefined && now - last < this.debounceMs) {
+      // The previous wake may already have drained before this mail arrived. Recheck at the trailing boundary.
+      if (kind === 'ordinary') this.deferPending(aci, deviceId, this.debounceMs - (now - last))
+      return
+    }
     this.lastWake.set(key, now)
     if (this.lastWake.size > WAKE_DEBOUNCE_SWEEP_AT) this.sweep(now)
     const wake = this.wake(aci, deviceId, kind).finally(() => this.inFlight.delete(wake))
     this.inFlight.add(wake)
+  }
+
+  /** Deferred checks always use the ordinary channel: generic pending mail cannot establish a live call offer. */
+  private deferPending(aci: string, deviceId: number, delayMs: number): void {
+    const key = `${aci.toLowerCase()}.${deviceId}`
+    const previous = this.deferred.get(key)
+    if (previous !== undefined) {
+      previous.dirty = true
+      return
+    }
+    const generation = this.generation
+    const timer = setTimeout(() => {
+      const running = this.recheckPending(aci, deviceId, key, generation).finally(() => this.inFlight.delete(running))
+      this.inFlight.add(running)
+    }, delayMs)
+    timer.unref()
+    this.deferred.set(key, { timer, dirty: false })
+  }
+
+  private async recheckPending(aci: string, deviceId: number, key: string, generation: number): Promise<void> {
+    const entry = this.deferred.get(key)
+    if (entry === undefined) return
+    // Retire synchronously at every final decision, before returning to the microtask queue. A new mail signal then
+    // creates its own check; an old check can never delete a replacement installed after stop/restart.
+    const retire = (): void => { if (this.deferred.get(key) === entry) this.deferred.delete(key) }
+    try {
+      do {
+        entry.dirty = false
+        const pending = await this.deps.pending.hasPending(aci, deviceId)
+        if (generation !== this.generation) { retire(); return }
+        if (pending) {
+          retire()
+          this.dispatchWake(aci, deviceId, 'ordinary')
+          return
+        }
+        // A new mail signal during the database read must not be swallowed by an older empty result.
+      } while (entry.dirty)
+      retire()
+    } catch {
+      retire()
+      // No token, content, address or provider error reaches this diagnostic.
+      this.deps.logger.warn({ deviceId }, 'pending mailbox check failed before push wake')
+      if (generation === this.generation) this.dispatchWake(aci, deviceId, 'ordinary')
+    }
   }
 
   private sweep(now: number): void {
