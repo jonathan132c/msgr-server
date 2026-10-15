@@ -66,9 +66,11 @@ class RefusingSender implements PushSender {
   }
 }
 
+const wakers: PushWaker[] = []
 let app: FastifyInstance | undefined
 
 afterEach(async () => {
+  for (const waker of wakers.splice(0)) { waker.stop(); await waker.idle() }
   await app?.close()
   app = undefined
 })
@@ -104,6 +106,7 @@ function harness(senders?: Partial<PushSenders>): Harness {
   const waker = new PushWaker({
     notifier,
     connections,
+    pending: { hasPending: async () => false },
     tokens,
     senders: { apns: senders?.apns ?? apns, fcm: senders?.fcm ?? fcm, 'apns-voip': senders?.['apns-voip'] ?? voip },
     metrics,
@@ -111,6 +114,7 @@ function harness(senders?: Partial<PushSenders>): Harness {
     now: () => clock.now,
   })
   waker.start()
+  wakers.push(waker)
   return { notifier, connections, tokens, fcm, apns, voip, registry, metrics, capture, waker, clock }
 }
 

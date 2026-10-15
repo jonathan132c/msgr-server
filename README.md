@@ -418,7 +418,12 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   calling device's push token (one per device; a new PUT replaces it). An APNs
   token must be 64-200 hex characters, an FCM token `[A-Za-z0-9_:.-]`, at most
   4096. `DELETE /v1/accounts/push` → 204 removes it. When an envelope is stored
-  for a device with no live WebSocket, the server sends a content-free wake:
+  for a device with no live WebSocket, the server sends a content-free wake.
+  A registered socket gets a two-second ACK grace; if deliverable mail remains,
+  an ordinary wake still goes out. A socket entry alone never proves receipt.
+  Suppressed ordinary mail is rechecked at the ten-second debounce boundary,
+  so a burst arriving after an earlier drain is not left waiting for another send.
+  A generic pending-mail check never emits a PushKit call offer. The payloads are:
   APNs `{"aps": {"content-available": 1}}` as a background push (priority 5,
   no alert), FCM data-only `{"wake": "1"}` at high priority — never a guid,
   sender or content. At most one wake per device per 10 s. A token the provider

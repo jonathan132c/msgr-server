@@ -423,6 +423,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     const waker = new PushWaker({
       notifier: mailbox,
       connections,
+      pending: messages,
       tokens: pushTokens,
       senders,
       metrics: new PushMetrics(metrics),
