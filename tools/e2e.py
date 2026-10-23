@@ -91,7 +91,7 @@ def restart_server():
            "cd /share/Container/msgr-lab && export MSGR_BUILD_SHA=$(cat src/.lab-source-sha) && "
            "docker compose -p msgr-lab --env-file secrets/lab.env -f src/deploy/compose.yml -f lab/compose.lab.yml "
            "restart server && for i in $(seq 1 30); do docker inspect -f '{{.State.Health.Status}}' msgr-lab-server-1 "
-           "| grep -q healthy && exit 0; sleep 2; done; exit 1")
+           "| grep -qx healthy && exit 0; sleep 2; done; exit 1")
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "nas", cmd], capture_output=True, text=True)
     return r.returncode == 0
 

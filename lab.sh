@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MSGR Lab: the request's section-8 actions as thin, readable wrappers around docker compose (over ssh to the
 # QNAP), gradlew, emulator and adb. Run from Git Bash on SRMAIN03. Every command prints what it runs.
-#   server:  ./lab.sh start|stop|status|health|deploy|backup|logs|code|tls|reset-server --yes
+#   server:  ./lab.sh start|stop|status|health|deploy|sync|backup|logs|code|tls|reset-server --yes
 #   android: ./lab.sh setup|gate|build|emulators|install|launch|register|test [--restart-server --relaunch]
 #            ./lab.sh reset-apps|diag            (RUNBOOK.md explains each)
 set -euo pipefail
@@ -50,7 +50,9 @@ case $cmd in
     run curl -sS --ssl-no-revoke --cacert "$CA" "$URL/healthz"; echo ;;
   backup)
     # pg_dump inside the postgres container as the bootstrap superuser; written 0600 on the NAS, never copied off.
-    nas "umask 077; mkdir -p backups; f=backups/msgr-\$(date -u +%Y%m%dT%H%M%SZ).sql.gz; $COMPOSE exec -T postgres sh -c 'pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"' | gzip > \$f && chmod 600 \$f && ls -l \$f" ;;
+    # Dumps to a plain file first so pg_dump's own exit status decides success (no pipeline masking it), then refuses
+    # an empty or header-less dump. deploy and reset-server stop if this fails.
+    nas "umask 077; mkdir -p backups; chmod 700 backups; f=backups/msgr-\$(date -u +%Y%m%dT%H%M%SZ).sql; $COMPOSE exec -T postgres sh -c 'pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"' > \$f && head -c 4096 \$f | grep -q 'PostgreSQL database dump' && gzip \$f && chmod 600 \$f.gz && ls -l \$f.gz || { echo 'BACKUP FAILED' >&2; rm -f \$f; exit 1; }" ;;
   deploy)
     # Ship the msgr-server lab/main HEAD (git archive, no working-tree files), back up first, rebuild, migrate on boot.
     sha=$(git -C "$SERVER_REPO" rev-parse HEAD)
@@ -58,7 +60,15 @@ case $cmd in
     echo "+ deploying msgr-server $sha" >&2
     git -C "$SERVER_REPO" archive --format=tar HEAD | ssh -o BatchMode=yes nas \
       "set -e; rm -rf $NAS_LAB/src.new; mkdir -p $NAS_LAB/src.new; tar -C $NAS_LAB/src.new -xf -; echo $sha > $NAS_LAB/src.new/.lab-source-sha; rm -rf $NAS_LAB/src.prev; mv $NAS_LAB/src $NAS_LAB/src.prev; mv $NAS_LAB/src.new $NAS_LAB/src"
+    "$0" sync
     nas "$COMPOSE up -d --build && $COMPOSE ps" ;;
+  sync)
+    # Copies the committed lab override + Caddyfile to the NAS (the running stack must match git) and records the SHA.
+    lab_sha=$(git -C "$LAB_DIR" rev-parse HEAD)
+    [ -z "$(git -C "$LAB_DIR" status --porcelain -- server)" ] || { echo "lab/server has uncommitted changes" >&2; exit 1; }
+    tar -C "$LAB_DIR/server" -cf - compose.lab.yml Caddyfile.lab | ssh -o BatchMode=yes nas \
+      "set -e; tar -C $NAS_LAB/lab -xf -; echo $lab_sha > $NAS_LAB/lab/.lab-repo-sha"
+    echo "synced lab override $lab_sha (run ./lab.sh start or deploy to apply)" ;;
   logs)   nas "$COMPOSE logs --tail ${1:-100} server caddy | grep -v verificationCode" ;;
   code)
     # Latest dev verification code from the log sender (VERIFICATION_SENDER=log). Interactive use only; never paste it.
