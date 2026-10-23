@@ -1,0 +1,43 @@
+# MSGR Lab dev override for msgr-server's deploy/compose.yml (the upstream file is used unchanged).
+# On the QNAP (see lab.sh / RUNBOOK.md):
+#   docker compose -p msgr-lab --env-file /share/Container/msgr-lab/secrets/lab.env \
+#     -f /share/Container/msgr-lab/src/deploy/compose.yml \
+#     -f /share/Container/msgr-lab/lab/compose.lab.yml up -d --build
+# Differences from production, and only these:
+#   - project name msgr-lab: own network msgr-lab_default, own volumes msgr-lab_pgdata/_caddy_data/_caddy_config
+#   - caddy publishes ONE LAN port (192.168.86.99:8743 -> 443) instead of 80/443/443udp on every interface
+#   - caddy uses the lab Caddyfile (Caddy's internal CA, `tls internal`) instead of ACME
+#   - coturn is parked behind the `calls` profile (calls deferred; TURN_* still set so the server config boots)
+#   - healthchecks on server and caddy (production defines none for these two)
+#   - the server image is tagged msgr-lab/server:<sha> so no other stack's image name is touched
+name: msgr-lab
+
+services:
+  server:
+    image: msgr-lab/server:${MSGR_BUILD_SHA:-dev}
+    healthcheck:
+      # distroless image: no shell or curl, so node's own fetch against the in-container port.
+      test: ['CMD', '/nodejs/bin/node', '-e', "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  caddy:
+    ports: !override
+      - '192.168.86.99:8743:443'
+    volumes: !override
+      - /share/Container/msgr-lab/lab/Caddyfile.lab:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: !override
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:2019/config/']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  coturn:
+    profiles: ['calls']

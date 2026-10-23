@@ -1,0 +1,74 @@
+# MSGR LAB copy of msgr-server deploy/Caddyfile. Only two changes vs upstream:
+#  1. global options: local CA only (local_certs), no attempt to install the root into a trust store;
+#  2. the site uses `tls internal` (Caddy's own CA). That root is the lab trust anchor the Android lab
+#     build trusts for this one host only. Headers, body limits and proxying are upstream verbatim.
+{
+	local_certs
+	skip_install_trust
+}
+
+# msgr TLS edge (MSGR-1.9). Caddy's automatic HTTPS obtains and renews the
+# certificate for {$MSGR_DOMAIN} and redirects every http:// request to
+# https:// — so this file must never set `auto_https off` or address the site
+# with an http:// prefix (src/deploy/caddyfile.test.ts pins both).
+
+# The four security headers, imported twice below: once at site level (every
+# response the handle chain writes, proxied or not) and once in handle_errors,
+# because a response Caddy generates itself — the request_body 413, a 502 when
+# the server is down — is written by the error routes, which do NOT inherit the
+# site-level header directive.
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'none'"
+		-Server
+	}
+}
+
+{$MSGR_DOMAIN} {
+	tls internal
+	import security_headers
+
+	# Edge-generated errors (413 over the body limit, 502/504 upstream down):
+	# same headers, same status, the status code as a 3-byte body.
+	handle_errors {
+		import security_headers
+		respond {err.status_code}
+	}
+
+	# PUT /v1/messages/{aci} carries a whole batch of encrypted envelopes: the
+	# server's own per-route limit is MESSAGES_BODY_LIMIT (src/messages/routes.ts,
+	# ~16.8 MiB, ticket MSGR-1.6), so a 1 MiB edge limit would 413 valid batches.
+	# This one path gets 17 MiB at the edge; fastify still enforces the exact
+	# bound. handle blocks are mutually exclusive, so the limits never stack.
+	handle /v1/messages/* {
+		request_body {
+			max_size 17MiB
+		}
+		reverse_proxy server:8080
+	}
+
+	# PUT /v1/groups/{id}/messages (MSGR-6.1) fans one batch out to every
+	# device of up to 1,000 members; its per-route limit is
+	# GROUP_MESSAGES_BODY_LIMIT (src/groups/routes.ts), the same ~16.8 MiB, so
+	# it gets the same 17 MiB edge limit. fastify still enforces the exact bound
+	# per route, and the other group routes keep fastify's 1 MiB default.
+	handle /v1/groups/* {
+		request_body {
+			max_size 17MiB
+		}
+		reverse_proxy server:8080
+	}
+
+	# Every other request: 1 MiB. reverse_proxy passes WebSocket upgrades
+	# (/websocket, /v1/websocket) through natively; the server trusts exactly
+	# this one proxy hop (TRUSTED_PROXY_HOPS in src/server/app.ts).
+	handle {
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy server:8080
+	}
+}

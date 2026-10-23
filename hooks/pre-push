@@ -1,0 +1,22 @@
+#!/bin/sh
+# MSGR Lab pre-push guard (gate msgr_upstream_push_non_main_2026_10_22).
+# Jon allows pushes to his repos only on lab/* branches. Refuses: main (or any
+# non-lab/* ref), tags, branch deletion, and non-fast-forward (force) updates.
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "$remote_ref" ] && continue
+  case "$remote_ref" in
+    refs/tags/*) echo "msgr-lab pre-push: REFUSED tag push $remote_ref" >&2; status=1; continue ;;
+    refs/heads/main) echo "msgr-lab pre-push: REFUSED push to main" >&2; status=1; continue ;;
+    refs/heads/lab/*) ;;
+    *) echo "msgr-lab pre-push: REFUSED $remote_ref (only refs/heads/lab/* may be pushed)" >&2; status=1; continue ;;
+  esac
+  if [ "$local_sha" = "$zero" ]; then
+    echo "msgr-lab pre-push: REFUSED deleting $remote_ref" >&2; status=1; continue
+  fi
+  if [ "$remote_sha" != "$zero" ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    echo "msgr-lab pre-push: REFUSED non-fast-forward (force) update of $remote_ref" >&2; status=1; continue
+  fi
+done
+exit $status
