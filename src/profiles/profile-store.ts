@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../db/pool.js'
 import { AVATAR_UPLOAD_URL_TTL_SECONDS } from './object-store.js'
@@ -73,11 +74,18 @@ export interface StoredProfile {
   /** The account's public identity key (identity_keys, MSGR-1.4). Public material. */
   readonly identityKey: Buffer
   /**
-   * When the profile was last written (MSGR-2.13-SERVER): the change signal a
-   * client compares on its next fetch, so an avatar-only update is visible
-   * even though the avatar URL is re-signed on every GET anyway.
+   * An opaque random token, fresh on every write (MSGR-11.48-SERVER): the
+   * MSGR-2.13 change signal a client compares for equality on its next fetch,
+   * so an avatar-only update is visible even though the avatar URL is
+   * re-signed on every GET anyway. Deliberately not the write time, which
+   * any authenticated caller could otherwise read; updated_at is not loaded.
    */
-  readonly updatedAt: Date
+  readonly version: string
+}
+
+/** A fresh profile version: 128 random bits, base64url (22 characters). */
+function newProfileVersion(): string {
+  return randomBytes(16).toString('base64url')
 }
 
 /**
@@ -105,9 +113,11 @@ export class ProfileStore {
    * otherwise 'avatar-not-issued' and nothing is written. Re-sending the
    * profile's current key needs no claim.
    *
-   * Every write moves updated_at strictly forward by at least 1 ms (MSGR-2.13-SERVER):
-   * GET serves it at millisecond precision as the change signal, so two writes
-   * in one millisecond, or a wall clock stepped back, must still differ.
+   * Every write stores a fresh random version (MSGR-11.48-SERVER), the change
+   * signal GET serves, so two writes in one millisecond or with a wall clock
+   * stepped back still differ, and the signal reveals nothing about when the
+   * write happened. updated_at is internal bookkeeping, never served; it still
+   * moves strictly forward by at least 1 ms per write (MSGR-2.13-SERVER).
    */
   async upsertProfile(aci: string, write: ProfileWrite): Promise<UpsertProfileResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -131,14 +141,15 @@ export class ProfileStore {
         if (claimed.length === 0) return { kind: 'avatar-not-issued' }
       }
       await tx.query(
-        `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key, version)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (aci) DO UPDATE SET
            name_ciphertext = EXCLUDED.name_ciphertext,
            about_ciphertext = EXCLUDED.about_ciphertext,
            avatar_key = EXCLUDED.avatar_key,
+           version = EXCLUDED.version,
            updated_at = GREATEST(now(), profiles.updated_at + interval '1 millisecond')`,
-        [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey],
+        [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey, newProfileVersion()],
       )
       if (previousAvatarKey !== null && previousAvatarKey !== write.avatarKey) {
         await recordAvatarDeletions(tx, [previousAvatarKey])
@@ -217,9 +228,9 @@ export class ProfileStore {
       about_ciphertext: Buffer
       avatar_key: string | null
       public_key: Buffer
-      updated_at: Date
+      version: string
     }>(
-      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, k.public_key, p.updated_at
+      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, k.public_key, p.version
        FROM profiles p JOIN identity_keys k ON k.aci = p.aci
        WHERE p.aci = $1`,
       [aci],
@@ -231,7 +242,7 @@ export class ProfileStore {
       aboutCiphertext: row.about_ciphertext,
       avatarKey: row.avatar_key,
       identityKey: row.public_key,
-      updatedAt: row.updated_at,
+      version: row.version,
     }
   }
 }

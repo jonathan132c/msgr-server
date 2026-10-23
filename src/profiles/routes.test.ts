@@ -321,19 +321,27 @@ describe('profile routes: wiring and validation (no database)', () => {
     expect((await app.inject({ method: 'GET', url: `${PROFILE}/not-an-aci`, headers: { authorization } })).statusCode).toBe(400)
   })
 
-  it('MSGR-2.13: GET serves the stored updatedAt as an ISO-8601 change signal (the strict response schema must not drop it)', async () => {
-    const updatedAt = new Date('2026-10-23T12:34:56.789Z')
-    const stored: StoredProfile = {
+  it('MSGR-11.48: GET serves the opaque per-write version as updatedAt, never the owner\'s write time (the strict response schema must not drop it)', async () => {
+    // A row that also carries its write time, as the table does: the route
+    // must serve the opaque version and nothing that reveals when it was written.
+    const writtenAt = new Date('2026-10-23T12:34:56.789Z')
+    const row = {
       nameCiphertext: Buffer.from([1]),
       aboutCiphertext: Buffer.from([2]),
       avatarKey: null,
       identityKey: Buffer.from([5, 1]),
-      updatedAt,
+      version: 'q3Xv9TzR0bLw7mKc1aYdEg',
+      updatedAt: writtenAt,
     }
+    const stored: StoredProfile = row
     app = harness(new InMemoryObjectStore(), { stored }).app
     const res = await app.inject({ method: 'GET', url: `${PROFILE}/${OTHER_ACI}`, headers: { authorization } })
     expect(res.statusCode).toBe(200)
-    expect((res.json() as ProfileOut).updatedAt).toBe('2026-10-23T12:34:56.789Z')
+    const body = res.json() as ProfileOut
+    expect(body.updatedAt).toBe('q3Xv9TzR0bLw7mKc1aYdEg')
+    expect(body.updatedAt).not.toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(res.body).not.toContain(writtenAt.toISOString())
+    expect(res.body).not.toContain(String(writtenAt.getTime()))
   })
 })
 
@@ -409,7 +417,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
       [schema],
     )
-    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at'])
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version'])
   })
 
   it('serves the avatar through a signed GET URL valid 10 minutes', async () => {
@@ -584,7 +592,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(after.aboutCiphertext).toBe(before.aboutCiphertext)
     // avatarUrl is deliberately not compared: it is re-signed on every GET, so it
     // differs even without an update and would prove nothing.
-    expect(new Date(after.updatedAt).getTime()).toBeGreaterThan(new Date(before.updatedAt).getTime())
+    // updatedAt is an opaque token (MSGR-11.48): compared for equality, never ordered.
+    expect(after.updatedAt).not.toBe(before.updatedAt)
     expect(fetchAvatar(after)?.equals(avatarB)).toBe(true)
 
     // And an unchanged profile keeps its signal, so a client can skip re-downloading.
@@ -641,6 +650,30 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
       [schema],
     )
-    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at'])
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version'])
+  })
+
+  it('MSGR-11.48: updatedAt is a fresh opaque token per write (two back-to-back writes included) that never reveals the write time', async () => {
+    const owner = await account('+15550711481')
+    const reader = await account('+15550711482')
+    const tokens: string[] = []
+    // Back to back, same content: the 1 ms bump existed for exactly this case,
+    // and a random token covers it without serving a clock.
+    for (let i = 0; i < 3; i += 1) {
+      expect(await putProfile(owner, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==' })).toBe(204)
+      const res = await app?.inject({ method: 'GET', url: `${PROFILE}/${owner}`, headers: { authorization: basic(reader, 1, PASSWORD) } })
+      expect(res?.statusCode).toBe(200)
+      const body = res?.json() as ProfileOut
+      const { rows } = await pool.query<{ updated_at: Date, version: string }>('SELECT updated_at, version FROM profiles WHERE aci = $1', [owner])
+      const writtenAt = rows[0]?.updated_at ?? new Date(Number.NaN)
+      expect(body.updatedAt).toMatch(/^[A-Za-z0-9_-]{22}$/)
+      expect(body.updatedAt).toBe(rows[0]?.version)
+      expect(res?.body).not.toContain(writtenAt.toISOString())
+      expect(res?.body).not.toContain(String(writtenAt.getTime()))
+      tokens.push(body.updatedAt)
+    }
+    expect(new Set(tokens).size).toBe(tokens.length)
+    // No write in between: the same token, so a client can skip re-downloading.
+    expect((await getProfile(owner, reader)).updatedAt).toBe(tokens[tokens.length - 1])
   })
 })

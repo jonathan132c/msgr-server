@@ -159,6 +159,7 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
             // updatedAt is required, not optional: with additionalProperties
             // false the serializer silently drops any field the schema omits,
             // and clients rely on it to see an avatar-only update (MSGR-2.13-SERVER).
+            // It is an opaque token compared for equality, not a timestamp (MSGR-11.48-SERVER).
             required: ['nameCiphertext', 'aboutCiphertext', 'identityKey', 'updatedAt'],
             properties: {
               nameCiphertext: { type: 'string' },
@@ -191,8 +192,11 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
         aboutCiphertext: profile.aboutCiphertext.toString('base64'),
         identityKey: profile.identityKey.toString('base64'),
         // The change signal: avatarUrl is re-signed on every GET, so it cannot
-        // tell a client whether the avatar changed; this moves on every write.
-        updatedAt: profile.updatedAt.toISOString(),
+        // tell a client whether the avatar changed; this changes on every write.
+        // The random per-write version, never the write time: any authenticated
+        // caller can read this, and must not learn when the owner last wrote
+        // (MSGR-11.48-SERVER). The wire name stays updatedAt (MSGR-2.13 contract).
+        updatedAt: profile.version,
         ...(avatarUrl === undefined ? {} : { avatarUrl }),
       }
     },
