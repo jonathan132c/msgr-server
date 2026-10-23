@@ -72,6 +72,12 @@ export interface StoredProfile {
   readonly avatarKey: string | null
   /** The account's public identity key (identity_keys, MSGR-1.4). Public material. */
   readonly identityKey: Buffer
+  /**
+   * When the profile was last written (MSGR-2.13-SERVER): the change signal a
+   * client compares on its next fetch, so an avatar-only update is visible
+   * even though the avatar URL is re-signed on every GET anyway.
+   */
+  readonly updatedAt: Date
 }
 
 /**
@@ -98,6 +104,10 @@ export class ProfileStore {
    * claimed here (its avatar_uploads row deleted, in this transaction):
    * otherwise 'avatar-not-issued' and nothing is written. Re-sending the
    * profile's current key needs no claim.
+   *
+   * Every write moves updated_at strictly forward by at least 1 ms (MSGR-2.13-SERVER):
+   * GET serves it at millisecond precision as the change signal, so two writes
+   * in one millisecond, or a wall clock stepped back, must still differ.
    */
   async upsertProfile(aci: string, write: ProfileWrite): Promise<UpsertProfileResult> {
     return withTransaction(this.pool, async (tx) => {
@@ -127,7 +137,7 @@ export class ProfileStore {
            name_ciphertext = EXCLUDED.name_ciphertext,
            about_ciphertext = EXCLUDED.about_ciphertext,
            avatar_key = EXCLUDED.avatar_key,
-           updated_at = now()`,
+           updated_at = GREATEST(now(), profiles.updated_at + interval '1 millisecond')`,
         [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey],
       )
       if (previousAvatarKey !== null && previousAvatarKey !== write.avatarKey) {
@@ -207,8 +217,9 @@ export class ProfileStore {
       about_ciphertext: Buffer
       avatar_key: string | null
       public_key: Buffer
+      updated_at: Date
     }>(
-      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, k.public_key
+      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, k.public_key, p.updated_at
        FROM profiles p JOIN identity_keys k ON k.aci = p.aci
        WHERE p.aci = $1`,
       [aci],
@@ -220,6 +231,7 @@ export class ProfileStore {
       aboutCiphertext: row.about_ciphertext,
       avatarKey: row.avatar_key,
       identityKey: row.public_key,
+      updatedAt: row.updated_at,
     }
   }
 }

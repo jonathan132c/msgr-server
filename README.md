@@ -136,7 +136,8 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   drop the tokens with the devices.
 - `profiles` (0012) holds one encrypted profile per account: `name_ciphertext`
   and `about_ciphertext` (bytea, 1-4096 bytes each, CHECKed) and the avatar's
-  object key `avatar_key`. There is no plaintext name or about column;
+  object key `avatar_key`, plus `updated_at`, moved strictly forward by every
+  write and served as GET's `updatedAt`. There is no plaintext name or about column;
   `src/db/schema.test.ts` fails a migration that declares one. The row
   cascades with the account. `avatar_deletions` (0012) holds avatar keys no
   row tracks any more (replaced, removed or account-deleted) with a
@@ -444,9 +445,15 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     call): the presigned PUT is reusable until it expires, so the object
     could otherwise be re-created with nothing left tracking it.
   - `GET /v1/profile/{aci}` → 200 `{nameCiphertext, aboutCiphertext,
-    identityKey, avatarUrl?}`: the stored ciphertexts byte for byte, the
-    account's public identity key, and, when it has an avatar, a presigned GET
-    URL valid 10 minutes. 404 `NOT_FOUND` when the account has no profile.
+    identityKey, updatedAt, avatarUrl?}`: the stored ciphertexts byte for byte,
+    the account's public identity key, and, when it has an avatar, a presigned
+    GET URL valid 10 minutes that serves the uploaded avatar ciphertext byte
+    for byte. `updatedAt` (MSGR-2.13-SERVER, ISO-8601 UTC, millisecond
+    precision) is the profile's change signal: every `PUT /v1/profile` moves it
+    strictly forward, an avatar-only change included, so a client compares it
+    with the value it last saw to decide whether to re-download the avatar.
+    Never compare `avatarUrl` for that: it is re-signed on every GET.
+    404 `NOT_FOUND` when the account has no profile.
   - `POST /v1/profile/avatar/upload-url` `{contentLength}` (1..1048576) → 200
     `{avatarKey, uploadUrl, uploadHeaders: {"content-length"}}`: a fresh
     server-minted key `avatars/<aci>/<random>` and a presigned PUT valid 5

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import Fastify from 'fastify'
 import pg from 'pg'
 import type { Pool } from 'pg'
@@ -40,6 +41,7 @@ interface ProfileOut {
   nameCiphertext: string
   aboutCiphertext: string
   identityKey: string
+  updatedAt: string
   avatarUrl?: string
 }
 
@@ -318,6 +320,21 @@ describe('profile routes: wiring and validation (no database)', () => {
     expect((missing.json() as ErrorBody).error.code).toBe('NOT_FOUND')
     expect((await app.inject({ method: 'GET', url: `${PROFILE}/not-an-aci`, headers: { authorization } })).statusCode).toBe(400)
   })
+
+  it('MSGR-2.13: GET serves the stored updatedAt as an ISO-8601 change signal (the strict response schema must not drop it)', async () => {
+    const updatedAt = new Date('2026-10-23T12:34:56.789Z')
+    const stored: StoredProfile = {
+      nameCiphertext: Buffer.from([1]),
+      aboutCiphertext: Buffer.from([2]),
+      avatarKey: null,
+      identityKey: Buffer.from([5, 1]),
+      updatedAt,
+    }
+    app = harness(new InMemoryObjectStore(), { stored }).app
+    const res = await app.inject({ method: 'GET', url: `${PROFILE}/${OTHER_ACI}`, headers: { authorization } })
+    expect(res.statusCode).toBe(200)
+    expect((res.json() as ProfileOut).updatedAt).toBe('2026-10-23T12:34:56.789Z')
+  })
 })
 
 describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
@@ -524,5 +541,106 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const res = await app?.inject({ method: 'DELETE', url: '/v1/accounts/me', headers: { authorization: basic(aci, 1, PASSWORD) } })
     expect(res?.statusCode).toBe(204)
     expect(objects.keys()).toEqual([])
+  })
+
+  async function getProfile(aci: string, reader: string): Promise<ProfileOut> {
+    const res = await app?.inject({ method: 'GET', url: `${PROFILE}/${aci}`, headers: { authorization: basic(reader, 1, PASSWORD) } })
+    expect(res?.statusCode).toBe(200)
+    return res?.json() as ProfileOut
+  }
+
+  /** The bytes behind a profile's avatarUrl, fetched the way a client would. */
+  function fetchAvatar(body: ProfileOut): Buffer | undefined {
+    expect(body.avatarUrl).toBeDefined()
+    return objects.getViaUrl(body.avatarUrl ?? '')
+  }
+
+  it('MSGR-2.13 AC1: another authenticated client fetching the profile gets the byte-identical avatar ciphertext', async () => {
+    const owner = await account('+15550701301')
+    const reader = await account('+15550701302')
+    // Every byte value, so any re-encoding (utf8, base64, trimming) shows up.
+    const avatar = Buffer.from(Array.from({ length: 4096 }, (_, i) => (i * 131 + 7) % 256))
+    const avatarKey = await uploadAvatar(owner, avatar)
+    expect(await putProfile(owner, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey })).toBe(204)
+    const fetched = fetchAvatar(await getProfile(owner, reader))
+    expect(fetched?.equals(avatar)).toBe(true)
+  })
+
+  it('MSGR-2.13 AC2: an avatar-only update changes updatedAt and the served ciphertext for another client', async () => {
+    const owner = await account('+15550701303')
+    const reader = await account('+15550701304')
+    const name = ciphertext(40, 3)
+    const about = ciphertext(20, 4)
+    const avatarA = Buffer.from('avatar-ciphertext-A')
+    const avatarB = Buffer.from('avatar-ciphertext-B')
+    expect(await putProfile(owner, { nameCiphertext: name, aboutCiphertext: about, avatarKey: await uploadAvatar(owner, avatarA) })).toBe(204)
+    const before = await getProfile(owner, reader)
+    expect(fetchAvatar(before)?.equals(avatarA)).toBe(true)
+
+    // Name and about held constant: only the avatar changes.
+    expect(await putProfile(owner, { nameCiphertext: name, aboutCiphertext: about, avatarKey: await uploadAvatar(owner, avatarB) })).toBe(204)
+    const after = await getProfile(owner, reader)
+    expect(after.nameCiphertext).toBe(before.nameCiphertext)
+    expect(after.aboutCiphertext).toBe(before.aboutCiphertext)
+    // avatarUrl is deliberately not compared: it is re-signed on every GET, so it
+    // differs even without an update and would prove nothing.
+    expect(new Date(after.updatedAt).getTime()).toBeGreaterThan(new Date(before.updatedAt).getTime())
+    expect(fetchAvatar(after)?.equals(avatarB)).toBe(true)
+
+    // And an unchanged profile keeps its signal, so a client can skip re-downloading.
+    expect((await getProfile(owner, reader)).updatedAt).toBe(after.updatedAt)
+  })
+
+  it('MSGR-2.13 AC3: storage holds the avatar only as the uploaded ciphertext: neither the plaintext nor the key that opens it appears in any row or object', async () => {
+    const owner = await account('+15550701305')
+    const reader = await account('+15550701306')
+    // The client side, simulated: a distinctive plaintext image and a key that never leaves the test.
+    const plaintext = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from('MSGR-2.13 plaintext avatar marker: this sentence must never be stored by the relay'),
+    ])
+    const key = randomBytes(plaintext.length)
+    const sealed = Buffer.from(plaintext.map((byte, i) => byte ^ (key[i] ?? 0)))
+    const avatarKey = await uploadAvatar(owner, sealed)
+    expect(await putProfile(owner, { nameCiphertext: 'AQ==', aboutCiphertext: 'Ag==', avatarKey })).toBe(204)
+
+    const needles: Array<[string, Buffer]> = [
+      ['plaintext', plaintext],
+      ['plaintext base64', Buffer.from(plaintext.toString('base64'))],
+      ['key', key],
+      ['key base64', Buffer.from(key.toString('base64'))],
+    ]
+    const leaks = (haystack: Buffer): string[] => needles.filter(([, needle]) => haystack.includes(needle)).map(([what]) => what)
+    // Non-vacuous: the search finds what it is looking for.
+    expect(leaks(Buffer.concat([Buffer.from('x'), plaintext, key]))).toEqual(['plaintext', 'key'])
+
+    // Every stored object: only the avatar, holding the uploaded ciphertext verbatim.
+    expect(objects.keys()).toEqual([avatarKey])
+    const blob = objects.getViaUrl(objects.signedGetUrl(avatarKey, 60))
+    expect(blob?.equals(sealed)).toBe(true)
+    expect(leaks(blob ?? Buffer.alloc(0))).toEqual([])
+    expect(fetchAvatar(await getProfile(owner, reader))?.equals(sealed)).toBe(true)
+
+    // Every row of every table in the schema, each value as bytes.
+    const { rows: tables } = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE'`,
+      [schema],
+    )
+    expect(tables.map((t) => t.table_name)).toContain('profiles')
+    for (const { table_name: table } of tables) {
+      const { rows } = await pool.query<Record<string, unknown>>(`SELECT * FROM "${table}"`)
+      for (const row of rows) {
+        for (const [column, value] of Object.entries(row)) {
+          const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value instanceof Date ? value.toISOString() : JSON.stringify(value) ?? '')
+          expect(leaks(bytes), `${table}.${column}`).toEqual([])
+        }
+      }
+    }
+    // And no column exists that could hold a key to decrypt it.
+    const { rows: cols } = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
+      [schema],
+    )
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at'])
   })
 })

@@ -156,11 +156,15 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
           200: {
             type: 'object',
             additionalProperties: false,
-            required: ['nameCiphertext', 'aboutCiphertext', 'identityKey'],
+            // updatedAt is required, not optional: with additionalProperties
+            // false the serializer silently drops any field the schema omits,
+            // and clients rely on it to see an avatar-only update (MSGR-2.13-SERVER).
+            required: ['nameCiphertext', 'aboutCiphertext', 'identityKey', 'updatedAt'],
             properties: {
               nameCiphertext: { type: 'string' },
               aboutCiphertext: { type: 'string' },
               identityKey: { type: 'string' },
+              updatedAt: { type: 'string' },
               avatarUrl: { type: 'string' },
             },
           },
@@ -186,6 +190,9 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
         nameCiphertext: profile.nameCiphertext.toString('base64'),
         aboutCiphertext: profile.aboutCiphertext.toString('base64'),
         identityKey: profile.identityKey.toString('base64'),
+        // The change signal: avatarUrl is re-signed on every GET, so it cannot
+        // tell a client whether the avatar changed; this moves on every write.
+        updatedAt: profile.updatedAt.toISOString(),
         ...(avatarUrl === undefined ? {} : { avatarUrl }),
       }
     },

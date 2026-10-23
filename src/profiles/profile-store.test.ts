@@ -80,8 +80,24 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const name = Buffer.from([0, 255, 1, 254])
     await issue(aci, 'k')
     await store.upsertProfile(aci, { nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k' })
-    expect(await store.getProfile(aci)).toEqual({ nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k', identityKey })
+    expect(await store.getProfile(aci)).toEqual({ nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k', identityKey, updatedAt: expect.any(Date) })
     expect(await store.getProfile(await account())).toBeUndefined()
+  })
+
+  it('MSGR-2.13-SERVER: every write moves updatedAt strictly forward by at least 1 ms, an avatar-only change included', async () => {
+    const aci = await account()
+    await issue(aci, 'a', 'b')
+    await store.upsertProfile(aci, write('a'))
+    const first = (await store.getProfile(aci))?.updatedAt.getTime() ?? Number.NaN
+    // Only the avatar key changes.
+    await store.upsertProfile(aci, write('b'))
+    const second = (await store.getProfile(aci))?.updatedAt.getTime() ?? Number.NaN
+    expect(second).toBeGreaterThanOrEqual(first + 1)
+    // A wall clock behind the stored value (a stepped-back clock) still moves it forward.
+    await pool.query(`UPDATE profiles SET updated_at = now() + interval '1 hour' WHERE aci = $1`, [aci])
+    const ahead = (await store.getProfile(aci))?.updatedAt.getTime() ?? Number.NaN
+    await store.upsertProfile(aci, write('b'))
+    expect((await store.getProfile(aci))?.updatedAt.getTime()).toBe(ahead + 1)
   })
 
   it('is not-found for an account that does not exist, and writes nothing', async () => {
