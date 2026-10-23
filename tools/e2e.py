@@ -37,25 +37,68 @@ def open_conversation(serial, peer_name):
     deadline = time.time() + 30
     while time.time() < deadline:
         title = "^" + TITLE[peer_name] + "$"
-        if ui.find(serial, r"^Message$") and ui.find(serial, title):
+        if in_conversation(serial) and ui.find(serial, title):
             return
         for back in (r"^Back to chats$", r"^Back to privacy$", r"^Back to settings$"):
             n = ui.find(serial, back)
-            if n and not ui.find(serial, r"^Message$"):
+            if n and not in_conversation(serial):
                 ui.adb(serial, "shell", "input", "tap", str(n["cx"]), str(n["cy"]))
                 time.sleep(1)
+        if not in_conversation(serial):
+            # A leftover chat-list search filters the list down to nothing: clear it.
+            search = next((x for x in ui.nodes(serial) if x["cls"].endswith("EditText") and x["text"]), None)
+            if search:
+                ui.adb(serial, "shell", "input", "tap", str(search["cx"]), str(search["cy"]))
+                clear_composer(serial)
+                ui.adb(serial, "shell", "input", "keyevent", "KEYCODE_ESCAPE")
         n = ui.find(serial, title)
-        if n and not ui.find(serial, r"^Message$"):
+        if n and not in_conversation(serial):
             ui.adb(serial, "shell", "input", "tap", str(n["cx"]), str(n["cy"]))
         time.sleep(1.5)
     raise SystemExit(f"{serial}: could not open the conversation with {peer_name}")
 
 
+def clear_composer(serial):
+    # One adb call: cursor to the end, then enough deletes for any leftover draft.
+    ui.adb(serial, "shell", "input", "keyevent", "KEYCODE_MOVE_END", *(["KEYCODE_DEL"] * 80),
+           "KEYCODE_MOVE_HOME", *(["KEYCODE_FORWARD_DEL"] * 80))
+
+
+def in_conversation(serial):
+    return ui.find(serial, r"^Add attachment$") is not None
+
+
+def composer(serial):
+    """The conversation's message field (the chat list's search box is an EditText too, so require the attach button)."""
+    nodes = ui.nodes(serial)
+    if not any(x["label"] == "Add attachment" for x in nodes):
+        return None
+    return next((x for x in nodes if x["cls"].endswith("EditText")), None)
+
+
 def send(serial, text):
-    n = ui.find(serial, r"^Message$")
-    ui.adb(serial, "shell", "input", "tap", str(n["cx"]), str(n["cy"]))
-    ui.adb(serial, "shell", "input", "text", text.replace(" ", "%s"))
-    time.sleep(0.5)
+    for _attempt in range(3):
+        field = composer(serial)
+        if field is None:
+            raise SystemExit(f"{serial}: no message composer on screen")
+        # Focus the composer itself (its "Message" label disappears once a draft exists), clear any draft, type.
+        ui.adb(serial, "shell", "input", "tap", str(field["cx"]), str(field["cy"]))
+        time.sleep(0.5)
+        clear_composer(serial)
+        # Short chunks: after an emulator reboot the IME was seen dropping the tail of one long `input text`.
+        for i in range(0, len(text), 8):
+            ui.adb(serial, "shell", "input", "text", text[i:i + 8].replace(" ", "%s"))
+            time.sleep(0.2)
+        # `input text` returns before the app has consumed every key event: poll until the draft is complete.
+        deadline = time.time() + 8
+        field = composer(serial)
+        while time.time() < deadline and not (field and field["text"].strip() == text):
+            time.sleep(0.5)
+            field = composer(serial)
+        if field and field["text"].strip() == text:
+            break
+    else:
+        raise SystemExit(f"{serial}: could not type into the composer")
     s = ui.find(serial, r"^Send$")
     if not s:
         raise SystemExit(f"{serial}: no Send button")
