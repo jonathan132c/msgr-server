@@ -229,7 +229,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
   })
 
-  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012)', async () => {
+  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012) and an opaque version (0018)', async () => {
     const all = await repoColumns()
     expect(plaintextProfileViolations(all)).toEqual([])
     expect(all.filter((c) => c.table === 'profiles')).toEqual([
@@ -238,6 +238,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'profiles', name: 'about_ciphertext', type: 'bytea' },
       { table: 'profiles', name: 'avatar_key', type: 'text' },
       { table: 'profiles', name: 'updated_at', type: 'timestamptz' },
+      { table: 'profiles', name: 'version', type: 'text' },
     ])
   })
 

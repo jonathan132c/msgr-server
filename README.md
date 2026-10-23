@@ -137,7 +137,9 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - `profiles` (0012) holds one encrypted profile per account: `name_ciphertext`
   and `about_ciphertext` (bytea, 1-4096 bytes each, CHECKed) and the avatar's
   object key `avatar_key`, plus `updated_at`, moved strictly forward by every
-  write and served as GET's `updatedAt`. There is no plaintext name or about column;
+  write and kept internal, and `version` (0018, MSGR-11.48-SERVER), a random
+  token replaced by every write and served as GET's `updatedAt`, so a reader
+  never learns when the owner last wrote. There is no plaintext name or about column;
   `src/db/schema.test.ts` fails a migration that declares one. The row
   cascades with the account. `avatar_deletions` (0012) holds avatar keys no
   row tracks any more (replaced, removed or account-deleted) with a
@@ -448,10 +450,12 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     identityKey, updatedAt, avatarUrl?}`: the stored ciphertexts byte for byte,
     the account's public identity key, and, when it has an avatar, a presigned
     GET URL valid 10 minutes that serves the uploaded avatar ciphertext byte
-    for byte. `updatedAt` (MSGR-2.13-SERVER, ISO-8601 UTC, millisecond
-    precision) is the profile's change signal: every `PUT /v1/profile` moves it
-    strictly forward, an avatar-only change included, so a client compares it
-    with the value it last saw to decide whether to re-download the avatar.
+    for byte. `updatedAt` (MSGR-2.13-SERVER) is the profile's change signal:
+    an opaque token (MSGR-11.48-SERVER: the random `profiles.version`, never
+    the write time, which any authenticated caller could otherwise read) that
+    every `PUT /v1/profile` replaces, an avatar-only change included, so a
+    client compares it for equality with the value it last saw to decide
+    whether to re-download the avatar. Never parse it as a date or order it.
     Never compare `avatarUrl` for that: it is re-signed on every GET.
     404 `NOT_FOUND` when the account has no profile.
   - `POST /v1/profile/avatar/upload-url` `{contentLength}` (1..1048576) → 200
