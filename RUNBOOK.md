@@ -44,7 +44,7 @@ The lab has no router, DNS or firewall change, and no public exposure.
 
 - **Base URL.** `https://msgr-lab.192-168-86-99.sslip.io:8743`. sslip.io is public wildcard DNS that answers with the IP written in the name (Jon's production uses the same service), so no DNS change was needed. The emulators resolve it through the host.
 - **Certificate.** Caddy's internal CA (`tls internal`) issues it. The leaf lasts 12 h and the intermediate 7 days; Caddy rotates both. The root lasts 10 years and sits in `msgr-lab_caddy_data`.
-- **What the app trusts.** The lab build trusts that root for this one host only (`<domain-config>` trust anchor) and pins the root's SPKI (`MSGR_HOST_PIN`). Every other host keeps the system-CA baseline, and cleartext is refused everywhere. Release and debug builds are byte-for-byte upstream.
+- **What the app trusts.** The lab build trusts that root for this one host only (`<domain-config>` trust anchor) and pins the root's SPKI (`MSGR_HOST_PIN`). Every other host keeps the system-CA baseline, and cleartext is refused everywhere. Release and debug build configuration and resources are unchanged from upstream (APK byte identity is not claimed).
 - **If `msgr-lab_caddy_data` is ever recreated**, the root changes. Run `./lab.sh tls`, then `build`, then `install`.
 
 ## Section-8 actions
@@ -54,6 +54,7 @@ The lab has no router, DNS or firewall change, and no public exposure.
 | Start MSGR Lab | `./lab.sh start` |
 | Stop MSGR Lab | `./lab.sh stop` (the data volumes stay) |
 | Inspect deployment health | `./lab.sh health` (container health plus HTTPS `/healthz` checked against the lab CA). `./lab.sh status` and `./lab.sh logs [n]` also help. |
+| Sync lab override to NAS | `./lab.sh sync` copies `server/compose.lab.yml` + `Caddyfile.lab` to the NAS and records the lab repo SHA (`deploy` runs it too) |
 | Deploy server changes | `./lab.sh deploy`: backup, then `git archive` of msgr-server `lab/main`, then rebuild. Migrations run automatically on boot and fail the container if they fail. |
 | Back up | `./lab.sh backup` |
 | Build Android | `./lab.sh gate` runs the upstream quality gate `./gradlew build check`. `./lab.sh build` builds the lab APK. |
@@ -72,7 +73,7 @@ First time on a machine: `./lab.sh setup` installs the python3 shim and the pre-
 `./lab.sh register` drives each app's normal flow:
 
 1. Phone number: **+1 604 555 0101** (Daniel Test) or **+1 604 555 0102** (Jon Test). 555-01xx numbers are reserved for fiction.
-2. The 6-digit code. The server's `VERIFICATION_SENDER=log` writes it to the server log, and `tools/register.py` pipes it into the emulator without printing it. For manual use, `./lab.sh code` shows the newest code. Never paste it anywhere.
+2. The 6-digit code. The server's `VERIFICATION_SENDER=log` writes it to the server log, and `tools/register.py` pipes it into the emulator without printing it (it does pass through the `adb shell input text` argv on SRMAIN03). It takes the newest code in the last 3 minutes, so register one emulator at a time. For manual use, `./lab.sh code` shows the newest code. Never paste it anywhere.
 3. "Not now" on restore, then the profile name and a username (`danieltest.NN`, `jontest.NN`).
 4. Daniel starts a chat with Jon's username, and Jon accepts the message request.
 
@@ -89,6 +90,7 @@ Other notes:
 
 - **Remotes.** `upstream` is `github.com/jonathan132c/msgr-*`. Jon allows pushes to `lab/*` branches only (gate `msgr_upstream_push_non_main_2026_10_22`).
 - **Pre-push hook.** `hooks/pre-push` is installed in each clone by `setup`. It refuses `main`, any non-`lab/*` ref, tags, deletes and force (non-fast-forward) pushes.
+- **Enforcement is client-side only.** The hook can be bypassed with `--no-verify`, and the upstream push URL is live. This hook plus the Atlas git-action-guard are the only enforcement; never bypass either.
 - **Hook test.** It was tested with synthetic pre-push input. The Atlas git-action-guard itself refuses even `git push --dry-run` to `main` from an agent.
 - **Jon's CI.** The workflows trigger on push to `main`, on `pull_request`, on schedule or on manual dispatch. Pushing a `lab/*` branch runs none of them. Never open a PR into `main`, and never edit `.github/workflows` on a lab branch.
 - **Importing Jon's work.** `git fetch upstream`, then on `lab/main` run `git merge upstream/main`. Resolve conflicts there and re-run gate, build and test before pushing. Never merge unverified upstream changes into a lab build that others use.
