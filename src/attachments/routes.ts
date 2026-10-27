@@ -36,6 +36,25 @@ const ID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 
 const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchema }
 
+// Wire facts the schemas below are built from. contracts/msgr-1-15-server.yaml publishes them, and
+// src/attachments/attachment-contract.test.ts pins the lane-parsed contract to these values.
+/** POST /v1/attachments/upload-url body fields (MSGR-5.1); every one is required and none may be null. */
+export const UPLOAD_URL_REQUEST_FIELDS = ['contentLength'] as const
+/** The required POST /v1/attachments/upload-url body fields (MSGR-5.1). */
+export const UPLOAD_URL_REQUEST_REQUIRED = ['contentLength'] as const
+/** POST /v1/attachments/upload-url 200 body fields in schema order (MSGR-5.1), all required and never null. */
+export const UPLOAD_URL_RESPONSE_FIELDS = ['attachmentId', 'uploadUrl', 'uploadHeaders'] as const
+/**
+ * The headers the presigned PUT must carry, echoed as uploadHeaders (MSGR-5.1): exactly the
+ * lowercase content-length every ObjectStore.signedUploadUrl signs. HTTP header names are
+ * case-insensitive, but this is the spelling the JSON key and the SigV4 canonical header use.
+ */
+export const UPLOAD_HEADERS_REQUIRED = ['content-length'] as const
+/** GET /v1/attachments/:attachmentId/download-url 200 body fields (MSGR-5.1), all required and never null. */
+export const DOWNLOAD_URL_RESPONSE_FIELDS = ['downloadUrl'] as const
+
+const wireString = { type: 'string' } as const
+
 function storeUnavailable(request: FastifyRequest, reply: FastifyReply): FastifyReply {
   return sendError(request, reply, 503, 'UNAVAILABLE', 'attachment storage is not configured')
 }
@@ -77,7 +96,7 @@ export function registerAttachmentRoutes(scope: FastifyInstance, deps: Attachmen
         body: {
           type: 'object',
           additionalProperties: false,
-          required: ['contentLength'],
+          required: [...UPLOAD_URL_REQUEST_REQUIRED],
           // The encrypted attachment's exact size: S3 can only presign a PUT for
           // an exact content-length, which is how the 100 MiB cap gets into the signature.
           properties: { contentLength: { type: 'integer', minimum: 1, maximum: ATTACHMENT_MAX_BYTES } },
@@ -86,15 +105,15 @@ export function registerAttachmentRoutes(scope: FastifyInstance, deps: Attachmen
           200: {
             type: 'object',
             additionalProperties: false,
-            required: ['attachmentId', 'uploadUrl', 'uploadHeaders'],
+            required: [...UPLOAD_URL_RESPONSE_FIELDS],
             properties: {
-              attachmentId: { type: 'string' },
-              uploadUrl: { type: 'string' },
+              attachmentId: wireString,
+              uploadUrl: wireString,
               uploadHeaders: {
                 type: 'object',
                 additionalProperties: false,
-                required: ['content-length'],
-                properties: { 'content-length': { type: 'string' } },
+                required: [...UPLOAD_HEADERS_REQUIRED],
+                properties: Object.fromEntries(UPLOAD_HEADERS_REQUIRED.map((name) => [name, wireString])),
               },
             },
           },
@@ -143,8 +162,8 @@ export function registerAttachmentRoutes(scope: FastifyInstance, deps: Attachmen
           200: {
             type: 'object',
             additionalProperties: false,
-            required: ['downloadUrl'],
-            properties: { downloadUrl: { type: 'string' } },
+            required: [...DOWNLOAD_URL_RESPONSE_FIELDS],
+            properties: { downloadUrl: wireString },
           },
           404: errorSchema,
           503: errorSchema,

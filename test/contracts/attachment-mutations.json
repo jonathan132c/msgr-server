@@ -1,0 +1,54 @@
+{
+  "about": "Deliberate edits of contracts/msgr-1-15-server.yaml replayed by scripts/attachment-contract-receipts.mjs. Each `from` must occur exactly once in the whole proposal, and each edits one contract the MSGR-5.14-ANDROID and MSGR-5.15-IOS expectation fixtures consume. Exit 1 must name both consumers; exit 2 is could-not-run, never a pass. No field on these surfaces is an enum, so there is no enum boundary to exercise.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (download-url response drops downloadUrl)",
+      "expectedExit": 1,
+      "contract": "msgr-server-attachment-download-url-response-v1",
+      "from": "    fields:\n    - downloadUrl\n",
+      "to": "    fields: []\n"
+    },
+    {
+      "scenario": "wire-name mismatch (upload-url response attachmentId serialized as attachment_id)",
+      "expectedExit": 1,
+      "contract": "msgr-server-attachment-upload-url-response-v1",
+      "from": "      attachmentId:\n        name: attachmentId\n",
+      "to": "      attachmentId:\n        name: attachment_id\n"
+    },
+    {
+      "scenario": "wire-name mismatch (blob PUT header spelled Content-Length, the legacy blob-put spelling)",
+      "expectedExit": 1,
+      "contract": "msgr-server-attachment-blob-put-v1",
+      "from": "      content-length:\n        name: content-length\n",
+      "to": "      content-length:\n        name: Content-Length\n"
+    },
+    {
+      "scenario": "nullable boundary (download-url response downloadUrl nullable: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-attachment-download-url-response-v1",
+      "from": "      downloadUrl:\n        name: downloadUrl\n        nullable: false\n",
+      "to": "      downloadUrl:\n        name: downloadUrl\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (upload-url response uploadHeaders.content-length optional: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-attachment-upload-url-response-v1",
+      "from": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: false\n",
+      "to": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (upload-url request drops its contentLength wire entry)",
+      "expectedExit": 2,
+      "contract": "msgr-server-attachment-upload-url-request-v1",
+      "from": "    - contentLength\n    wire:\n      contentLength:\n        name: contentLength\n        nullable: false\n        optional: false\n",
+      "to": "    - contentLength\n    wire: {}\n"
+    },
+    {
+      "scenario": "unverifiable: unknown checker type artifact (download-url response type: artifact)",
+      "expectedExit": 2,
+      "contract": "msgr-server-attachment-download-url-response-v1",
+      "from": "- name: msgr-server-attachment-download-url-response-v1\n  type: mock\n",
+      "to": "- name: msgr-server-attachment-download-url-response-v1\n  type: artifact\n"
+    }
+  ]
+}

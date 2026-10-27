@@ -1,0 +1,125 @@
+# MSGR-1.15-SERVER proposal: the SERVER-owned attachment transport contracts.
+#
+# Source revision: origin/main c374c05210c293583465a89754fe07ea5627601a (src/attachments/routes.ts,
+# src/attachments/attachment-store.ts, src/profiles/object-store.ts; implemented by MSGR-5.1-SERVER).
+# Every wire fact below is copied from the production fastify schemas in src/attachments/routes.ts
+# (UPLOAD_URL_REQUEST_FIELDS / UPLOAD_URL_REQUEST_REQUIRED, UPLOAD_URL_RESPONSE_FIELDS,
+# UPLOAD_HEADERS_REQUIRED, DOWNLOAD_URL_RESPONSE_FIELDS) and from ObjectStore.signedUploadUrl in
+# src/profiles/object-store.ts, whose SignedUpload.headers is exactly {'content-length': '<n>'} in both
+# S3ObjectStore (SigV4 signs it as a lowercase canonical header) and InMemoryObjectStore. Every body
+# is additionalProperties: false, so each serialized JSON name equals its field name, and no field may
+# be null. A dotted key (uploadHeaders.content-length) states a fact about a key of a nested object.
+# No field on these surfaces is an enum, so no enum spelling is asserted.
+#
+# Routes, both behind device auth (Basic <aci>.<deviceId>:<password>; anything else gets one fixed 401):
+#   msgr-server-attachment-upload-url-request-v1   POST /v1/attachments/upload-url body
+#   msgr-server-attachment-upload-url-response-v1  its 200 body; 400 VALIDATION_FAILED; 401;
+#       404 NOT_FOUND (the calling account is gone); 429 RATE_LIMITED {error, retryAfter} past 100
+#       requests per rolling hour or 1 GiB of declared bytes per UTC day, per account;
+#       503 UNAVAILABLE (no object store configured)
+#   msgr-server-attachment-blob-put-v1             the client's PUT of the ciphertext to uploadUrl,
+#       carrying exactly the uploadHeaders (the signature covers content-length, so any other body
+#       length is refused by the store); the URL is valid 1 hour
+#   msgr-server-attachment-download-url-response-v1 GET /v1/attachments/:attachmentId/download-url
+#       200 body (cache-control: no-store; the signed GET is valid 10 minutes); 400 for a malformed
+#       id; 401; 404 NOT_FOUND for an unknown or expired (45-day) id; 429; 503 UNAVAILABLE
+#
+# The `mock` checker compares only field names and the wire name/nullable/optional facts. It does NOT
+# check these, which production tests pin instead (src/attachments/attachment-contract.test.ts and
+# src/attachments/routes.test.ts):
+#   - contentLength: an integer 1..104857600 (ATTACHMENT_MAX_BYTES); a fraction, a string, 0, the max
+#     plus one, or any extra body key is a 400 before any budget is spent.
+#   - uploadHeaders.content-length is String(contentLength); attachmentId is a server-minted random
+#     UUID (a client-chosen id is refused); the download id matches case-insensitively.
+#   - authorization, rate limits, expiry and the 404/503 split are runtime behavior, not wire facts.
+#
+# Server truth only. The service stores and serves an opaque ciphertext blob plus (id, size,
+# created_at, uploader_aci); it cannot certify the client chunked-AEAD format, the attachment pointer
+# (key, nonce, digest, contentType, ...), the content document, GIF decoding or the media MIME type,
+# which ride inside the E2E envelope. Those stay owned by MSGR-5.4-ANDROID / MSGR-5.5-IOS
+# (chunked-aead-v1, attachment-pointer, content-document-attachment) and are not stated here.
+#
+# Equivalence/difference map against the legacy mobile-owned records (NOT edited here; these are
+# different contract names, so neither record gates the other):
+#   upload-url-request (MSGR-5.4-ANDROID, and a second producer MSGR-5.5-IOS) ->
+#     msgr-server-attachment-upload-url-request-v1: equivalent. Same single field contentLength,
+#     required, not nullable, same wire name.
+#   upload-url-response (MSGR-5.4-ANDROID; consumed by MSGR-5.5-IOS) ->
+#     msgr-server-attachment-upload-url-response-v1: equivalent. Same three fields, all required and
+#     non-null, and the same nested uploadHeaders.content-length fact.
+#   download-url-response (MSGR-5.4-ANDROID; consumed by MSGR-5.5-IOS) ->
+#     msgr-server-attachment-download-url-response-v1: equivalent. Same single field downloadUrl.
+#   blob-put (MSGR-5.4-ANDROID) -> msgr-server-attachment-blob-put-v1: DIFFERS in spelling. The legacy
+#     record declares the wire name Content-Length; the server signs and echoes lowercase
+#     content-length (SigV4 canonical form, and the uploadHeaders key a client copies verbatim). HTTP
+#     header names are case-insensitive, so a client sending either spelling works against the store,
+#     but the checker compares exact strings: a consumer must bind to content-length. The server is not
+#     changed to match the legacy spelling, and the legacy record is not rewritten.
+#   chunked-aead-v1, attachment-pointer, content-document-attachment: client-owned, carried inside
+#     ciphertext, opaque to the server; no server name is published for them.
+# Affected pending consumers: MSGR-5.14-ANDROID and MSGR-5.15-IOS are assigned all four
+# msgr-server-attachment-*-v1 names. Neither has an implementation or contract record yet, so they are
+# checked only through the expectation fixtures in test/contracts/ (never published, expected
+# compatibility only). Jira Blocked By MSGR-5.1-SERVER remains the merge-order prerequisite.
+#
+# Gate receipts: scripts/attachment-contract-receipts.mjs runs contract_gate.py on an isolated store
+# copy against those fixtures and the mutations in test/contracts/attachment-mutations.json, retained
+# as test/contracts/attachment-receipts.json and pinned to this file's bytes by
+# src/attachments/attachment-contract.test.ts.
+key: MSGR-1.15-SERVER
+exposes:
+- name: msgr-server-attachment-upload-url-request-v1
+  type: mock
+  spec:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-upload-url-response-v1
+  type: mock
+  spec:
+    fields:
+    - attachmentId
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      attachmentId:
+        name: attachmentId
+        nullable: false
+        optional: false
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-blob-put-v1
+  type: mock
+  spec:
+    fields:
+    - content-length
+    wire:
+      content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-download-url-response-v1
+  type: mock
+  spec:
+    fields:
+    - downloadUrl
+    wire:
+      downloadUrl:
+        name: downloadUrl
+        nullable: false
+        optional: false
+dependsOn: []
