@@ -5,16 +5,19 @@ import { runMigrations } from '../db/migrate.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
 import { KeyStore, ONE_TIME_POOL_CAP } from './key-store.js'
 import type { KeyUpload, OneTimeKey, SignedKey } from './key-store.js'
+import { CURVE_KEY_TYPE, CURVE_RAW_KEY_BYTES, KYBER_PUBLIC_KEY_BYTES } from './routes.js'
 
 const DB_SUITE = 'key store (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
 
-/** A libsignal-shaped public key: type byte then random bytes (curve: 0x05 + 32; kyber: 0x08 + 1567). */
+// The store treats keys as opaque bytes (the route validates their format, against
+// native vectors in routes.test.ts), so random bytes in the canonical shape suffice here.
+/** Public keys in their wire shape: curve 0x05 + 32 bytes; Kyber the raw 1568 bytes (no type byte on the wire). */
 function curve(): Buffer {
-  return Buffer.concat([Buffer.from([5]), randomBytes(32)])
+  return Buffer.concat([Buffer.from([CURVE_KEY_TYPE]), randomBytes(CURVE_RAW_KEY_BYTES)])
 }
 function kyber(): Buffer {
-  return Buffer.concat([Buffer.from([8]), randomBytes(1567)])
+  return randomBytes(KYBER_PUBLIC_KEY_BYTES)
 }
 function signed(keyId: number, publicKey: Buffer): SignedKey {
   return { keyId, publicKey, signature: randomBytes(64) }

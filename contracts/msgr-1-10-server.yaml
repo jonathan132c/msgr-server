@@ -1,0 +1,78 @@
+# MSGR-1.10-SERVER proposal: the authenticated PUT /v1/keys request body (msgr-prekey-upload-v1).
+#
+# Every wire fact below comes from the production parser in src/keys/routes.ts. The fastify
+# body schema requires all five fields (additionalProperties: false). None of them may be
+# null, and each serialized JSON name equals its field name.
+#
+# The `mock` checker compares only field names and the wire name/nullable/optional facts.
+# It does NOT prove key bytes, lengths, type bytes, signatures, authentication or response
+# codes. Production-path tests pin those instead:
+#   - Byte formats, measured from @signalapp/libsignal-client 0.105.0 (all values base64):
+#       Curve25519 key: sent serialized, type byte 0x05 + 32 raw bytes = 33 bytes.
+#       Kyber-1024 key: sent RAW, 1568 bytes. libsignal's 0x08 type byte is NOT sent;
+#         serialize() gives 1569 bytes, and the server refuses that form by name.
+#       Signature: XEdDSA by the identity key over the SERIALIZED key, 64 bytes. For a
+#         Kyber key that is 0x08 || raw. The server stores signatures and never verifies them.
+#     Tested in src/keys/native-serialization.test.ts. Retained public vectors are in
+#     src/keys/native-prekey-vectors.json, and consumers may reuse them unchanged.
+#   - Rejections, each a 400 VALIDATION_FAILED that names the field: a wrong Curve25519
+#     type byte, a Kyber key that keeps its type byte, a bare 32-byte Curve25519 key,
+#     truncated or wrong-length values, wrong-length signatures, and malformed base64.
+#     Tested in src/keys/native-serialization.test.ts and src/keys/routes.test.ts.
+#   - Device auth (Basic <aci>.<deviceId>:<password>, anything else gets one fixed 401),
+#     204 on store, 409 IDENTITY_KEY_MISMATCH / PREKEY_POOL_FULL, and the count/fetch round
+#     trip. Tested in src/keys/routes.test.ts.
+#
+# Compatibility: the shipped iOS client (KyberWireKey) and Android client (kyberBody) already
+# send raw 1568-byte Kyber keys, and MSGR-1.5 accepted exactly 1568 bytes. So this ticket keeps
+# the version: the name, field set, lengths and JSON shape are unchanged. It corrects only the
+# documented format, which MSGR-1.5 wrongly described as "type prefix + 1567". It adds checks
+# that no libsignal client trips: the Curve25519 0x05 type byte and 64-byte signatures.
+# MSGR-12.5-DESKTOP must send the raw form, serialize() without its first byte.
+#
+# Reconciliation with keys-upload-body, owned by MSGR-3.4-ANDROID (that record is NOT edited
+# here). It marks signedPreKey and pqLastResortPreKey `optional: true`, and that matches the
+# Android encoder: its UploadKeysRequest leaves both out of refill-only uploads. This server
+# requires both on every upload (optional: false below) and returns 400 when either is
+# missing. iOS (PreKeyUpload) always sends both. So an Android refill-only PUT is a real
+# client/server mismatch, and a separate ticket must resolve it, either by making Android
+# re-send its current keys or by making these fields optional here. The two records have
+# different contract names, so neither gates the other.
+#
+# Gate receipts: scripts/contract-receipts.mjs runs contract_gate.py on an isolated store copy against
+# the MSGR-12.5-DESKTOP expectation fixture (test/contracts/msgr-12-5-desktop.expectation.yaml) and the
+# mutations in test/contracts/mutations.json, retained as test/contracts/receipts.json and pinned to
+# this file's bytes by src/keys/prekey-contract.test.ts. The fixture is never published.
+key: MSGR-1.10-SERVER
+exposes:
+- name: msgr-prekey-upload-v1
+  type: mock
+  spec:
+    fields:
+    - identityKey
+    - signedPreKey
+    - pqLastResortPreKey
+    - oneTimePreKeys
+    - pqOneTimePreKeys
+    wire:
+      identityKey:
+        name: identityKey
+        nullable: false
+        optional: false
+      signedPreKey:
+        name: signedPreKey
+        nullable: false
+        optional: false
+      pqLastResortPreKey:
+        name: pqLastResortPreKey
+        nullable: false
+        optional: false
+      oneTimePreKeys:
+        name: oneTimePreKeys
+        nullable: false
+        optional: false
+      pqOneTimePreKeys:
+        name: pqOneTimePreKeys
+        nullable: false
+        optional: false
+dependsOn: []

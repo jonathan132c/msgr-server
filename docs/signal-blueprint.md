@@ -394,6 +394,8 @@ From memory of libsignal, not from the specs. Verify against the source.
 - Kyber-1024 for PQXDH prekeys
 - Hard limits on stored skipped keys, forward jumps, and archived sessions per device
 
+Measured, not recalled (MSGR-1.10, @signalapp/libsignal-client 0.105.0; src/keys/native-serialization.test.ts): a Curve25519 public key serializes as `0x05` + 32 bytes (33), a Kyber-1024 public key as `0x08` + 1568 bytes (1569), and an XEdDSA signature is 64 bytes. msgr's PUT /v1/keys sends Curve25519 keys serialized and Kyber keys raw (1568 bytes, type byte stripped), and every signature covers the serialized key.
+
 ## Server and infrastructure
 
 A working clone needs roughly nine backend services, none of which has a formal spec. Component names below are Signal's open source repositories, recalled from memory.
