@@ -16,6 +16,7 @@
     "contract:receipts": "node scripts/contract-receipts.mjs",
     "contract:group-receipts": "node scripts/group-contract-receipts.mjs",
     "contract:attachment-receipts": "node scripts/attachment-contract-receipts.mjs",
+    "contract:backup-receipts": "node scripts/backup-contract-receipts.mjs",
     "test:coverage-check": "node scripts/ci/coverage-check.mjs --self-test",
     "test:coverage-signal": "node scripts/ci/coverage-signal.mjs",
     "test:coverage": "vitest run --coverage && node scripts/ci/coverage-check.mjs"
