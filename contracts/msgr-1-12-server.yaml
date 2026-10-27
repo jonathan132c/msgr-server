@@ -1,0 +1,248 @@
+# MSGR-1.12-SERVER proposal: the SERVER-owned secure-backup service contracts.
+#
+# Source revision: origin/main 3b849ec357c2708131316a10e96dba961fb5eff9 (src/backups/routes.ts,
+# src/backups/signature.ts, src/backups/subscriptions.ts, src/backups/backup-store.ts,
+# src/profiles/object-store.ts; implemented by MSGR-9.1-SERVER).
+# Every wire fact below is copied from the production fastify schemas in src/backups/routes.ts, which are
+# built from the constants it exports (BACKUP_AUTH_REQUEST_FIELDS, BACKUP_SIGNED_HEADER_FIELDS,
+# BACKUP_UPLOAD_URL_REQUEST_FIELDS, BACKUP_UPLOAD_URL_RESPONSE_FIELDS, BACKUP_UPLOAD_HEADERS_REQUIRED,
+# BACKUP_MEDIA_UPLOAD_URL_REQUEST_FIELDS, BACKUP_MEDIA_DOWNLOAD_URL_RESPONSE_FIELDS,
+# BACKUP_INFO_RESPONSE_FIELDS / _REQUIRED, BACKUP_TIER_REQUEST_FIELDS / _REQUIRED, BACKUP_TIER_VALUES), and
+# from the header names in src/backups/signature.ts. Every body is additionalProperties: false, so each
+# serialized JSON name equals its field name, and no field is ever null. A dotted key
+# (uploadHeaders.content-length) states a fact about a key of a nested object. tier is an exact,
+# case-sensitive enum: free | paid.
+#
+# Routes. PUT /v1/backups/auth is unsigned; every other route is signed and lives on the root app,
+# outside device auth (a backup belongs to a recovery key, not an account):
+#   msgr-server-backups-auth-v1                 PUT /v1/backups/auth body {publicKey} with header
+#       x-backup-id; 204 empty (idempotent for the same key); 400 VALIDATION_FAILED (x-backup-id not
+#       standard base64 of 16 bytes, publicKey not standard base64 of a 33-byte key starting 0x05);
+#       409 BACKUP_EXISTS (a live backup holds the id under another key); 429 RATE_LIMITED (per IP)
+#   msgr-server-backups-upload-url-v1           POST /v1/backups/upload-url body {contentLength}
+#   msgr-server-backups-upload-url-response-v1  its 200 body (and POST /v1/backups/media/upload-url's):
+#       {uploadUrl, uploadHeaders: {content-length: String(contentLength)}}, the URL valid 1 hour;
+#       413 PAYLOAD_TOO_LARGE above the tier's cap: 104857600 bytes free, 5368709120 bytes paid;
+#       503 UNAVAILABLE (no object store configured)
+#   msgr-server-backups-media-upload-url-v1     POST /v1/backups/media/upload-url body {mediaId,
+#       contentLength}; mediaId matches ^[A-Za-z0-9_-]{1,64}$; 403 PAID_TIER_REQUIRED on the free tier;
+#       413 PAYLOAD_TOO_LARGE above 104859308 bytes (BACKUP_MEDIA_MAX_BYTES)
+#   msgr-server-backups-media-download-url-response-v1  GET /v1/backups/media/:mediaId/download-url
+#       200 body {downloadUrl} (cache-control: no-store; valid 10 minutes); 404 NOT_FOUND for an
+#       unknown mediaId
+#   msgr-server-backups-info-response-v1        GET /v1/backups/info 200 body (cache-control: no-store);
+#       archiveBytes / archiveUpdatedAt / archiveDownloadUrl are OMITTED (never null) until the first
+#       archive upload URL is issued, so they are optional: true, nullable: false
+#   msgr-server-backups-tier-v1                 PUT /v1/backups/tier REQUEST body {tier, receipt?}:
+#       tier required (free | paid), receipt optional (1..8192 chars); 200 {tier} as granted;
+#       403 NOT_ENTITLED when the subscription provider denies it. The 200 {tier} response is the
+#       request's tier fact echoed, pinned by production tests; it carries no separate name.
+#   msgr-server-backups-delete-v1               DELETE /v1/backups: no body, so its wire surface is the
+#       three signed headers it requires; 204 empty, then every route reads the backup as 404
+#   Every signed route requires x-backup-id (standard base64 of 16 bytes), x-backup-timestamp
+#   (^\d{1,15}$, milliseconds, within 300000 ms of the server clock either way) and x-backup-signature
+#   (standard base64 of a 64-byte XEdDSA signature) over UTF-8
+#   "METHOD\npath-and-query\ntimestamp\nlowercase-hex-sha256(body)". Any signature failure (missing or
+#   malformed header, skew, wrong key, another body, path or method) is the one fixed 401
+#   UNAUTHORIZED "invalid credentials"; a well-formed fresh request naming no live backup is 404
+#   NOT_FOUND. 429 RATE_LIMITED (per IP) on every route.
+#
+# The `mock` checker compares only field names and the wire name/nullable/optional/enum facts. It does
+# NOT check these, which production tests pin instead (src/backups/backup-contract.test.ts,
+# src/backups/routes.test.ts, src/backups/signature.test.ts):
+#   - byte lengths and base64 canonicality (16-byte id, 33-byte 0x05 key, 64-byte signature);
+#   - XEdDSA validity, the canonical string, the 300000 ms window and the 401-vs-404 split;
+#   - the tier caps (413), paid-only media (403), entitlement (403), the mediaId pattern, receipt length;
+#   - authorization, rate limits, expiry and the timing of the info omissions.
+#
+# Server truth only. The service stores an auth PUBLIC key, a random generation, a tier, byte counts and
+# timestamps, and signs object-store URLs for opaque ciphertext. It never owns or reads the recovery key,
+# the archive records, media encryption or the chunked-AEAD codec. archive-header, archive-conversation,
+# archive-message, archive-reaction, archive-pin and chunked-aead-v1 stay client-owned (MSGR-9.2-ANDROID
+# and the iOS client tickets) and no server name is published for them.
+#
+# Equivalence/difference map against the legacy mobile-owned record MSGR-9.2-ANDROID (NOT edited here;
+# these are different contract names, so neither record gates the other):
+#   backups-auth (MSGR-9.2-ANDROID) -> msgr-server-backups-auth-v1: equivalent. Same single field
+#     publicKey, required, not nullable. Consumer: MSGR-9.4-IOS.
+#   backups-upload-url (MSGR-9.2-ANDROID) -> msgr-server-backups-upload-url-v1: equivalent. Same single
+#     field contentLength. Consumer: MSGR-9.4-IOS.
+#   backups-upload-url-response (MSGR-9.2-ANDROID) -> msgr-server-backups-upload-url-response-v1: ADDS
+#     the nested uploadHeaders.content-length fact (lowercase, required, never null) the legacy record
+#     does not state; uploadUrl and uploadHeaders are equivalent. Consumers: MSGR-9.4-IOS, MSGR-9.5-IOS.
+#   backups-media-upload-url (MSGR-9.2-ANDROID) -> msgr-server-backups-media-upload-url-v1: equivalent.
+#     Same fields mediaId and contentLength. Consumer: MSGR-9.5-IOS.
+#   backups-media-download-url-response (MSGR-9.2-ANDROID) -> msgr-server-backups-media-download-url-response-v1:
+#     equivalent. Same single field downloadUrl. Consumer: MSGR-9.6-IOS.
+#   backups-info-response (MSGR-9.2-ANDROID) -> msgr-server-backups-info-response-v1: ADDS the exact tier
+#     enum spellings free | paid; the eight fields and their optional/nullable facts are equivalent.
+#     Consumers: MSGR-9.6-IOS, MSGR-9.7-IOS.
+#   backups-tier (MSGR-9.2-ANDROID) -> msgr-server-backups-tier-v1: DIFFERS. The legacy record states only
+#     {tier}; the server name is the PUT request body, which also accepts the optional receipt, and states
+#     the tier enum. A client sending only {tier} remains valid. Consumer: MSGR-9.5-IOS.
+#   (no legacy name) -> msgr-server-backups-delete-v1: NEW. No legacy record names DELETE /v1/backups;
+#     its only wire surface is the signed headers. Consumer: MSGR-9.7-IOS.
+# Affected pending consumers: MSGR-9.4-IOS, MSGR-9.5-IOS, MSGR-9.6-IOS and MSGR-9.7-IOS, bound to the names
+# above per their blackboard assignments. None has an implementation or contract record yet, so each is
+# checked only through its expectation fixture in test/contracts/ (never published, expected compatibility
+# only). Jira Blocked By MSGR-9.1-SERVER remains the merge-order prerequisite.
+#
+# Version: every name is an immutable -v1; no body carries a version field. A changed fact needs a new
+# name, never an edit of a published -v1.
+#
+# Gate receipts: scripts/backup-contract-receipts.mjs runs contract_gate.py on an isolated store copy
+# against those fixtures and the mutations in test/contracts/backup-mutations.json, retained as
+# test/contracts/backup-receipts.json and pinned to this file's bytes by src/backups/backup-contract.test.ts.
+key: MSGR-1.12-SERVER
+exposes:
+- name: msgr-server-backups-auth-v1
+  type: mock
+  spec:
+    fields:
+    - publicKey
+    wire:
+      publicKey:
+        name: publicKey
+        nullable: false
+        optional: false
+- name: msgr-server-backups-upload-url-v1
+  type: mock
+  spec:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-backups-upload-url-response-v1
+  type: mock
+  spec:
+    fields:
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-backups-media-upload-url-v1
+  type: mock
+  spec:
+    fields:
+    - mediaId
+    - contentLength
+    wire:
+      mediaId:
+        name: mediaId
+        nullable: false
+        optional: false
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-backups-media-download-url-response-v1
+  type: mock
+  spec:
+    fields:
+    - downloadUrl
+    wire:
+      downloadUrl:
+        name: downloadUrl
+        nullable: false
+        optional: false
+- name: msgr-server-backups-info-response-v1
+  type: mock
+  spec:
+    fields:
+    - tier
+    - createdAt
+    - lastUsedAt
+    - archiveBytes
+    - archiveUpdatedAt
+    - archiveDownloadUrl
+    - mediaCount
+    - mediaBytes
+    wire:
+      tier:
+        name: tier
+        nullable: false
+        optional: false
+        enum:
+        - free
+        - paid
+      createdAt:
+        name: createdAt
+        nullable: false
+        optional: false
+      lastUsedAt:
+        name: lastUsedAt
+        nullable: false
+        optional: false
+      archiveBytes:
+        name: archiveBytes
+        nullable: false
+        optional: true
+      archiveUpdatedAt:
+        name: archiveUpdatedAt
+        nullable: false
+        optional: true
+      archiveDownloadUrl:
+        name: archiveDownloadUrl
+        nullable: false
+        optional: true
+      mediaCount:
+        name: mediaCount
+        nullable: false
+        optional: false
+      mediaBytes:
+        name: mediaBytes
+        nullable: false
+        optional: false
+- name: msgr-server-backups-tier-v1
+  type: mock
+  spec:
+    fields:
+    - tier
+    - receipt
+    wire:
+      tier:
+        name: tier
+        nullable: false
+        optional: false
+        enum:
+        - free
+        - paid
+      receipt:
+        name: receipt
+        nullable: false
+        optional: true
+- name: msgr-server-backups-delete-v1
+  type: mock
+  spec:
+    fields:
+    - x-backup-id
+    - x-backup-timestamp
+    - x-backup-signature
+    wire:
+      x-backup-id:
+        name: x-backup-id
+        nullable: false
+        optional: false
+      x-backup-timestamp:
+        name: x-backup-timestamp
+        nullable: false
+        optional: false
+      x-backup-signature:
+        name: x-backup-signature
+        nullable: false
+        optional: false
+dependsOn: []

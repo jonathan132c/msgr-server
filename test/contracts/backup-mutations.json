@@ -1,0 +1,61 @@
+{
+  "about": "Deliberate edits of contracts/msgr-1-12-server.yaml replayed by scripts/backup-contract-receipts.mjs. Each `from` must occur exactly once in the whole proposal (contentLength, downloadUrl and the tier enum repeat across names, so anchors carry their owning name's context), and each edits one contract an expectation fixture consumes. Exit 1 must name exactly the consumers of the mutated name (MSGR-9.4-IOS / 9.5 / 9.6 / 9.7 per their assignments); exit 2 is could-not-run, never a pass.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (media download-url response drops downloadUrl)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-media-download-url-response-v1",
+      "from": "    fields:\n    - downloadUrl\n",
+      "to": "    fields: []\n"
+    },
+    {
+      "scenario": "wire-name mismatch (upload-url response uploadUrl serialized as upload_url)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-upload-url-response-v1",
+      "from": "      uploadUrl:\n        name: uploadUrl\n",
+      "to": "      uploadUrl:\n        name: upload_url\n"
+    },
+    {
+      "scenario": "wire-name mismatch (delete signature header spelled X-Backup-Signature)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-delete-v1",
+      "from": "      x-backup-signature:\n        name: x-backup-signature\n",
+      "to": "      x-backup-signature:\n        name: X-Backup-Signature\n"
+    },
+    {
+      "scenario": "nullable boundary (info response lastUsedAt nullable: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-info-response-v1",
+      "from": "      lastUsedAt:\n        name: lastUsedAt\n        nullable: false\n",
+      "to": "      lastUsedAt:\n        name: lastUsedAt\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (upload-url response uploadHeaders.content-length optional: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-upload-url-response-v1",
+      "from": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: false\n",
+      "to": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "enum boundary (tier request enum gains premium, which the consumer enum [free, paid] cannot decode)",
+      "expectedExit": 1,
+      "contract": "msgr-server-backups-tier-v1",
+      "from": "        - paid\n      receipt:\n",
+      "to": "        - paid\n        - premium\n      receipt:\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (auth request drops its publicKey wire entry)",
+      "expectedExit": 2,
+      "contract": "msgr-server-backups-auth-v1",
+      "from": "    - publicKey\n    wire:\n      publicKey:\n        name: publicKey\n        nullable: false\n        optional: false\n",
+      "to": "    - publicKey\n    wire: {}\n"
+    },
+    {
+      "scenario": "unverifiable: unknown checker type artifact (delete type: artifact)",
+      "expectedExit": 2,
+      "contract": "msgr-server-backups-delete-v1",
+      "from": "- name: msgr-server-backups-delete-v1\n  type: mock\n",
+      "to": "- name: msgr-server-backups-delete-v1\n  type: artifact\n"
+    }
+  ]
+}
