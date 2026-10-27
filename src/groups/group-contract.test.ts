@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import type { Pool } from 'pg'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { testConfig } from '../testing/fixtures.js'
@@ -210,7 +210,7 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
 describe('server group contracts through the production fastify schemas (no database)', () => {
   // Never connects: every request below is refused, or reaches auth, before a store call.
   let idlePool: Pool
-  let app: FastifyInstance | undefined
+  let app: FastifyInstance
   const id = randomUUID()
   const open = Object.fromEntries(GROUP_PERMISSION_KEYS.map((k) => [k, 'members']))
   const createBody = (): Record<string, unknown> => ({
@@ -222,20 +222,19 @@ describe('server group contracts through the production fastify schemas (no data
 
   beforeAll(() => {
     idlePool = new pg.Pool({ connectionString: 'postgres://nobody@127.0.0.1:1/none' })
-  })
-  afterEach(async () => {
-    await app?.close()
-    app = undefined
+    // One app for the whole suite (MSGR-1.14 review nit): building one per request re-registered
+    // every route and recompiled every ajv schema ~83 times. The shared app also shares one per-IP
+    // token bucket (src/auth/rate-limit.ts) across every inject, and TEST_ENV's 60/min would turn the
+    // ~61st expected 400/401 into a 429, so the limit is raised far above this suite's request count.
+    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), { logStream: new LogCapture(), accounts: { pool: idlePool } })
   })
   afterAll(async () => {
+    await app.close()
     await idlePool.end()
   })
 
   async function send(method: 'POST' | 'PATCH', payload: Record<string, unknown>): Promise<{ status: number, code: string | undefined }> {
-    app = buildApp(testConfig(), { logStream: new LogCapture(), accounts: { pool: idlePool } })
     const res = await app.inject({ method, url: method === 'POST' ? '/v1/groups' : `/v1/groups/${id}`, payload })
-    await app.close()
-    app = undefined
     return { status: res.statusCode, code: res.statusCode === 400 ? (res.json() as { error: { code: string } }).error.code : undefined }
   }
   const rejected = { status: 400, code: 'VALIDATION_FAILED' }
