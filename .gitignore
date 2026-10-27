@@ -5,3 +5,5 @@ coverage/
 .env.local
 # deploy secrets (already matched by .env above; stated so the intent is explicit)
 deploy/.env
+# scripts/contract-receipts.mjs isolated contract-store copies (removed after each run)
+.contract-receipts-*/

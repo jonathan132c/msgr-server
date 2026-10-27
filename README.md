@@ -251,10 +251,18 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
   - `PUT /v1/keys` `{identityKey, signedPreKey: {keyId, publicKey, signature},
     pqLastResortPreKey: {keyId, publicKey, signature}, oneTimePreKeys:
     [{keyId, publicKey}], pqOneTimePreKeys: [{keyId, publicKey, signature}]}`
-    → 204 (MSGR-1.5). Every key is base64 of libsignal's serialised public key:
-    33 bytes for Curve25519 (identity, signed, one-time), 1568 for Kyber-1024
-    (PQ); a wrong length or empty signature is 400 naming the field and index
-    (e.g. `oneTimePreKeys[3].publicKey`). Signatures are stored, never verified
+    → 204 (MSGR-1.5). All five fields are required and none may be null
+    (contract `msgr-prekey-upload-v1`, `contracts/msgr-1-10-server.yaml`). Byte
+    formats were measured from native libsignal by MSGR-1.10, and all values are
+    base64. A Curve25519 key (identity, signed, one-time) is libsignal's serialized
+    form: type byte `0x05` + 32 bytes = 33. A Kyber-1024 key (PQ) is the RAW
+    1568 bytes, i.e. `KEMPublicKey.serialize()` (1569 bytes) without its leading
+    `0x08` type byte. Every signature is 64 bytes, made by the identity key over
+    the serialized key (`0x08 || raw` for Kyber). A wrong length, a wrong
+    Curve25519 type byte, a Kyber key that still carries `0x08`, or a
+    wrong-length signature is 400 naming the field and index (e.g.
+    `oneTimePreKeys[3].publicKey`). Retained public test vectors are in
+    `src/keys/native-prekey-vectors.json`. Signatures are stored, never verified
     (clients verify). An identity key that differs from the registered one is
     409 `IDENTITY_KEY_MISMATCH`; a batch that would leave more than 100 one-time
     keys of either kind for the device is 409 `PREKEY_POOL_FULL`. Either refusal

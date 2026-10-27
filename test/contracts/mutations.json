@@ -1,0 +1,35 @@
+{
+  "about": "Deliberate edits of contracts/msgr-1-10-server.yaml replayed by scripts/contract-receipts.mjs. Each `from` must occur exactly once in the proposal. msgr-prekey-upload-v1 asserts no enum, so there is no enum boundary to exercise.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (pqOneTimePreKeys)",
+      "expectedExit": 1,
+      "from": "    - oneTimePreKeys\n    - pqOneTimePreKeys\n",
+      "to": "    - oneTimePreKeys\n"
+    },
+    {
+      "scenario": "wire-name mismatch (signedPreKey serialized as signedPrekey)",
+      "expectedExit": 1,
+      "from": "      signedPreKey:\n        name: signedPreKey\n",
+      "to": "      signedPreKey:\n        name: signedPrekey\n"
+    },
+    {
+      "scenario": "nullable boundary (identityKey nullable: true)",
+      "expectedExit": 1,
+      "from": "      identityKey:\n        name: identityKey\n        nullable: false\n",
+      "to": "      identityKey:\n        name: identityKey\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (pqLastResortPreKey optional: true)",
+      "expectedExit": 1,
+      "from": "        name: pqLastResortPreKey\n        nullable: false\n        optional: false\n",
+      "to": "        name: pqLastResortPreKey\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (producer drops its oneTimePreKeys wire entry)",
+      "expectedExit": 2,
+      "from": "      oneTimePreKeys:\n        name: oneTimePreKeys\n        nullable: false\n        optional: false\n",
+      "to": ""
+    }
+  ]
+}

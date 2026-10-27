@@ -1,0 +1,40 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-12.5-DESKTOP (desktop prekey
+# rotation and refill) is the downstream consumer of msgr-prekey-upload-v1: its AC3 publishes "the exact
+# PUT /v1/keys authentication and body: identityKey, signedPreKey, pqLastResortPreKey, oneTimePreKeys and
+# pqOneTimePreKeys, with required non-null fields". It has no implementation or contract record yet, so
+# scripts/contract-receipts.mjs places this record in an ISOLATED copy of the MSGR contract store only,
+# where contract_gate.py checks the candidate producer proposal contracts/msgr-1-10-server.yaml against
+# it. It is never published, and it proves expected compatibility only, never live consumer registration.
+key: MSGR-12.5-DESKTOP
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-prekey-upload-v1
+  requires:
+    fields:
+    - identityKey
+    - signedPreKey
+    - pqLastResortPreKey
+    - oneTimePreKeys
+    - pqOneTimePreKeys
+    wire:
+      identityKey:
+        name: identityKey
+        nullable: false
+        optional: false
+      signedPreKey:
+        name: signedPreKey
+        nullable: false
+        optional: false
+      pqLastResortPreKey:
+        name: pqLastResortPreKey
+        nullable: false
+        optional: false
+      oneTimePreKeys:
+        name: oneTimePreKeys
+        nullable: false
+        optional: false
+      pqOneTimePreKeys:
+        name: pqOneTimePreKeys
+        nullable: false
+        optional: false
