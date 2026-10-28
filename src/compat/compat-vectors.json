@@ -1,0 +1,49 @@
+{
+  "contract": "msgr-protocol-compatibility-v1",
+  "producer": "MSGR-1.11-SERVER",
+  "consumers": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+  "note": "Retained request/response/error vectors for the authenticated delivery paths (PUT /v1/messages/:aci, GET /v1/messages, DELETE /v1/messages/:guid, PUT /v1/groups/:id/messages and the WS /v1/websocket upgrade). Every request also carries a valid Authorization: Basic device credential, omitted here because it is a credential. Responses are byte-checked against the live server by src/compat/*.test.ts; <requestId> stands for the server-minted UUID of the request. The policy is the one the tests boot with (MSGR_COMPAT_MIN_PROTOCOL=1, MSGR_COMPAT_MAX_PROTOCOL=1, MSGR_COMPAT_UPDATE_URL set); with MSGR_COMPAT_UPDATE_URL unset, compat.updateUrl is null.",
+  "policy": {
+    "minProtocol": 1,
+    "maxProtocol": 1,
+    "updateUrl": "https://updates.msgr.example.test/desktop"
+  },
+  "requests": {
+    "compatible": { "headers": { "x-msgr-protocol": "1", "x-msgr-client": "msgr-desktop/1.0.0 macos/14.5" }, "outcome": "served" },
+    "legacyMobile": { "headers": {}, "outcome": "served", "note": "no x-msgr-protocol: taken as protocol 1, what every shipped iOS/Android client speaks" },
+    "belowMin": { "headers": { "x-msgr-protocol": "0" }, "outcome": "incompatible" },
+    "aboveMax": { "headers": { "x-msgr-protocol": "2" }, "outcome": "incompatible" },
+    "malformedProtocol": { "headers": { "x-msgr-protocol": "1.0" }, "outcome": "malformedProtocol" },
+    "malformedClient": { "headers": { "x-msgr-protocol": "1", "x-msgr-client": "msgr-desktop/1.0.0\tmacos" }, "outcome": "malformedClient" }
+  },
+  "responses": {
+    "incompatible": {
+      "status": 426,
+      "body": {
+        "error": {
+          "code": "PROTOCOL_INCOMPATIBLE",
+          "message": "this client speaks a messaging protocol version the server does not serve",
+          "requestId": "<requestId>"
+        },
+        "compat": {
+          "acceptedMin": 1,
+          "acceptedMax": 1,
+          "updateUrl": "https://updates.msgr.example.test/desktop"
+        }
+      }
+    },
+    "malformedProtocol": {
+      "status": 400,
+      "body": { "error": { "code": "VALIDATION_FAILED", "message": "x-msgr-protocol header is malformed", "requestId": "<requestId>" } }
+    },
+    "malformedClient": {
+      "status": 400,
+      "body": { "error": { "code": "VALIDATION_FAILED", "message": "x-msgr-client header is malformed", "requestId": "<requestId>" } }
+    },
+    "unauthenticated": {
+      "status": 401,
+      "body": { "error": { "code": "UNAUTHORIZED", "message": "invalid credentials", "requestId": "<requestId>" } },
+      "note": "a missing or wrong credential gets this one fixed 401 whatever x-msgr-protocol says: authentication is decided first, so the policy is no oracle"
+    }
+  }
+}

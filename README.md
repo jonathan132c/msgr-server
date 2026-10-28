@@ -87,7 +87,13 @@ token stored on that platform. Avatar storage (MSGR-2.2-SERVER) is optional
 the same way: `OBJECT_STORE_ENDPOINT` (http(s) origin, path-style addressing),
 `OBJECT_STORE_REGION`, `OBJECT_STORE_BUCKET`, `OBJECT_STORE_ACCESS_KEY_ID` and
 `OBJECT_STORE_SECRET_ACCESS_KEY` (secret) are all required as soon as any one
-is set; unset, avatar uploads answer 503 and everything else works. A missing or malformed required key, or any `MSGR_*` key not
+is set; unset, avatar uploads answer 503 and everything else works. The
+messaging protocol compatibility policy (MSGR-1.11-SERVER) is
+`MSGR_COMPAT_MIN_PROTOCOL` and `MSGR_COMPAT_MAX_PROTOCOL` (both default 1; a
+non-positive or non-integer bound, a max above 9999 or min > max fails boot)
+and optional `MSGR_COMPAT_UPDATE_URL` (an `https://` URL without credentials,
+written in canonical form, e.g. with a `/` path, else boot fails; unset means refused clients get `updateUrl: null`); all three
+feed `configDigest`. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 `BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `USERNAME_LINK_RESOLVE_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
@@ -183,6 +189,28 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 - `GET /healthz` returns `{buildSha, configDigest, uptimeSeconds}`;
   `configDigest` is a SHA-256 over the non-secret config keys (never
   `DATABASE_URL`).
+- Protocol compatibility (MSGR-1.11-SERVER, contract
+  `msgr-protocol-compatibility-v1` in `contracts/msgr-1-11-server.yaml`,
+  vectors in `src/compat/compat-vectors.json`). Every device-authenticated
+  route and the delivery socket upgrade read two optional request headers:
+  `x-msgr-protocol` (canonical decimal `0`-`9999`, the client's protocol
+  version) and `x-msgr-client` (client/OS/version metadata: at most 64
+  characters of space-separated `[A-Za-z0-9._/+-]` tokens; validated, never
+  logged, never decisive). Auth is decided first: a missing or wrong credential
+  gets the one fixed 401 whatever the headers say. Then one decision
+  (`src/compat/policy.ts`), before any handler or socket upgrade: a header
+  that is repeated or malformed is 400 `VALIDATION_FAILED` naming the header;
+  a version outside `[MSGR_COMPAT_MIN_PROTOCOL, MSGR_COMPAT_MAX_PROTOCOL]` is
+  426 `{"error": {"code": "PROTOCOL_INCOMPATIBLE", "message", "requestId"},
+  "compat": {"acceptedMin", "acceptedMax", "updateUrl"}}`, with nothing
+  stored, pulled, acked or drained. `updateUrl` is always present: the
+  configured `MSGR_COMPAT_UPDATE_URL` or `null`, never anything from the
+  request; the desktop updater still verifies it against its own pin. A
+  request without `x-msgr-protocol` (every shipped iOS/Android client) is
+  legacy protocol 1 and keeps today's behavior under the default `[1, 1]`;
+  once the floor is raised past 1 it is refused too, so dropping the header is
+  no downgrade. The unauthenticated root routes and the provisioning socket
+  carry no mail and are not gated.
 - Client routes live under `/v1`. Registration (MSGR-1.3), no auth:
   - `POST /v1/registration/session` `{number}` → `{sessionId, nextCodeAt}`;
     the number is normalised to E.164 (separators stripped, `00` → `+`) before

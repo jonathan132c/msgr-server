@@ -67,6 +67,7 @@ describe('loadConfig', () => {
       numberHashPepper: 'test-pepper-not-a-real-secret',
       destinationSealSecret: 'test-seal-secret-not-a-real-secret',
       metricsAllowCidrs: [],
+      compat: { minProtocol: 1, maxProtocol: 1, updateUrl: null },
       buildSha,
     })
   })
