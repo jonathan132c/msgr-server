@@ -25,9 +25,14 @@ export const pushTokenBody = {
   properties: {
     platform: { type: 'string', enum: [...PUSH_PLATFORMS] },
     token: { type: 'string', minLength: 1, maxLength: MAX_PUSH_TOKEN_LENGTH, pattern: '^[A-Za-z0-9_:.-]+$' },
+    alertNotifications: { type: 'boolean' },
   },
   if: { properties: { platform: { enum: ['apns', 'apns-voip'] } } },
   then: { properties: { token: { type: 'string', pattern: '^[0-9A-Fa-f]{64,200}$' } } },
+  allOf: [{
+    if: { required: ['alertNotifications'], properties: { alertNotifications: { const: true } } },
+    then: { properties: { platform: { const: 'apns' } } },
+  }],
 } as const
 
 const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchema }
@@ -45,7 +50,7 @@ const noContent = { type: 'null' } as const
  * that installs device auth and the rate limiter (buildApp does).
  */
 export function registerPushRoutes(scope: FastifyInstance, deps: PushRouteDeps): void {
-  scope.put<{ Body: { platform: PushPlatform, token: string } }>(
+  scope.put<{ Body: { platform: PushPlatform, token: string, alertNotifications?: boolean } }>(
     `${API_PREFIX}/accounts/push`,
     {
       schema: {
@@ -56,7 +61,10 @@ export function registerPushRoutes(scope: FastifyInstance, deps: PushRouteDeps):
     },
     async (request, reply) => {
       const device = authenticatedDevice(request)
-      await deps.tokens.upsert(device.aci, device.deviceId, { platform: request.body.platform, token: request.body.token })
+      await deps.tokens.upsert(device.aci, device.deviceId, {
+        platform: request.body.platform, token: request.body.token,
+        alertNotifications: request.body.alertNotifications === true,
+      })
       return reply.status(204).send()
     },
   )

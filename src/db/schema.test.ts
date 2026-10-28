@@ -242,7 +242,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     ])
   })
 
-  it('adds push_tokens holding a token and its platform but no message metadata (0008; 0016 adds no column)', async () => {
+  it('adds push_tokens holding a token, platform and device alert capability but no message metadata (0008, 0016, 0019)', async () => {
     const columns = (await repoColumns()).filter((c) => c.table === 'push_tokens')
     expect(columns).toEqual([
       { table: 'push_tokens', name: 'aci', type: 'uuid' },
@@ -250,6 +250,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'push_tokens', name: 'platform', type: 'text' },
       { table: 'push_tokens', name: 'token', type: 'text' },
       { table: 'push_tokens', name: 'updated_at', type: 'timestamptz' },
+      { table: 'push_tokens', name: 'alert_notifications', type: 'boolean' },
     ])
   })
 
