@@ -54,6 +54,13 @@ describe('MSGR_COMPAT_* policy bounds', () => {
     ['another scheme', 'msgr-update://desktop'],
     ['embedded credentials', 'https://user:pw@updates.msgr.example.test/desktop'],
     ['surrounding whitespace', ' https://updates.msgr.example.test/desktop'],
+    // WHATWG parsing is lenient for special schemes; what is checked must be
+    // byte-for-byte what is served, so a non-canonical spelling fails boot.
+    ['missing its slashes', 'https:updates.msgr.example.test/desktop'],
+    ['using a backslash', 'https://updates.msgr.example.test\\desktop'],
+    ['using backslashes for the authority', 'https:\\\\updates.msgr.example.test/desktop'],
+    ['missing the root path', 'https://updates.msgr.example.test'],
+    ['an uppercase host', 'https://UPDATES.msgr.example.test/desktop'],
   ])('fails boot on an update URL that is %s, without echoing it', (_what, value) => {
     const err = errorOf({ MSGR_COMPAT_UPDATE_URL: value })
     expect(err.key).toBe('MSGR_COMPAT_UPDATE_URL')

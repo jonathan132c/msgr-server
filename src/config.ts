@@ -461,8 +461,14 @@ function compatConfig(env: NodeJS.ProcessEnv): CompatConfig {
     throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be an absolute https URL')
   }
   // https only, and no userinfo: the URL is handed to every refused client verbatim.
-  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || raw !== raw.trim()) {
+  // WHATWG parsing is lenient (a backslash reads as a slash, `https:host` gains its
+  // slashes), so the raw value must equal its canonical form: the string clients
+  // receive is then exactly the URL these checks inspected, whatever parser reads it.
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
     throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be an absolute https URL without credentials')
+  }
+  if (raw !== url.href) {
+    throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be written in canonical URL form (as the WHATWG URL parser serializes it)')
   }
   return { minProtocol, maxProtocol, updateUrl: raw }
 }

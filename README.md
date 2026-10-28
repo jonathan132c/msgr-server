@@ -92,7 +92,7 @@ messaging protocol compatibility policy (MSGR-1.11-SERVER) is
 `MSGR_COMPAT_MIN_PROTOCOL` and `MSGR_COMPAT_MAX_PROTOCOL` (both default 1; a
 non-positive or non-integer bound, a max above 9999 or min > max fails boot)
 and optional `MSGR_COMPAT_UPDATE_URL` (an `https://` URL without credentials,
-else boot fails; unset means refused clients get `updateUrl: null`); all three
+written in canonical form, e.g. with a `/` path, else boot fails; unset means refused clients get `updateUrl: null`); all three
 feed `configDigest`. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
