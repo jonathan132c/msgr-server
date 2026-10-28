@@ -1,0 +1,71 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-9.6-IOS (iOS restore from a secure
+# backup) is assigned "dependsOn msgr-server-backups-info-response-v1,
+# msgr-server-backups-media-download-url-response-v1, msgr-ios-backup-archive-v1,
+# msgr-ios-backup-paid-media-v1, archive-header, archive-conversation, archive-message, archive-reaction,
+# archive-pin, chunked-aead-v1": it reads the backup info (tolerating the archive keys' absence before the
+# first upload) and fetches a download URL per media object. The iOS, archive-* and chunked-aead-v1
+# dependencies are client-owned and not stated here. It has no implementation or contract record yet, so
+# scripts/backup-contract-receipts.mjs places this record in an ISOLATED copy of the MSGR contract store
+# only, where contract_gate.py checks the candidate producer proposal contracts/msgr-1-12-server.yaml
+# against it. It is never published, and it proves expected compatibility only, never live consumer
+# registration.
+key: MSGR-9.6-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-backups-info-response-v1
+  requires:
+    fields:
+    - tier
+    - createdAt
+    - lastUsedAt
+    - archiveBytes
+    - archiveUpdatedAt
+    - archiveDownloadUrl
+    - mediaCount
+    - mediaBytes
+    wire:
+      tier:
+        name: tier
+        nullable: false
+        optional: false
+        enum:
+        - free
+        - paid
+      createdAt:
+        name: createdAt
+        nullable: false
+        optional: false
+      lastUsedAt:
+        name: lastUsedAt
+        nullable: false
+        optional: false
+      archiveBytes:
+        name: archiveBytes
+        nullable: false
+        optional: true
+      archiveUpdatedAt:
+        name: archiveUpdatedAt
+        nullable: false
+        optional: true
+      archiveDownloadUrl:
+        name: archiveDownloadUrl
+        nullable: false
+        optional: true
+      mediaCount:
+        name: mediaCount
+        nullable: false
+        optional: false
+      mediaBytes:
+        name: mediaBytes
+        nullable: false
+        optional: false
+- name: msgr-server-backups-media-download-url-response-v1
+  requires:
+    fields:
+    - downloadUrl
+    wire:
+      downloadUrl:
+        name: downloadUrl
+        nullable: false
+        optional: false

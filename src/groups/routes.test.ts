@@ -277,6 +277,40 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(both.statusCode).toBe(409)
   })
 
+  it('MSGR-1.14: two PATCHes racing on the same revision: exactly one wins, the other is 409 carrying the winner\'s revision', async () => {
+    app = appWith()
+    const a = await account()
+    const b = await account()
+    const g = await create(a, [{ aci: b, role: 'member' }])
+    const [first, second] = await Promise.all([
+      inject('PATCH', `${GROUPS}/${g}`, a, { revision: 1, stateCiphertext: state(11) }),
+      inject('PATCH', `${GROUPS}/${g}`, b, { revision: 1, stateCiphertext: state(12) }),
+    ])
+    const statuses = [first.statusCode, second.statusCode].sort()
+    expect(statuses).toEqual([200, 409])
+    const winner = first.statusCode === 200 ? first : second
+    const loser = first.statusCode === 200 ? second : first
+    expect(winner.json()).toEqual({ revision: 2 })
+    const body = loser.json() as ErrorBody & { revision: number }
+    expect(body.error.code).toBe('REVISION_MISMATCH')
+    expect(body.revision).toBe(2)
+    expect(await revision(g)).toBe(2)
+  })
+
+  it('MSGR-1.14: GET is 404 for an unknown group and 403 FORBIDDEN for an account outside the roster', async () => {
+    app = appWith()
+    const a = await account()
+    const outsider = await account()
+    const g = await create(a, [])
+    expect((await inject('GET', `${GROUPS}/${randomUUID()}`, a)).statusCode).toBe(404)
+    const res = await inject('GET', `${GROUPS}/${g}`, outsider)
+    expect(res.statusCode).toBe(403)
+    expect((res.json() as ErrorBody).error.code).toBe('FORBIDDEN')
+    const own = await inject('GET', `${GROUPS}/${g}`, a)
+    expect(own.statusCode).toBe(200)
+    expect(Object.keys(own.json() as object)).toEqual(['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'])
+  })
+
   it('a PATCH that leaves the group as it is answers 400 and keeps the revision', async () => {
     app = appWith()
     const a = await account()

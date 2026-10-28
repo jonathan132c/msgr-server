@@ -21,6 +21,8 @@ export function channelOf(platform: PushPlatform): PushChannel {
 /** One device's registered push token. */
 export interface PushToken {
   readonly platform: PushPlatform
+  /** New clients can let iOS show a generic alert without running the app. Legacy clients omit this. */
+  readonly alertNotifications?: boolean
   /** The provider's device token. Opaque and never logged: it addresses a phone. */
   readonly token: string
 }
@@ -49,24 +51,27 @@ export class PushTokenStore implements PushTokenLookup {
     // The regular conflict target names push_tokens_one_regular (0016): Postgres
     // infers a partial unique index only when the WHERE predicate is spelled out.
     const conflict = channelOf(token.platform) === 'voip'
-      ? 'ON CONFLICT (aci, device_id, platform) DO UPDATE SET token = EXCLUDED.token, updated_at = now()'
+      ? 'ON CONFLICT (aci, device_id, platform) DO UPDATE SET token = EXCLUDED.token, alert_notifications = EXCLUDED.alert_notifications, updated_at = now()'
       : `ON CONFLICT (aci, device_id) WHERE platform <> 'apns-voip'
-         DO UPDATE SET platform = EXCLUDED.platform, token = EXCLUDED.token, updated_at = now()`
+         DO UPDATE SET platform = EXCLUDED.platform, token = EXCLUDED.token,
+           alert_notifications = EXCLUDED.alert_notifications, updated_at = now()`
     await this.pool.query(
-      `INSERT INTO push_tokens (aci, device_id, platform, token) VALUES ($1, $2, $3, $4) ${conflict}`,
-      [aci, deviceId, token.platform, token.token],
+      `INSERT INTO push_tokens (aci, device_id, platform, token, alert_notifications) VALUES ($1, $2, $3, $4, $5) ${conflict}`,
+      [aci, deviceId, token.platform, token.token, token.platform === 'apns' && token.alertNotifications === true],
     )
   }
 
   /** The device's token in one slot (the regular one by default), or undefined when it registered none there. */
   async get(aci: string, deviceId: number, channel: PushChannel = 'regular'): Promise<PushToken | undefined> {
     const filter = channel === 'voip' ? `platform = 'apns-voip'` : `platform <> 'apns-voip'`
-    const { rows } = await this.pool.query<{ platform: PushPlatform, token: string }>(
-      `SELECT platform, token FROM push_tokens WHERE aci = $1 AND device_id = $2 AND ${filter}`,
+    const { rows } = await this.pool.query<{ platform: PushPlatform, token: string, alert_notifications: boolean }>(
+      `SELECT platform, token, alert_notifications FROM push_tokens WHERE aci = $1 AND device_id = $2 AND ${filter}`,
       [aci, deviceId],
     )
     const row = rows[0]
-    return row === undefined ? undefined : { platform: row.platform, token: row.token }
+    return row === undefined ? undefined : {
+      platform: row.platform, token: row.token, ...(row.alert_notifications ? { alertNotifications: true } : {}),
+    }
   }
 
   /**

@@ -1,0 +1,272 @@
+# MSGR-1.14-SERVER proposal: the SERVER-owned group membership service contracts.
+#
+# Source revision: origin/main 626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7 (src/groups/routes.ts,
+# src/groups/group-store.ts; implemented by MSGR-6.1-SERVER). Every wire fact below is copied from the
+# production fastify schemas in src/groups/routes.ts (CREATE_GROUP_FIELDS / PATCH_GROUP_FIELDS /
+# GROUP_RECORD_FIELDS, CREATE_MEMBER_ROLES / ROSTER_MEMBER_ROLES / PERMISSION_LEVELS) and
+# GROUP_PERMISSION_KEYS in src/groups/group-store.ts. Every body is additionalProperties: false, so
+# each serialized JSON name equals its field name, and no field may be null. A dotted key
+# (members.role) states a fact about every element of an array (members[].role) or a key of an object
+# (permissions.addMembers). Enum spellings are exact and case-sensitive.
+#
+# Routes, all behind device auth (Basic <aci>.<deviceId>:<password>; anything else gets one fixed 401):
+#   msgr-server-create-group-request-v1  POST  /v1/groups      -> 200 {id, revision}; 400 VALIDATION_FAILED
+#   msgr-server-patch-group-request-v1   PATCH /v1/groups/:id  -> 200 {revision}; 400 VALIDATION_FAILED;
+#       403 FORBIDDEN (not a member, or a change the caller's role/permission does not allow);
+#       404 NOT_FOUND; 409 {error: {code: REVISION_MISMATCH, message, requestId}, revision: <current>}
+#   msgr-server-group-record-response-v1 GET   /v1/groups/:id  -> this 200 body; 403 FORBIDDEN for a
+#       non-member or pending joiner; 404 NOT_FOUND
+#
+# The `mock` checker compares only field names and the wire name/nullable/optional/enum facts. It does
+# NOT check these bounds, which production tests pin instead:
+#   - members: at most 1000 (MAX_GROUP_MEMBERS), creator included; aci is a UUID (ACI_PATTERN), no
+#     repeats; a create may not name role pending; the creator is always stored as admin.
+#   - stateCiphertext: base64, 1 byte to 64 KiB decoded (MAX_STATE_CIPHERTEXT_BYTES).
+#   - PATCH: revision is an integer 1..2147483647 and at least one other field must ride with it
+#     (minProperties: 2); members is the full replacement roster. Order: unknown group (404), caller
+#     not on the roster (403), stale revision (409), then the role/permission checks (403).
+#   - permissions: all four keys required, each admins|members.
+#   Tested in src/groups/group-contract.test.ts (schema probes: 401 for a valid body, 400 for an
+#   absent/null/renamed/misspelled field) and src/groups/routes.test.ts (403, 404, 409 with the current
+#   revision, concurrent PATCHes with one winner, 64 KiB bound, 1000-member bound).
+#
+# Server truth only. stateCiphertext is opaque base64: the group's name, description, avatar, timer
+# (legacy group-state), its groupKey and sender-key content documents are encrypted by the clients and
+# never read by the server. Those codecs stay client-owned and are not stated here.
+#
+# Equivalence/difference map against the legacy mobile-owned MSGR-6.2-ANDROID record (NOT edited here;
+# these are different contract names, so neither record gates the other):
+#   create-group-request -> msgr-server-create-group-request-v1: equivalent. Same four fields, the same
+#     required/optional split (only inviteLinkApproval optional), none nullable. The server name adds the
+#     nested facts the legacy record does not assert: members.aci/members.role with role admin|member,
+#     and the four permission levels admins|members.
+#   patch-group-request -> msgr-server-patch-group-request-v1: equivalent. Same five fields, only
+#     revision required, none nullable. Difference: the server name also states members.role
+#     admin|member|pending (a pending join an admin keeps is echoed as pending); the legacy record asserts
+#     no role enum, so a client that never sends pending is unaffected.
+#   (none) -> msgr-server-group-record-response-v1: new; the legacy record publishes no GET body.
+#   group-messages-request: not part of this ticket's assignment; stays as published by MSGR-6.2-ANDROID.
+#   group-state, content-document-group-key, content-document-sender-key-distribution,
+#     content-document-text-mentions: client-owned, carried inside ciphertext, opaque to the server.
+# Affected pending consumers: MSGR-6.4-ANDROID and MSGR-6.5-IOS are assigned
+# msgr-server-patch-group-request-v1 and msgr-server-group-record-response-v1. Neither has an
+# implementation or contract record yet, so they are checked only through the expectation fixtures in
+# test/contracts/ (never published, expected compatibility only). No ticket is assigned
+# msgr-server-create-group-request-v1, so the gate has no consumer to check it against; its evidence is
+# the production schema tests. Jira Blocked By MSGR-6.1-SERVER remains the merge-order prerequisite.
+#
+# Gate receipts: scripts/group-contract-receipts.mjs runs contract_gate.py on an isolated store copy
+# against those fixtures and the mutations in test/contracts/group-mutations.json, retained as
+# test/contracts/group-receipts.json and pinned to this file's bytes by src/groups/group-contract.test.ts.
+key: MSGR-1.14-SERVER
+exposes:
+- name: msgr-server-create-group-request-v1
+  type: mock
+  spec:
+    fields:
+    - members
+    - stateCiphertext
+    - permissions
+    - inviteLinkApproval
+    wire:
+      members:
+        name: members
+        nullable: false
+        optional: false
+      members.aci:
+        name: aci
+        nullable: false
+        optional: false
+      members.role:
+        name: role
+        nullable: false
+        optional: false
+        enum:
+        - admin
+        - member
+      stateCiphertext:
+        name: stateCiphertext
+        nullable: false
+        optional: false
+      permissions:
+        name: permissions
+        nullable: false
+        optional: false
+      permissions.addMembers:
+        name: addMembers
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.sendMessages:
+        name: sendMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.editInfo:
+        name: editInfo
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.pinMessages:
+        name: pinMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      inviteLinkApproval:
+        name: inviteLinkApproval
+        nullable: false
+        optional: true
+- name: msgr-server-patch-group-request-v1
+  type: mock
+  spec:
+    fields:
+    - revision
+    - members
+    - permissions
+    - stateCiphertext
+    - inviteLinkApproval
+    wire:
+      revision:
+        name: revision
+        nullable: false
+        optional: false
+      members:
+        name: members
+        nullable: false
+        optional: true
+      members.aci:
+        name: aci
+        nullable: false
+        optional: false
+      members.role:
+        name: role
+        nullable: false
+        optional: false
+        enum:
+        - admin
+        - member
+        - pending
+      permissions:
+        name: permissions
+        nullable: false
+        optional: true
+      permissions.addMembers:
+        name: addMembers
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.sendMessages:
+        name: sendMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.editInfo:
+        name: editInfo
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.pinMessages:
+        name: pinMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      stateCiphertext:
+        name: stateCiphertext
+        nullable: false
+        optional: true
+      inviteLinkApproval:
+        name: inviteLinkApproval
+        nullable: false
+        optional: true
+- name: msgr-server-group-record-response-v1
+  type: mock
+  spec:
+    fields:
+    - id
+    - revision
+    - members
+    - permissions
+    - stateCiphertext
+    - inviteLinkApproval
+    wire:
+      id:
+        name: id
+        nullable: false
+        optional: false
+      revision:
+        name: revision
+        nullable: false
+        optional: false
+      members:
+        name: members
+        nullable: false
+        optional: false
+      members.aci:
+        name: aci
+        nullable: false
+        optional: false
+      members.role:
+        name: role
+        nullable: false
+        optional: false
+        enum:
+        - admin
+        - member
+        - pending
+      permissions:
+        name: permissions
+        nullable: false
+        optional: false
+      permissions.addMembers:
+        name: addMembers
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.sendMessages:
+        name: sendMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.editInfo:
+        name: editInfo
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.pinMessages:
+        name: pinMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      stateCiphertext:
+        name: stateCiphertext
+        nullable: false
+        optional: false
+      inviteLinkApproval:
+        name: inviteLinkApproval
+        nullable: false
+        optional: false
+dependsOn: []

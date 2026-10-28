@@ -21,7 +21,7 @@ import {
   MAX_GROUP_MEMBERS,
   MAX_STATE_CIPHERTEXT_BYTES,
 } from './group-store.js'
-import type { GroupEnvelope, GroupMember, GroupPermissions, GroupRole, GroupStore } from './group-store.js'
+import type { GroupEnvelope, GroupMember, GroupPermissions, GroupRole, GroupStore, PermissionLevel } from './group-store.js'
 
 /** Body limit for PUT /groups/{id}/messages: the 1:1 batch bound (MSGR-1.6), which sender-key-sized group envelopes fit (MSGR-6.1). */
 export const GROUP_MESSAGES_BODY_LIMIT = MESSAGES_BODY_LIMIT
@@ -49,7 +49,26 @@ const IDS_IN_URL_LOG_LEVEL = 'warn'
 
 const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchema }
 
-const level = { type: 'string', enum: ['admins', 'members'] } as const
+// Wire facts the schemas below are built from. contracts/msgr-1-14-server.yaml publishes
+// them, and src/groups/group-contract.test.ts pins the lane-parsed contract to these values.
+/** POST /v1/groups body fields in schema order (MSGR-6.1); every one but inviteLinkApproval is required. */
+export const CREATE_GROUP_FIELDS = ['members', 'stateCiphertext', 'permissions', 'inviteLinkApproval'] as const
+/** The required POST /v1/groups body fields (MSGR-6.1). */
+export const CREATE_GROUP_REQUIRED = ['members', 'stateCiphertext', 'permissions'] as const
+/** PATCH /v1/groups/:id body fields in schema order (MSGR-6.1); only revision is required, with at least one other. */
+export const PATCH_GROUP_FIELDS = ['revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'] as const
+/** The required PATCH /v1/groups/:id body fields (MSGR-6.1). */
+export const PATCH_GROUP_REQUIRED = ['revision'] as const
+/** GET /v1/groups/:id 200 body fields (MSGR-6.1), all required and never null. */
+export const GROUP_RECORD_FIELDS = ['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'] as const
+/** Member roles a create body may name (MSGR-6.1): pending exists only through an invite-link join. */
+export const CREATE_MEMBER_ROLES = ['admin', 'member'] as const satisfies readonly GroupRole[]
+/** Member roles a PATCH roster and a GET record carry (MSGR-6.1): a pending join is echoed as pending. */
+export const ROSTER_MEMBER_ROLES = ['admin', 'member', 'pending'] as const satisfies readonly GroupRole[]
+/** The level each permission key takes (MSGR-6.1), exact lowercase spellings. */
+export const PERMISSION_LEVELS = ['admins', 'members'] as const satisfies readonly PermissionLevel[]
+
+const level = { type: 'string', enum: [...PERMISSION_LEVELS] } as const
 
 const permissionsSchema = {
   type: 'object',
@@ -191,7 +210,9 @@ function validated<T>(request: FastifyRequest, reply: FastifyReply, fn: () => T)
  * - POST /v1/groups/join/:linkId -> 200 {id, role: member|pending, revision},
  *   404 for an unknown or replaced link, 409 GROUP_FULL.
  * These shapes are this ticket's choice (the spec preamble names no group
- * routes); MSGR-6.2-ANDROID and MSGR-6.3-IOS code against them.
+ * routes); MSGR-6.2-ANDROID and MSGR-6.3-IOS code against them. MSGR-1.14
+ * publishes the create, PATCH and GET bodies as the server-owned contracts in
+ * contracts/msgr-1-14-server.yaml; change them together with that file.
  *
  * Group ids and link ids never reach a log line, and neither does any
  * ciphertext. Register these only inside the scope that installs device auth
@@ -207,9 +228,9 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
         body: {
           type: 'object',
           additionalProperties: false,
-          required: ['members', 'stateCiphertext', 'permissions'],
+          required: [...CREATE_GROUP_REQUIRED],
           properties: {
-            members: { type: 'array', maxItems: MAX_GROUP_MEMBERS, items: memberSchema(['admin', 'member']) },
+            members: { type: 'array', maxItems: MAX_GROUP_MEMBERS, items: memberSchema(CREATE_MEMBER_ROLES) },
             stateCiphertext: stateCiphertextSchema,
             permissions: permissionsSchema,
             inviteLinkApproval: { type: 'boolean' },
@@ -261,11 +282,11 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
           200: {
             type: 'object',
             additionalProperties: false,
-            required: ['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'],
+            required: [...GROUP_RECORD_FIELDS],
             properties: {
               id: { type: 'string' },
               revision: { type: 'integer' },
-              members: { type: 'array', items: memberSchema(['admin', 'member', 'pending']) },
+              members: { type: 'array', items: memberSchema(ROSTER_MEMBER_ROLES) },
               permissions: permissionsSchema,
               stateCiphertext: { type: 'string' },
               inviteLinkApproval: { type: 'boolean' },
@@ -308,12 +329,12 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
         body: {
           type: 'object',
           additionalProperties: false,
-          required: ['revision'],
+          required: [...PATCH_GROUP_REQUIRED],
           // revision alone changes nothing: at least one change must ride with it.
           minProperties: 2,
           properties: {
             revision: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
-            members: { type: 'array', maxItems: MAX_GROUP_MEMBERS, items: memberSchema(['admin', 'member', 'pending']) },
+            members: { type: 'array', maxItems: MAX_GROUP_MEMBERS, items: memberSchema(ROSTER_MEMBER_ROLES) },
             permissions: permissionsSchema,
             stateCiphertext: stateCiphertextSchema,
             inviteLinkApproval: { type: 'boolean' },

@@ -1,0 +1,47 @@
+{
+  "about": "Deliberate edits of contracts/msgr-1-14-server.yaml replayed by scripts/group-contract-receipts.mjs. Each `from` must occur exactly once in the whole proposal, and each edits one consumed contract (the create name has no assigned consumer, so no gate run could break on it). Exit 1 must name MSGR-6.4-ANDROID and MSGR-6.5-IOS; exit 2 is could-not-run, never a pass.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (group record drops stateCiphertext)",
+      "expectedExit": 1,
+      "contract": "msgr-server-group-record-response-v1",
+      "from": "    - stateCiphertext\n    - inviteLinkApproval\n    wire:\n      id:\n",
+      "to": "    - inviteLinkApproval\n    wire:\n      id:\n"
+    },
+    {
+      "scenario": "wire-name mismatch (PATCH inviteLinkApproval serialized as invite_link_approval)",
+      "expectedExit": 1,
+      "contract": "msgr-server-patch-group-request-v1",
+      "from": "      inviteLinkApproval:\n        name: inviteLinkApproval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n",
+      "to": "      inviteLinkApproval:\n        name: invite_link_approval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n"
+    },
+    {
+      "scenario": "nullable boundary (group record id nullable: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-group-record-response-v1",
+      "from": "      id:\n        name: id\n        nullable: false\n",
+      "to": "      id:\n        name: id\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (PATCH revision optional: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-patch-group-request-v1",
+      "from": "    wire:\n      revision:\n        name: revision\n        nullable: false\n        optional: false\n",
+      "to": "    wire:\n      revision:\n        name: revision\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "enum boundary (PATCH permissions.addMembers enum gains the spelling ADMINS)",
+      "expectedExit": 1,
+      "contract": "msgr-server-patch-group-request-v1",
+      "from": "        optional: true\n      permissions.addMembers:\n        name: addMembers\n        nullable: false\n        optional: false\n        enum:\n        - admins\n        - members\n",
+      "to": "        optional: true\n      permissions.addMembers:\n        name: addMembers\n        nullable: false\n        optional: false\n        enum:\n        - admins\n        - members\n        - ADMINS\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (group record drops its members.role wire entry)",
+      "expectedExit": 2,
+      "contract": "msgr-server-group-record-response-v1",
+      "from": "        optional: false\n      members.aci:\n        name: aci\n        nullable: false\n        optional: false\n      members.role:\n        name: role\n        nullable: false\n        optional: false\n        enum:\n        - admin\n        - member\n        - pending\n",
+      "to": "        optional: false\n      members.aci:\n        name: aci\n        nullable: false\n        optional: false\n"
+    }
+  ]
+}
