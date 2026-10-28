@@ -1,0 +1,1509 @@
+{
+  "ticket": "MSGR-1.15-SERVER",
+  "sourceRevision": "c374c05210c293583465a89754fe07ea5627601a",
+  "contractNames": [
+    "msgr-server-attachment-upload-url-request-v1",
+    "msgr-server-attachment-upload-url-response-v1",
+    "msgr-server-attachment-blob-put-v1",
+    "msgr-server-attachment-download-url-response-v1"
+  ],
+  "generatedBy": "scripts/attachment-contract-receipts.mjs",
+  "command": "python3 <gantry>/.claude/skills/run-ticket-lane/engine/contract_gate.py <isolated>/instance MSGR-1.15-SERVER --worktree <worktree|mutant>",
+  "engine": [
+    {
+      "file": "contract_gate.py",
+      "sha256": "df177c4fd92b1963c4855bd2432b9665368aae2a6fe7ac4b1516a0db16ab4355"
+    },
+    {
+      "file": "contract_checkers.py",
+      "sha256": "b971ed91cd3618b713a200e89133c28833afef0e5e2287d22d105f7fa7d87b2f"
+    },
+    {
+      "file": "lane_contracts.py",
+      "sha256": "6a288beff9609f71b5c15ad1c1d22e525b0e892613f4aa44c378eb49993b686c"
+    },
+    {
+      "file": "lane_lib.py",
+      "sha256": "b84a36850600bc0349a10f24e28b7295d4d2eda1b5cba403c5c6eb6231f20780"
+    }
+  ],
+  "assignedNames": [
+    "msgr-server-attachment-upload-url-request-v1",
+    "msgr-server-attachment-upload-url-response-v1",
+    "msgr-server-attachment-blob-put-v1",
+    "msgr-server-attachment-download-url-response-v1"
+  ],
+  "consumedNames": [],
+  "referencedFiles": [],
+  "uncoveredNames": [],
+  "boundaries": {
+    "nullable": "exercised (downloadUrl nullable: true)",
+    "optional": "exercised (uploadHeaders.content-length optional: true)",
+    "enum": "none: no field on these four surfaces is an enum, so no enum assertion exists to break",
+    "version": "none on the wire: no body carries a version field; the version is the immutable -v1 name, and a renamed fact breaks the v1 consumers (the wire-name mismatch scenarios)"
+  },
+  "producerProposal": {
+    "record": "contracts/msgr-1-15-server.yaml",
+    "sha256": "473538568c3e27cd0ae0ce9ba7fb15b644db063b5c10b2128cd8c974bb130516"
+  },
+  "mutationsFile": {
+    "record": "test/contracts/attachment-mutations.json",
+    "sha256": "b7536d8c44a3945af01fa410dc2a451d35779e3670fc562105364a3b24849ff4"
+  },
+  "consumerFixtures": [
+    {
+      "key": "MSGR-5.14-ANDROID",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+      "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+    },
+    {
+      "key": "MSGR-5.15-IOS",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+      "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+    }
+  ],
+  "isolatedStore": {
+    "publishedRecords": [
+      {
+        "file": "contracts/msgr-1-10-server.yaml",
+        "key": "MSGR-1.10-SERVER",
+        "sha256": "a098f10c04f2218a5df53967f3c3505e01d9f1ed9cccc50eee12fd768f4876c2"
+      },
+      {
+        "file": "contracts/msgr-1-14-server.yaml",
+        "key": "MSGR-1.14-SERVER",
+        "sha256": "7a4b113d59537de5f652ac5e0261e08330cd1ae307f0f85f1302865a4eb3b6fe"
+      },
+      {
+        "file": "contracts/msgr-12-1-desktop.yaml",
+        "key": "MSGR-12.1-DESKTOP",
+        "sha256": "c21d461685d66a846e4f33f12b69d2b7ebacda0085d8382f9ffa8b3ae9cb0018"
+      },
+      {
+        "file": "contracts/msgr-12-3-desktop.yaml",
+        "key": "MSGR-12.3-DESKTOP",
+        "sha256": "dac4e5e22efc47cf66303798ea1e299ca428f08db212cdd4f595ad6a63107907"
+      },
+      {
+        "file": "contracts/msgr-16-15-desktop.yaml",
+        "key": "MSGR-16.15-DESKTOP",
+        "sha256": "4714fa4c44c7f18e267b9f9ad9a1af69016367c00c25611dba1c7571a0336f11"
+      },
+      {
+        "file": "contracts/msgr-16-17-desktop.yaml",
+        "key": "MSGR-16.17-DESKTOP",
+        "sha256": "da82ca00f21de08fc29dad99beb6058898429f00910b8873f1633c1dbe431ece"
+      },
+      {
+        "file": "contracts/msgr-2-8-android.yaml",
+        "key": "MSGR-2.8-ANDROID",
+        "sha256": "9b8fc085d5a55d1289b11b74ae2e61688735def49c44315188f76df099c94d57"
+      },
+      {
+        "file": "contracts/msgr-2-9-ios.yaml",
+        "key": "MSGR-2.9-IOS",
+        "sha256": "bd102798197ba01f7b87e5486ca0bb0606136dab4bfa2ae11511cf30a1f170d4"
+      },
+      {
+        "file": "contracts/msgr-3-4-android.yaml",
+        "key": "MSGR-3.4-ANDROID",
+        "sha256": "e1a2cbdffc21a0673adb64d9f2c99286239aefeaacffe09eddef5d1aa49b612d"
+      },
+      {
+        "file": "contracts/msgr-3-6-android.yaml",
+        "key": "MSGR-3.6-ANDROID",
+        "sha256": "55b5d7f3d91db63cdb9bece725b876e194913609fc5e215dd02d9d5f0dd9f186"
+      },
+      {
+        "file": "contracts/msgr-3-7-android.yaml",
+        "key": "MSGR-3.7-ANDROID",
+        "sha256": "86d4109f8fa098a754a876555f0770339c8af9956897738b159a10152da0fa87"
+      },
+      {
+        "file": "contracts/msgr-5-12-android.yaml",
+        "key": "MSGR-5.12-ANDROID",
+        "sha256": "5b68097899ddb81f7d715791a5691fef872102ec9b7dc0833054c64b96f7a414"
+      },
+      {
+        "file": "contracts/msgr-5-13-ios.yaml",
+        "key": "MSGR-5.13-IOS",
+        "sha256": "af8f1ee0b2748e7fb2fdfb35914004428e1e49ce336b8a37ff46724a17c80c6b"
+      },
+      {
+        "file": "contracts/msgr-5-4-android.yaml",
+        "key": "MSGR-5.4-ANDROID",
+        "sha256": "c7b55edf82850347452af6dc0faa1c41677c4c80545d319ce6db35a6cbae9738"
+      },
+      {
+        "file": "contracts/msgr-5-5-ios.yaml",
+        "key": "MSGR-5.5-IOS",
+        "sha256": "7a9be3c640548d30662ed7fc42ad1fa30558c8c51febbe8105cf0c1193d78f37"
+      },
+      {
+        "file": "contracts/msgr-5-6-android.yaml",
+        "key": "MSGR-5.6-ANDROID",
+        "sha256": "1fdac270f269f595c4ae7f33aba51b5fdb6112346b13a237255e55e99ed508e9"
+      },
+      {
+        "file": "contracts/msgr-6-2-android.yaml",
+        "key": "MSGR-6.2-ANDROID",
+        "sha256": "35d0d36b1dd92fde26acbb3e9ccca592e1dacbcbc7395835e4cc3f30bf6fa98e"
+      },
+      {
+        "file": "contracts/msgr-7-2-android.yaml",
+        "key": "MSGR-7.2-ANDROID",
+        "sha256": "44dbd3e1b3c44518d0283c80df88736b7a3767769d58ca99adfd8a43ff3b7498"
+      },
+      {
+        "file": "contracts/msgr-8-2-android.yaml",
+        "key": "MSGR-8.2-ANDROID",
+        "sha256": "59e6b2f57898830d6b3e9538c25210a3eaa783cd676577c959866d2a15e48c72"
+      },
+      {
+        "file": "contracts/msgr-9-2-android.yaml",
+        "key": "MSGR-9.2-ANDROID",
+        "sha256": "83606c061aec2dad19f8f587ce22ecaa2262e6be9a03a0f69a3af6d2b5075d62"
+      }
+    ],
+    "candidates": [
+      {
+        "record": "contracts/msgr-1-15-server.yaml",
+        "as": "contracts/msgr-1-15-server.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+        "as": "contracts/msgr-5-14-android.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+        "as": "contracts/msgr-5-15-ios.yaml"
+      }
+    ]
+  },
+  "registeredStoreConsumers": [],
+  "reconciledRecords": [
+    {
+      "key": "MSGR-5.4-ANDROID",
+      "record": "contracts/msgr-5-4-android.yaml",
+      "sha256": "c7b55edf82850347452af6dc0faa1c41677c4c80545d319ce6db35a6cbae9738"
+    },
+    {
+      "key": "MSGR-5.5-IOS",
+      "record": "contracts/msgr-5-5-ios.yaml",
+      "sha256": "7a9be3c640548d30662ed7fc42ad1fa30558c8c51febbe8105cf0c1193d78f37"
+    }
+  ],
+  "legacyNames": {
+    "upload-url-request": {
+      "producers": [
+        "MSGR-5.4-ANDROID",
+        "MSGR-5.5-IOS"
+      ],
+      "consumers": []
+    },
+    "upload-url-response": {
+      "producers": [
+        "MSGR-5.4-ANDROID"
+      ],
+      "consumers": [
+        "MSGR-5.5-IOS"
+      ]
+    },
+    "blob-put": {
+      "producers": [
+        "MSGR-5.4-ANDROID"
+      ],
+      "consumers": []
+    },
+    "download-url-response": {
+      "producers": [
+        "MSGR-5.4-ANDROID"
+      ],
+      "consumers": [
+        "MSGR-5.5-IOS"
+      ]
+    }
+  },
+  "legacyNote": "different contract names: neither legacy record gates the server names, and this ticket edits neither; see the proposal header map",
+  "resolved": {
+    "msgr-server-attachment-upload-url-request-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-5.14-ANDROID",
+          "requires": {
+            "fields": [
+              "contentLength"
+            ],
+            "wire": {
+              "contentLength": {
+                "name": "contentLength",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-5.15-IOS",
+          "requires": {
+            "fields": [
+              "contentLength"
+            ],
+            "wire": {
+              "contentLength": {
+                "name": "contentLength",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.15-SERVER",
+          "spec": {
+            "fields": [
+              "contentLength"
+            ],
+            "wire": {
+              "contentLength": {
+                "name": "contentLength",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    },
+    "msgr-server-attachment-upload-url-response-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-5.14-ANDROID",
+          "requires": {
+            "fields": [
+              "attachmentId",
+              "uploadUrl",
+              "uploadHeaders"
+            ],
+            "wire": {
+              "attachmentId": {
+                "name": "attachmentId",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders": {
+                "name": "uploadHeaders",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders.content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadUrl": {
+                "name": "uploadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-5.15-IOS",
+          "requires": {
+            "fields": [
+              "attachmentId",
+              "uploadUrl",
+              "uploadHeaders"
+            ],
+            "wire": {
+              "attachmentId": {
+                "name": "attachmentId",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders": {
+                "name": "uploadHeaders",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders.content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadUrl": {
+                "name": "uploadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.15-SERVER",
+          "spec": {
+            "fields": [
+              "attachmentId",
+              "uploadUrl",
+              "uploadHeaders"
+            ],
+            "wire": {
+              "attachmentId": {
+                "name": "attachmentId",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders": {
+                "name": "uploadHeaders",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadHeaders.content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              },
+              "uploadUrl": {
+                "name": "uploadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    },
+    "msgr-server-attachment-blob-put-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-5.14-ANDROID",
+          "requires": {
+            "fields": [
+              "content-length"
+            ],
+            "wire": {
+              "content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-5.15-IOS",
+          "requires": {
+            "fields": [
+              "content-length"
+            ],
+            "wire": {
+              "content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.15-SERVER",
+          "spec": {
+            "fields": [
+              "content-length"
+            ],
+            "wire": {
+              "content-length": {
+                "name": "content-length",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    },
+    "msgr-server-attachment-download-url-response-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-5.14-ANDROID",
+          "requires": {
+            "fields": [
+              "downloadUrl"
+            ],
+            "wire": {
+              "downloadUrl": {
+                "name": "downloadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-5.15-IOS",
+          "requires": {
+            "fields": [
+              "downloadUrl"
+            ],
+            "wire": {
+              "downloadUrl": {
+                "name": "downloadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.15-SERVER",
+          "spec": {
+            "fields": [
+              "downloadUrl"
+            ],
+            "wire": {
+              "downloadUrl": {
+                "name": "downloadUrl",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "scenario": "compatible candidate pair",
+      "expectedExit": 0,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-15-server.yaml",
+        "sha256": "473538568c3e27cd0ae0ce9ba7fb15b644db063b5c10b2128cd8c974bb130516"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "required-field removal (download-url response drops downloadUrl)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-download-url-response-v1",
+        "mutation": {
+          "from": "    fields:\n    - downloadUrl\n",
+          "to": "    fields: []\n"
+        },
+        "sha256": "c0b510365b8393c7ee26195988dc7219ce58d6ddd2ed9c0a21c61e3f55dd430d"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-5.14-ANDROID",
+          "MSGR-5.15-IOS"
+        ],
+        "details": [
+          "MSGR-5.14-ANDROID requires field(s) ['downloadUrl'] absent from the proposed contract",
+          "MSGR-5.15-IOS requires field(s) ['downloadUrl'] absent from the proposed contract"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "wire-name mismatch (upload-url response attachmentId serialized as attachment_id)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-upload-url-response-v1",
+        "mutation": {
+          "from": "      attachmentId:\n        name: attachmentId\n",
+          "to": "      attachmentId:\n        name: attachment_id\n"
+        },
+        "sha256": "f8f9bf6e8d0dc660c763dbc95a76c0319f2591b87532955c56041053cec99f5b"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-5.14-ANDROID",
+          "MSGR-5.15-IOS"
+        ],
+        "details": [
+          "MSGR-5.14-ANDROID: field 'attachmentId': producer serializes it as 'attachment_id' but the consumer decodes 'attachmentId'",
+          "MSGR-5.15-IOS: field 'attachmentId': producer serializes it as 'attachment_id' but the consumer decodes 'attachmentId'"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "wire-name mismatch (blob PUT header spelled Content-Length, the legacy blob-put spelling)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-blob-put-v1",
+        "mutation": {
+          "from": "      content-length:\n        name: content-length\n",
+          "to": "      content-length:\n        name: Content-Length\n"
+        },
+        "sha256": "4fe82a5a071f5900ad4082193f44236f9ee34e6b12b28ea994c28391ee1245cb"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-5.14-ANDROID",
+          "MSGR-5.15-IOS"
+        ],
+        "details": [
+          "MSGR-5.14-ANDROID: field 'content-length': producer serializes it as 'Content-Length' but the consumer decodes 'content-length'",
+          "MSGR-5.15-IOS: field 'content-length': producer serializes it as 'Content-Length' but the consumer decodes 'content-length'"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "nullable boundary (download-url response downloadUrl nullable: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-download-url-response-v1",
+        "mutation": {
+          "from": "      downloadUrl:\n        name: downloadUrl\n        nullable: false\n",
+          "to": "      downloadUrl:\n        name: downloadUrl\n        nullable: true\n"
+        },
+        "sha256": "62203e4fc05489c538a82a4c0396332ae36975d7e68f9622af0f4003516258fa"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-5.14-ANDROID",
+          "MSGR-5.15-IOS"
+        ],
+        "details": [
+          "MSGR-5.14-ANDROID: field 'downloadUrl': producer may emit null but the consumer cannot decode null",
+          "MSGR-5.15-IOS: field 'downloadUrl': producer may emit null but the consumer cannot decode null"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "optional boundary (upload-url response uploadHeaders.content-length optional: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-upload-url-response-v1",
+        "mutation": {
+          "from": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: false\n",
+          "to": "      uploadHeaders.content-length:\n        name: content-length\n        nullable: false\n        optional: true\n"
+        },
+        "sha256": "d28085eb4610aaf7594e8775be64068aa87249224969023e5dfe8a6655c5a8cd"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-5.14-ANDROID",
+          "MSGR-5.15-IOS"
+        ],
+        "details": [
+          "MSGR-5.14-ANDROID: field 'uploadHeaders.content-length': producer may omit it but the consumer requires it present",
+          "MSGR-5.15-IOS: field 'uploadHeaders.content-length': producer may omit it but the consumer requires it present"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable wire assertion (upload-url request drops its contentLength wire entry)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-upload-url-request-v1",
+        "mutation": {
+          "from": "    - contentLength\n    wire:\n      contentLength:\n        name: contentLength\n        nullable: false\n        optional: false\n",
+          "to": "    - contentLength\n    wire: {}\n"
+        },
+        "sha256": "63a0484680ce10d3c5728a9067eea7fd7d632c678ecf8e2928b8688cbc4fa095"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-attachment-upload-url-request-v1: the store's copy of this record publishes wire facts for ['contentLength'] that this proposal dropped; re-carry or update them (a producer proposal must re-carry its `wire:` block — the gate never carries it forward for you)",
+          "msgr-server-attachment-upload-url-request-v1: could not run — unverifiable wire assertion(s) — publish the producer's `wire:` block for the named field(s), or repair the malformed entry: MSGR-5.14-ANDROID: field 'contentLength': the consumer asserts wire facts the producer publishes none for; MSGR-5.15-IOS: field 'contentLength': the consumer asserts wire facts the producer publishes none for"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable: unknown checker type artifact (download-url response type: artifact)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-attachment-download-url-response-v1",
+        "mutation": {
+          "from": "- name: msgr-server-attachment-download-url-response-v1\n  type: mock\n",
+          "to": "- name: msgr-server-attachment-download-url-response-v1\n  type: artifact\n"
+        },
+        "sha256": "5a600dfcf03c0265df1d08c136186091ef1b0e45259d429969f52341c03ddbf7"
+      },
+      "consumers": {
+        "msgr-server-attachment-upload-url-request-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-upload-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-blob-put-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ],
+        "msgr-server-attachment-download-url-response-v1": [
+          {
+            "key": "MSGR-5.14-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+            "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5"
+          },
+          {
+            "key": "MSGR-5.15-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+            "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831"
+          }
+        ]
+      },
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "artifact"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-attachment-download-url-response-v1: could not run — unknown checker type 'artifact' (expected mock | graphql | graphql-sdl | openapi)"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "no consumer in the store (rejected as a no-op, never compatibility evidence)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-15-server.yaml",
+        "sha256": "473538568c3e27cd0ae0ce9ba7fb15b644db063b5c10b2128cd8c974bb130516"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-attachment-upload-url-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-upload-url-response-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-blob-put-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-download-url-response-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "consumer-only record gated (exposes nothing, so dependsOn is never checked: rejected as a no-op)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": null,
+      "consumers": {},
+      "consumerOnly": [
+        {
+          "key": "MSGR-5.14-ANDROID",
+          "record": "test/contracts/msgr-5-14-android.expectation.yaml",
+          "sha256": "310ef4eb40ad61aabeb248006ca211380fa42e7bdd8955b04efc145bd5bf0db5",
+          "exit": 0,
+          "verdict": {
+            "key": "MSGR-5.14-ANDROID",
+            "contracts": [],
+            "breaking": false,
+            "breaking_consumers": [],
+            "details": [],
+            "severity": "safe",
+            "error": false,
+            "published": false,
+            "reasons": []
+          },
+          "stderr": ""
+        },
+        {
+          "key": "MSGR-5.15-IOS",
+          "record": "test/contracts/msgr-5-15-ios.expectation.yaml",
+          "sha256": "d92baca6a6e0d2619d4d8c4148f0c862c98a6398a954ba99a3f7718936253831",
+          "exit": 0,
+          "verdict": {
+            "key": "MSGR-5.15-IOS",
+            "contracts": [],
+            "breaking": false,
+            "breaking_consumers": [],
+            "details": [],
+            "severity": "safe",
+            "error": false,
+            "published": false,
+            "reasons": []
+          },
+          "stderr": ""
+        }
+      ],
+      "exit": 0,
+      "pass": true
+    },
+    {
+      "scenario": "publish rehearsal on an isolated copy of the real store, read back",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.15-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-15-server.yaml",
+        "sha256": "473538568c3e27cd0ae0ce9ba7fb15b644db063b5c10b2128cd8c974bb130516"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.15-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-attachment-upload-url-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-upload-url-response-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-blob-put-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-attachment-download-url-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-attachment-upload-url-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-upload-url-response-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-blob-put-v1: no consumers in the store — nothing can break",
+          "msgr-server-attachment-download-url-response-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": true,
+        "reasons": [],
+        "copied_files": []
+      },
+      "stderr": "",
+      "readBack": {
+        "record": "contracts/msgr-1-15-server.yaml",
+        "sha256": "6fedbea3332f8b2d82e5a087c843749a2cfccf71ae7fdf1cf4db1a25990ceff8",
+        "specEqualsProposal": true,
+        "copiedFiles": [],
+        "candidateFixturePublished": false,
+        "legacyRecordsUnchanged": true
+      },
+      "pass": true
+    }
+  ],
+  "allPass": true
+}

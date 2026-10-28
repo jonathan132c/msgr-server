@@ -31,7 +31,7 @@ export const consumerFixtures = Object.freeze([{ key: 'MSGR-12.5-DESKTOP', cover
   file: 'test/contracts/msgr-12-5-desktop.expectation.yaml', storeName: 'msgr-12-5-desktop.yaml' }])
 
 const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '')
-const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+export const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
 /** Replaces `from` with `to`; refuses a mutation whose target is absent or not unique. */
 export function mutate(text, from, to) {
@@ -40,7 +40,7 @@ export function mutate(text, from, to) {
   return text.slice(0, at) + to + text.slice(at + from.length)
 }
 
-async function storeRecords(instance) {
+export async function storeRecords(instance) {
   const names = (await readdir(join(instance, 'contracts'))).filter((n) => n.endsWith('.yaml')).sort()
   return Promise.all(names.map(async (file) => {
     const text = await readFile(join(instance, 'contracts', file), 'utf8')
@@ -48,7 +48,7 @@ async function storeRecords(instance) {
   }))
 }
 /** A private copy of the instance (config, normalized stories/dependencies, the whole contract store) plus candidates. */
-async function isolate(instance, dir, candidates) {
+export async function isolate(instance, dir, candidates) {
   for (const sub of ['impl', 'normalized']) await mkdir(join(dir, sub), { recursive: true })
   for (const file of ['config.json', 'impl/config.json', 'normalized/stories.yaml', 'normalized/dependencies.yaml']) {
     await copyFile(join(instance, file), join(dir, file))
@@ -56,7 +56,7 @@ async function isolate(instance, dir, candidates) {
   await cp(join(instance, 'contracts'), join(dir, 'contracts'), { recursive: true })
   for (const [file, text] of candidates) await writeFile(join(dir, 'contracts', file), text)
 }
-function run(command, args) {
+export function run(command, args) {
   const r = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 })
   return { exit: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 }

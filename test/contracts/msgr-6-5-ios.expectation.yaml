@@ -1,0 +1,157 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-6.5-IOS (add people to a group
+# from recent chats or contacts) is assigned "dependsOn msgr-server-patch-group-request-v1,
+# msgr-server-group-record-response-v1" and must "consume the same actual server membership ... contracts
+# as Android": GroupManager reads the group record, then sends one PATCH /v1/groups/{id} carrying the
+# revision and the full replacement roster (new people as role member), with one retry on 409. Its third
+# dependency, content-document-group-key, is client-owned and not stated here. It has no implementation or contract
+# record yet, so scripts/group-contract-receipts.mjs places this record in an ISOLATED copy of the MSGR
+# contract store only, where contract_gate.py checks the candidate producer proposal
+# contracts/msgr-1-14-server.yaml against it. It is never published, and it proves expected compatibility
+# only, never live consumer registration.
+key: MSGR-6.5-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-patch-group-request-v1
+  requires:
+    fields:
+    - revision
+    - members
+    - permissions
+    - stateCiphertext
+    - inviteLinkApproval
+    wire:
+      revision:
+        name: revision
+        nullable: false
+        optional: false
+      members:
+        name: members
+        nullable: false
+        optional: true
+      members.aci:
+        name: aci
+        nullable: false
+        optional: false
+      members.role:
+        name: role
+        nullable: false
+        optional: false
+        enum:
+        - admin
+        - member
+        - pending
+      permissions:
+        name: permissions
+        nullable: false
+        optional: true
+      permissions.addMembers:
+        name: addMembers
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.sendMessages:
+        name: sendMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.editInfo:
+        name: editInfo
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.pinMessages:
+        name: pinMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      stateCiphertext:
+        name: stateCiphertext
+        nullable: false
+        optional: true
+      inviteLinkApproval:
+        name: inviteLinkApproval
+        nullable: false
+        optional: true
+- name: msgr-server-group-record-response-v1
+  requires:
+    fields:
+    - id
+    - revision
+    - members
+    - permissions
+    - stateCiphertext
+    - inviteLinkApproval
+    wire:
+      id:
+        name: id
+        nullable: false
+        optional: false
+      revision:
+        name: revision
+        nullable: false
+        optional: false
+      members:
+        name: members
+        nullable: false
+        optional: false
+      members.aci:
+        name: aci
+        nullable: false
+        optional: false
+      members.role:
+        name: role
+        nullable: false
+        optional: false
+        enum:
+        - admin
+        - member
+        - pending
+      permissions:
+        name: permissions
+        nullable: false
+        optional: false
+      permissions.addMembers:
+        name: addMembers
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.sendMessages:
+        name: sendMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.editInfo:
+        name: editInfo
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      permissions.pinMessages:
+        name: pinMessages
+        nullable: false
+        optional: false
+        enum:
+        - admins
+        - members
+      stateCiphertext:
+        name: stateCiphertext
+        nullable: false
+        optional: false
+      inviteLinkApproval:
+        name: inviteLinkApproval
+        nullable: false
+        optional: false

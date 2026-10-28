@@ -1,0 +1,50 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-9.4-IOS (the iOS backup archive
+# codec and coordinator) is assigned "dependsOn msgr-server-backups-auth-v1,
+# msgr-server-backups-upload-url-v1, msgr-server-backups-upload-url-response-v1, archive-header,
+# archive-conversation, archive-message, archive-reaction, archive-pin, chunked-aead-v1": it registers the
+# backup auth key, asks for an archive upload URL for the ciphertext's exact size, and PUTs the archive
+# with the returned uploadHeaders. The archive-* and chunked-aead-v1 dependencies are client-owned and not
+# stated here. It has no implementation or contract record yet, so scripts/backup-contract-receipts.mjs
+# places this record in an ISOLATED copy of the MSGR contract store only, where contract_gate.py checks
+# the candidate producer proposal contracts/msgr-1-12-server.yaml against it. It is never published, and
+# it proves expected compatibility only, never live consumer registration.
+key: MSGR-9.4-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-backups-auth-v1
+  requires:
+    fields:
+    - publicKey
+    wire:
+      publicKey:
+        name: publicKey
+        nullable: false
+        optional: false
+- name: msgr-server-backups-upload-url-v1
+  requires:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-backups-upload-url-response-v1
+  requires:
+    fields:
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false

@@ -41,6 +41,35 @@ const SIGNATURE_BYTES = 64
 /** A media object's client-chosen name: url-safe, at most 64 characters (ticket MSGR-9.1-SERVER; clients send the attachmentId). */
 const MEDIA_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$'
 
+// The wire facts contracts/msgr-1-12-server.yaml publishes (MSGR-1.12-SERVER). The schemas below are
+// built from these; src/backups/backup-contract.test.ts pins the lane-parsed contract to them.
+/** PUT /v1/backups/auth body fields (MSGR-9.1); required and never null. */
+export const BACKUP_AUTH_REQUEST_FIELDS = ['publicKey'] as const
+/** The headers every signed backup route requires (MSGR-9.1), in signature.ts spelling; DELETE /v1/backups has nothing else. */
+export const BACKUP_SIGNED_HEADER_FIELDS = [BACKUP_ID_HEADER, BACKUP_TIMESTAMP_HEADER, BACKUP_SIGNATURE_HEADER] as const
+/** POST /v1/backups/upload-url body fields (MSGR-9.1); required and never null. */
+export const BACKUP_UPLOAD_URL_REQUEST_FIELDS = ['contentLength'] as const
+/** Both upload-url routes' 200 body fields in schema order (MSGR-9.1), all required and never null. */
+export const BACKUP_UPLOAD_URL_RESPONSE_FIELDS = ['uploadUrl', 'uploadHeaders'] as const
+/** The uploadHeaders keys (MSGR-9.1): exactly the lowercase content-length every ObjectStore.signedUploadUrl signs. */
+export const BACKUP_UPLOAD_HEADERS_REQUIRED = ['content-length'] as const
+/** POST /v1/backups/media/upload-url body fields (MSGR-9.1); required and never null. */
+export const BACKUP_MEDIA_UPLOAD_URL_REQUEST_FIELDS = ['mediaId', 'contentLength'] as const
+/** GET /v1/backups/media/:mediaId/download-url 200 body fields (MSGR-9.1), required and never null. */
+export const BACKUP_MEDIA_DOWNLOAD_URL_RESPONSE_FIELDS = ['downloadUrl'] as const
+/** GET /v1/backups/info 200 body fields in schema order (MSGR-9.1); none is ever null. */
+export const BACKUP_INFO_RESPONSE_FIELDS = ['tier', 'createdAt', 'lastUsedAt', 'archiveBytes', 'archiveUpdatedAt', 'archiveDownloadUrl', 'mediaCount', 'mediaBytes'] as const
+/** The always-present info fields (MSGR-9.1); the archive* ones are omitted, not null, before the first archive upload URL. */
+export const BACKUP_INFO_RESPONSE_REQUIRED = ['tier', 'createdAt', 'lastUsedAt', 'mediaCount', 'mediaBytes'] as const
+/** PUT /v1/backups/tier body fields (MSGR-9.1); receipt is optional and never null. */
+export const BACKUP_TIER_REQUEST_FIELDS = ['tier', 'receipt'] as const
+/** The required PUT /v1/backups/tier body fields (MSGR-9.1). */
+export const BACKUP_TIER_REQUEST_REQUIRED = ['tier'] as const
+/** A tier's exact, case-sensitive wire spellings (MSGR-9.1), the BackupTier values. */
+export const BACKUP_TIER_VALUES = ['free', 'paid'] as const satisfies readonly BackupTier[]
+
+const tierSchema = { type: 'string', enum: [...BACKUP_TIER_VALUES] } as const
+
 /** What the backup routes need from the composition root. */
 export interface BackupRouteDeps {
   readonly backups: Pick<BackupStore, 'register' | 'lookup' | 'touch' | 'setArchive' | 'setTier' | 'issueMedia' | 'mediaExists' | 'info' | 'deleteBackup'>
@@ -58,12 +87,8 @@ const noContent = { type: 'null' } as const
 
 const signedHeaders = {
   type: 'object',
-  required: [BACKUP_ID_HEADER, BACKUP_TIMESTAMP_HEADER, BACKUP_SIGNATURE_HEADER],
-  properties: {
-    [BACKUP_ID_HEADER]: { type: 'string' },
-    [BACKUP_TIMESTAMP_HEADER]: { type: 'string' },
-    [BACKUP_SIGNATURE_HEADER]: { type: 'string' },
-  },
+  required: [...BACKUP_SIGNED_HEADER_FIELDS],
+  properties: Object.fromEntries(BACKUP_SIGNED_HEADER_FIELDS.map((name) => [name, { type: 'string' }])),
 } as const
 
 const signedErrors = { 400: errorSchema, 401: errorSchema, 404: errorSchema, 429: rateLimitedSchema }
@@ -71,14 +96,14 @@ const signedErrors = { 400: errorSchema, 401: errorSchema, 404: errorSchema, 429
 const uploadResponse = {
   type: 'object',
   additionalProperties: false,
-  required: ['uploadUrl', 'uploadHeaders'],
+  required: [...BACKUP_UPLOAD_URL_RESPONSE_FIELDS],
   properties: {
     uploadUrl: { type: 'string' },
     uploadHeaders: {
       type: 'object',
       additionalProperties: false,
-      required: ['content-length'],
-      properties: { 'content-length': { type: 'string' } },
+      required: [...BACKUP_UPLOAD_HEADERS_REQUIRED],
+      properties: Object.fromEntries(BACKUP_UPLOAD_HEADERS_REQUIRED.map((name) => [name, { type: 'string' }])),
     },
   },
 } as const
@@ -196,7 +221,7 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
           body: {
             type: 'object',
             additionalProperties: false,
-            required: ['publicKey'],
+            required: [...BACKUP_AUTH_REQUEST_FIELDS],
             // base64 of the 33-byte serialized key: 44 characters, no padding.
             properties: { publicKey: { type: 'string', minLength: 1, maxLength: 64 } },
           },
@@ -230,7 +255,7 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
           body: {
             type: 'object',
             additionalProperties: false,
-            required: ['contentLength'],
+            required: [...BACKUP_UPLOAD_URL_REQUEST_FIELDS],
             // No schema maximum: the cap depends on the tier, and above it the
             // answer is 413, not a 400.
             properties: { contentLength: { type: 'integer', minimum: 1 } },
@@ -268,7 +293,7 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
           body: {
             type: 'object',
             additionalProperties: false,
-            required: ['mediaId', 'contentLength'],
+            required: [...BACKUP_MEDIA_UPLOAD_URL_REQUEST_FIELDS],
             properties: {
               mediaId: { type: 'string', pattern: MEDIA_ID_PATTERN },
               contentLength: { type: 'integer', minimum: 1 },
@@ -310,7 +335,7 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
             properties: { mediaId: { type: 'string', pattern: MEDIA_ID_PATTERN } },
           },
           response: {
-            200: { type: 'object', additionalProperties: false, required: ['downloadUrl'], properties: { downloadUrl: { type: 'string' } } },
+            200: { type: 'object', additionalProperties: false, required: [...BACKUP_MEDIA_DOWNLOAD_URL_RESPONSE_FIELDS], properties: { downloadUrl: { type: 'string' } } },
             503: errorSchema,
             ...signedErrors,
           },
@@ -344,9 +369,9 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
             200: {
               type: 'object',
               additionalProperties: false,
-              required: ['tier', 'createdAt', 'lastUsedAt', 'mediaCount', 'mediaBytes'],
+              required: [...BACKUP_INFO_RESPONSE_REQUIRED],
               properties: {
-                tier: { type: 'string', enum: ['free', 'paid'] },
+                tier: tierSchema,
                 createdAt: { type: 'string' },
                 lastUsedAt: { type: 'string' },
                 archiveBytes: { type: 'integer' },
@@ -397,14 +422,14 @@ export function registerBackupRoutes(app: FastifyInstance, deps: BackupRouteDeps
           body: {
             type: 'object',
             additionalProperties: false,
-            required: ['tier'],
+            required: [...BACKUP_TIER_REQUEST_REQUIRED],
             properties: {
-              tier: { type: 'string', enum: ['free', 'paid'] },
+              tier: tierSchema,
               receipt: { type: 'string', minLength: 1, maxLength: 8192 },
             },
           },
           response: {
-            200: { type: 'object', additionalProperties: false, required: ['tier'], properties: { tier: { type: 'string', enum: ['free', 'paid'] } } },
+            200: { type: 'object', additionalProperties: false, required: ['tier'], properties: { tier: tierSchema } },
             403: errorSchema,
             ...signedErrors,
           },

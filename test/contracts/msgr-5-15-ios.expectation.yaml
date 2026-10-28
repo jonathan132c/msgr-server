@@ -1,0 +1,67 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-5.15-IOS (send and play GIF
+# attachments in chat on iOS) is assigned "dependsOn msgr-server-attachment-upload-url-request-v1,
+# msgr-server-attachment-upload-url-response-v1, msgr-server-attachment-blob-put-v1,
+# msgr-server-attachment-download-url-response-v1" and must "reuse the same server transport ... as
+# Android": it asks for an upload URL for the ciphertext's exact size, PUTs the ciphertext with the
+# returned uploadHeaders, and fetches a download URL on receipt. Its other dependencies
+# (attachment-pointer, content-document-attachment, chunked-aead-v1) are client-owned and not stated here.
+# It has no implementation or contract record yet, so scripts/attachment-contract-receipts.mjs places
+# this record in an ISOLATED copy of the MSGR contract store only, where contract_gate.py checks the
+# candidate producer proposal contracts/msgr-1-15-server.yaml against it. It is never published, and it
+# proves expected compatibility only, never live consumer registration. It binds the blob PUT header to
+# the server's actual lowercase content-length spelling (the legacy blob-put record says Content-Length;
+# see the proposal's equivalence/difference map).
+key: MSGR-5.15-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-attachment-upload-url-request-v1
+  requires:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-upload-url-response-v1
+  requires:
+    fields:
+    - attachmentId
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      attachmentId:
+        name: attachmentId
+        nullable: false
+        optional: false
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-blob-put-v1
+  requires:
+    fields:
+    - content-length
+    wire:
+      content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-attachment-download-url-response-v1
+  requires:
+    fields:
+    - downloadUrl
+    wire:
+      downloadUrl:
+        name: downloadUrl
+        nullable: false
+        optional: false

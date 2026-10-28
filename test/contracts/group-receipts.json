@@ -1,0 +1,1502 @@
+{
+  "ticket": "MSGR-1.14-SERVER",
+  "sourceRevision": "626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7",
+  "contractNames": [
+    "msgr-server-create-group-request-v1",
+    "msgr-server-patch-group-request-v1",
+    "msgr-server-group-record-response-v1"
+  ],
+  "generatedBy": "scripts/group-contract-receipts.mjs",
+  "command": "python3 <gantry>/.claude/skills/run-ticket-lane/engine/contract_gate.py <isolated>/instance MSGR-1.14-SERVER --worktree <worktree|mutant>",
+  "engine": [
+    {
+      "file": "contract_gate.py",
+      "sha256": "df177c4fd92b1963c4855bd2432b9665368aae2a6fe7ac4b1516a0db16ab4355"
+    },
+    {
+      "file": "contract_checkers.py",
+      "sha256": "b971ed91cd3618b713a200e89133c28833afef0e5e2287d22d105f7fa7d87b2f"
+    },
+    {
+      "file": "lane_contracts.py",
+      "sha256": "6a288beff9609f71b5c15ad1c1d22e525b0e892613f4aa44c378eb49993b686c"
+    },
+    {
+      "file": "lane_lib.py",
+      "sha256": "b84a36850600bc0349a10f24e28b7295d4d2eda1b5cba403c5c6eb6231f20780"
+    }
+  ],
+  "assignedNames": [
+    "msgr-server-create-group-request-v1",
+    "msgr-server-patch-group-request-v1",
+    "msgr-server-group-record-response-v1"
+  ],
+  "consumedNames": [],
+  "referencedFiles": [],
+  "uncoveredNames": [
+    {
+      "name": "msgr-server-create-group-request-v1",
+      "reason": "no ticket is assigned to consume it; the gate cannot check it, so its evidence is the production schema tests only"
+    }
+  ],
+  "producerProposal": {
+    "record": "contracts/msgr-1-14-server.yaml",
+    "sha256": "cc8ee111744382525ee6b4ef4c3e05497905e76a5f552466815ba6c917dc2b2c"
+  },
+  "mutationsFile": {
+    "record": "test/contracts/group-mutations.json",
+    "sha256": "c0b224065a32cc32d1cbe8b7e27f00584f5be3f0b83b7d4b536b9dd777b84263"
+  },
+  "consumerFixtures": [
+    {
+      "key": "MSGR-6.4-ANDROID",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+      "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+    },
+    {
+      "key": "MSGR-6.5-IOS",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+      "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+    }
+  ],
+  "isolatedStore": {
+    "publishedRecords": [
+      {
+        "file": "contracts/msgr-1-10-server.yaml",
+        "key": "MSGR-1.10-SERVER",
+        "sha256": "a098f10c04f2218a5df53967f3c3505e01d9f1ed9cccc50eee12fd768f4876c2"
+      },
+      {
+        "file": "contracts/msgr-12-1-desktop.yaml",
+        "key": "MSGR-12.1-DESKTOP",
+        "sha256": "c21d461685d66a846e4f33f12b69d2b7ebacda0085d8382f9ffa8b3ae9cb0018"
+      },
+      {
+        "file": "contracts/msgr-12-3-desktop.yaml",
+        "key": "MSGR-12.3-DESKTOP",
+        "sha256": "dac4e5e22efc47cf66303798ea1e299ca428f08db212cdd4f595ad6a63107907"
+      },
+      {
+        "file": "contracts/msgr-16-17-desktop.yaml",
+        "key": "MSGR-16.17-DESKTOP",
+        "sha256": "da82ca00f21de08fc29dad99beb6058898429f00910b8873f1633c1dbe431ece"
+      },
+      {
+        "file": "contracts/msgr-2-8-android.yaml",
+        "key": "MSGR-2.8-ANDROID",
+        "sha256": "9b8fc085d5a55d1289b11b74ae2e61688735def49c44315188f76df099c94d57"
+      },
+      {
+        "file": "contracts/msgr-2-9-ios.yaml",
+        "key": "MSGR-2.9-IOS",
+        "sha256": "bd102798197ba01f7b87e5486ca0bb0606136dab4bfa2ae11511cf30a1f170d4"
+      },
+      {
+        "file": "contracts/msgr-3-4-android.yaml",
+        "key": "MSGR-3.4-ANDROID",
+        "sha256": "e1a2cbdffc21a0673adb64d9f2c99286239aefeaacffe09eddef5d1aa49b612d"
+      },
+      {
+        "file": "contracts/msgr-3-6-android.yaml",
+        "key": "MSGR-3.6-ANDROID",
+        "sha256": "55b5d7f3d91db63cdb9bece725b876e194913609fc5e215dd02d9d5f0dd9f186"
+      },
+      {
+        "file": "contracts/msgr-3-7-android.yaml",
+        "key": "MSGR-3.7-ANDROID",
+        "sha256": "86d4109f8fa098a754a876555f0770339c8af9956897738b159a10152da0fa87"
+      },
+      {
+        "file": "contracts/msgr-5-12-android.yaml",
+        "key": "MSGR-5.12-ANDROID",
+        "sha256": "5b68097899ddb81f7d715791a5691fef872102ec9b7dc0833054c64b96f7a414"
+      },
+      {
+        "file": "contracts/msgr-5-13-ios.yaml",
+        "key": "MSGR-5.13-IOS",
+        "sha256": "af8f1ee0b2748e7fb2fdfb35914004428e1e49ce336b8a37ff46724a17c80c6b"
+      },
+      {
+        "file": "contracts/msgr-5-4-android.yaml",
+        "key": "MSGR-5.4-ANDROID",
+        "sha256": "c7b55edf82850347452af6dc0faa1c41677c4c80545d319ce6db35a6cbae9738"
+      },
+      {
+        "file": "contracts/msgr-5-5-ios.yaml",
+        "key": "MSGR-5.5-IOS",
+        "sha256": "7a9be3c640548d30662ed7fc42ad1fa30558c8c51febbe8105cf0c1193d78f37"
+      },
+      {
+        "file": "contracts/msgr-5-6-android.yaml",
+        "key": "MSGR-5.6-ANDROID",
+        "sha256": "1fdac270f269f595c4ae7f33aba51b5fdb6112346b13a237255e55e99ed508e9"
+      },
+      {
+        "file": "contracts/msgr-6-2-android.yaml",
+        "key": "MSGR-6.2-ANDROID",
+        "sha256": "35d0d36b1dd92fde26acbb3e9ccca592e1dacbcbc7395835e4cc3f30bf6fa98e"
+      },
+      {
+        "file": "contracts/msgr-7-2-android.yaml",
+        "key": "MSGR-7.2-ANDROID",
+        "sha256": "44dbd3e1b3c44518d0283c80df88736b7a3767769d58ca99adfd8a43ff3b7498"
+      },
+      {
+        "file": "contracts/msgr-8-2-android.yaml",
+        "key": "MSGR-8.2-ANDROID",
+        "sha256": "59e6b2f57898830d6b3e9538c25210a3eaa783cd676577c959866d2a15e48c72"
+      },
+      {
+        "file": "contracts/msgr-9-2-android.yaml",
+        "key": "MSGR-9.2-ANDROID",
+        "sha256": "83606c061aec2dad19f8f587ce22ecaa2262e6be9a03a0f69a3af6d2b5075d62"
+      }
+    ],
+    "candidates": [
+      {
+        "record": "contracts/msgr-1-14-server.yaml",
+        "as": "contracts/msgr-1-14-server.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+        "as": "contracts/msgr-6-4-android.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+        "as": "contracts/msgr-6-5-ios.yaml"
+      }
+    ]
+  },
+  "registeredStoreConsumers": [],
+  "reconciledRecord": {
+    "key": "MSGR-6.2-ANDROID",
+    "record": "contracts/msgr-6-2-android.yaml",
+    "sha256": "35d0d36b1dd92fde26acbb3e9ccca592e1dacbcbc7395835e4cc3f30bf6fa98e",
+    "names": {
+      "create-group-request": {
+        "producers": [
+          "MSGR-6.2-ANDROID"
+        ],
+        "consumers": []
+      },
+      "patch-group-request": {
+        "producers": [
+          "MSGR-6.2-ANDROID"
+        ],
+        "consumers": []
+      }
+    },
+    "note": "different contract names: neither record gates the other, and this ticket does not edit it; see the proposal header map"
+  },
+  "resolved": {
+    "msgr-server-create-group-request-v1": {
+      "consumers": [],
+      "producers": [
+        {
+          "key": "MSGR-1.14-SERVER",
+          "spec": {
+            "fields": [
+              "members",
+              "stateCiphertext",
+              "permissions",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": true
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": false
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    },
+    "msgr-server-patch-group-request-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-6.4-ANDROID",
+          "requires": {
+            "fields": [
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": true
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": true
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": true
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": true
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-6.5-IOS",
+          "requires": {
+            "fields": [
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": true
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": true
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": true
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": true
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.14-SERVER",
+          "spec": {
+            "fields": [
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": true
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": true
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": true
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": true
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    },
+    "msgr-server-group-record-response-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-6.4-ANDROID",
+          "requires": {
+            "fields": [
+              "id",
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "id": {
+                "name": "id",
+                "nullable": false,
+                "optional": false
+              },
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": false
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": false
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-6.5-IOS",
+          "requires": {
+            "fields": [
+              "id",
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "id": {
+                "name": "id",
+                "nullable": false,
+                "optional": false
+              },
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": false
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": false
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.14-SERVER",
+          "spec": {
+            "fields": [
+              "id",
+              "revision",
+              "members",
+              "permissions",
+              "stateCiphertext",
+              "inviteLinkApproval"
+            ],
+            "wire": {
+              "id": {
+                "name": "id",
+                "nullable": false,
+                "optional": false
+              },
+              "inviteLinkApproval": {
+                "name": "inviteLinkApproval",
+                "nullable": false,
+                "optional": false
+              },
+              "members": {
+                "name": "members",
+                "nullable": false,
+                "optional": false
+              },
+              "members.aci": {
+                "name": "aci",
+                "nullable": false,
+                "optional": false
+              },
+              "members.role": {
+                "enum": [
+                  "admin",
+                  "member",
+                  "pending"
+                ],
+                "name": "role",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions": {
+                "name": "permissions",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.addMembers": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "addMembers",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.editInfo": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "editInfo",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.pinMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "pinMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "permissions.sendMessages": {
+                "enum": [
+                  "admins",
+                  "members"
+                ],
+                "name": "sendMessages",
+                "nullable": false,
+                "optional": false
+              },
+              "revision": {
+                "name": "revision",
+                "nullable": false,
+                "optional": false
+              },
+              "stateCiphertext": {
+                "name": "stateCiphertext",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "scenario": "compatible candidate pair",
+      "expectedExit": 0,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-14-server.yaml",
+        "sha256": "cc8ee111744382525ee6b4ef4c3e05497905e76a5f552466815ba6c917dc2b2c"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "required-field removal (group record drops stateCiphertext)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-group-record-response-v1",
+        "mutation": {
+          "from": "    - stateCiphertext\n    - inviteLinkApproval\n    wire:\n      id:\n",
+          "to": "    - inviteLinkApproval\n    wire:\n      id:\n"
+        },
+        "sha256": "9b8affa47c821e0a64c5599753962137ec5078ad90eafddca7e0d034287e997a"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-6.4-ANDROID",
+          "MSGR-6.5-IOS"
+        ],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "MSGR-6.4-ANDROID requires field(s) ['stateCiphertext'] absent from the proposed contract",
+          "MSGR-6.5-IOS requires field(s) ['stateCiphertext'] absent from the proposed contract"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "wire-name mismatch (PATCH inviteLinkApproval serialized as invite_link_approval)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-patch-group-request-v1",
+        "mutation": {
+          "from": "      inviteLinkApproval:\n        name: inviteLinkApproval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n",
+          "to": "      inviteLinkApproval:\n        name: invite_link_approval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n"
+        },
+        "sha256": "93359dfd560bf3253e0ab76f3018e169c447024ee271b23841dad21608f575da"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-6.4-ANDROID",
+          "MSGR-6.5-IOS"
+        ],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "MSGR-6.4-ANDROID: field 'inviteLinkApproval': producer serializes it as 'invite_link_approval' but the consumer decodes 'inviteLinkApproval'",
+          "MSGR-6.5-IOS: field 'inviteLinkApproval': producer serializes it as 'invite_link_approval' but the consumer decodes 'inviteLinkApproval'"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "nullable boundary (group record id nullable: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-group-record-response-v1",
+        "mutation": {
+          "from": "      id:\n        name: id\n        nullable: false\n",
+          "to": "      id:\n        name: id\n        nullable: true\n"
+        },
+        "sha256": "2cf8ad0b3383da95a0b22b64761dcf2c82290861469c4bf850f1f587da0009a0"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-6.4-ANDROID",
+          "MSGR-6.5-IOS"
+        ],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "MSGR-6.4-ANDROID: field 'id': producer may emit null but the consumer cannot decode null",
+          "MSGR-6.5-IOS: field 'id': producer may emit null but the consumer cannot decode null"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "optional boundary (PATCH revision optional: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-patch-group-request-v1",
+        "mutation": {
+          "from": "    wire:\n      revision:\n        name: revision\n        nullable: false\n        optional: false\n",
+          "to": "    wire:\n      revision:\n        name: revision\n        nullable: false\n        optional: true\n"
+        },
+        "sha256": "ac09f850ef5965be97cefd1b07b006e42673777fe94e00fdf0f3ccb631adbef9"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-6.4-ANDROID",
+          "MSGR-6.5-IOS"
+        ],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "MSGR-6.4-ANDROID: field 'revision': producer may omit it but the consumer requires it present",
+          "MSGR-6.5-IOS: field 'revision': producer may omit it but the consumer requires it present"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "enum boundary (PATCH permissions.addMembers enum gains the spelling ADMINS)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-patch-group-request-v1",
+        "mutation": {
+          "from": "        optional: true\n      permissions.addMembers:\n        name: addMembers\n        nullable: false\n        optional: false\n        enum:\n        - admins\n        - members\n",
+          "to": "        optional: true\n      permissions.addMembers:\n        name: addMembers\n        nullable: false\n        optional: false\n        enum:\n        - admins\n        - members\n        - ADMINS\n"
+        },
+        "sha256": "3372fd8c36cefa48481f9960acf8499167adfcfeb53f8ae9bafe21756fc59f4c"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-6.4-ANDROID",
+          "MSGR-6.5-IOS"
+        ],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "MSGR-6.4-ANDROID: field 'permissions.addMembers': producer emits ['ADMINS'] which the consumer's enum ['admins', 'members'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-6.5-IOS: field 'permissions.addMembers': producer emits ['ADMINS'] which the consumer's enum ['admins', 'members'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable wire assertion (group record drops its members.role wire entry)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-group-record-response-v1",
+        "mutation": {
+          "from": "        optional: false\n      members.aci:\n        name: aci\n        nullable: false\n        optional: false\n      members.role:\n        name: role\n        nullable: false\n        optional: false\n        enum:\n        - admin\n        - member\n        - pending\n",
+          "to": "        optional: false\n      members.aci:\n        name: aci\n        nullable: false\n        optional: false\n"
+        },
+        "sha256": "98396eee0dc0dcda857cf8e24464cca8cb6bcaa07e52db8838d0e0da134b6637"
+      },
+      "consumers": {
+        "msgr-server-create-group-request-v1": [],
+        "msgr-server-patch-group-request-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ],
+        "msgr-server-group-record-response-v1": [
+          {
+            "key": "MSGR-6.4-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-4-android.expectation.yaml",
+            "sha256": "1939ddab9e37feb1721278a07237d975ea86e5c952fd60c7eda38deb69904fe1"
+          },
+          {
+            "key": "MSGR-6.5-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-6-5-ios.expectation.yaml",
+            "sha256": "9ea6cbc99d11578d9d530eaa820ef6418d312cc089893063244babb571dff1f6"
+          }
+        ]
+      },
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-group-record-response-v1: the store's copy of this record publishes wire facts for ['members.role'] that this proposal dropped; re-carry or update them (a producer proposal must re-carry its `wire:` block — the gate never carries it forward for you)",
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-group-record-response-v1: could not run — unverifiable wire assertion(s) — publish the producer's `wire:` block for the named field(s), or repair the malformed entry: MSGR-6.4-ANDROID: field 'members.role': the consumer asserts wire facts the producer publishes none for; MSGR-6.5-IOS: field 'members.role': the consumer asserts wire facts the producer publishes none for"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "no consumer in the store (rejected as a no-op, never compatibility evidence)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-14-server.yaml",
+        "sha256": "cc8ee111744382525ee6b4ef4c3e05497905e76a5f552466815ba6c917dc2b2c"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-patch-group-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-group-record-response-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "publish rehearsal on an isolated copy of the real store, read back",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.14-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-14-server.yaml",
+        "sha256": "cc8ee111744382525ee6b4ef4c3e05497905e76a5f552466815ba6c917dc2b2c"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.14-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-create-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-patch-group-request-v1",
+            "type": "mock"
+          },
+          {
+            "name": "msgr-server-group-record-response-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-create-group-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-patch-group-request-v1: no consumers in the store — nothing can break",
+          "msgr-server-group-record-response-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": true,
+        "reasons": [],
+        "copied_files": []
+      },
+      "stderr": "",
+      "readBack": {
+        "record": "contracts/msgr-1-14-server.yaml",
+        "sha256": "7a4b113d59537de5f652ac5e0261e08330cd1ae307f0f85f1302865a4eb3b6fe",
+        "specEqualsProposal": true,
+        "copiedFiles": [],
+        "candidateFixturePublished": false,
+        "legacyRecordsUnchanged": true
+      },
+      "pass": true
+    }
+  ],
+  "allPass": true
+}

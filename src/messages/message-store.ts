@@ -407,14 +407,14 @@ export class MessageStore {
   }
 
   /** Whether deliverable, unexpired mail remains after a socket's ACK grace. Reads metadata only. */
-  async hasPending(aci: string, deviceId: number): Promise<boolean> {
+  async hasPending(aci: string, deviceId: number, alertOnly = false): Promise<boolean> {
     const { rows } = await this.pool.query<{ pending: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM messages
          WHERE destination_aci = $1 AND destination_device_id = $2 AND expires_at > now()
            AND type = ANY ($3::smallint[])
        ) AS pending`,
-      [aci, deviceId, KNOWN_TYPE_CODES],
+      [aci, deviceId, alertOnly ? [ENVELOPE_TYPE_CODES.ciphertext, ENVELOPE_TYPE_CODES.prekey] : KNOWN_TYPE_CODES],
     )
     return rows[0]?.pending ?? false
   }

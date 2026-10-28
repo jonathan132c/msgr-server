@@ -11,6 +11,7 @@ import { LogCapture } from '../testing/log-capture.js'
 import { connectRaw, listen, within } from '../testing/ws-client.js'
 import type { RawClient } from '../testing/ws-client.js'
 import { LogPushSender } from './push-sender.js'
+import type { PushOptions } from './push-sender.js'
 
 const DB_SUITE = 'MSGR20 unacknowledged socket wake (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -37,14 +38,16 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return aci
   }
 
-  it('the real HTTP enqueue and registered WebSocket still produce APNs if the frame is never ACKed', async () => {
+  it.each([false, true])('the real unacknowledged socket produces APNs (visible alerts: %s)', async alertNotifications => {
     const sender = await account()
     const recipient = await account()
     const capture = new LogCapture()
     const recording = new LogPushSender('apns')
     let signal: () => void = () => undefined
     const sent = new Promise<void>((resolve) => { signal = resolve })
-    const apns = { send: async (token: string): Promise<void> => { await recording.send(token); signal() } }
+    const apns = { send: async (token: string, options?: PushOptions): Promise<void> => {
+      await recording.send(token, options); signal()
+    } }
     const app: FastifyInstance = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
       accounts: { pool }, logStream: capture, logLevel: 'debug',
       push: { senders: { apns, fcm: new LogPushSender('fcm'), 'apns-voip': new LogPushSender('apns-voip') } },
@@ -54,7 +57,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       const port = await listen(app)
       const registered = await app.inject({
         method: 'PUT', url: '/v1/accounts/push', headers: { authorization: basic(recipient) },
-        payload: { platform: 'apns', token: 'ab'.repeat(32) },
+        payload: { platform: 'apns', token: 'ab'.repeat(32), alertNotifications },
       })
       expect(registered.statusCode).toBe(204)
       const opened = await connectRaw(port, '/v1/websocket', basic(recipient))
@@ -72,7 +75,10 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       const envelope = JSON.parse(frames[0] ?? '{}') as { guid: string }
       expect(recording.wakes).toHaveLength(0)
       await within('APNs fallback while real socket remains unacknowledged', 5_000, sent)
-      expect(recording.wakes).toEqual([{ platform: 'apns', payload: { aps: { 'content-available': 1 } } }])
+      expect(recording.wakes).toEqual([{ platform: 'apns', payload: alertNotifications ? {
+        aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1 },
+        'msgr.remote-alert': true,
+      } : { aps: { 'content-available': 1 } } }])
       expect(await new MessageStore(pool).hasPending(recipient, 1)).toBe(true)
       // Push does not acknowledge or delete mail; only the receiving client's ACK can do that.
       client.socket.send(JSON.stringify({ ack: envelope.guid }))

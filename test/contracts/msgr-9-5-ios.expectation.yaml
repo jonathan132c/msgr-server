@@ -1,0 +1,63 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-9.5-IOS (the iOS paid-tier media
+# backup) is assigned "dependsOn msgr-server-backups-tier-v1, msgr-server-backups-media-upload-url-v1,
+# msgr-server-backups-upload-url-response-v1, msgr-ios-backup-coordinator-v1, msgr-ios-backup-archive-v1,
+# chunked-aead-v1": it selects the paid tier (sending a store receipt when it has one, decoding the exact
+# tier spellings free | paid), asks for a media upload URL per mediaId and PUTs the media ciphertext with
+# the returned uploadHeaders. The iOS and chunked-aead-v1 dependencies are client-owned and not stated
+# here. It has no implementation or contract record yet, so scripts/backup-contract-receipts.mjs places
+# this record in an ISOLATED copy of the MSGR contract store only, where contract_gate.py checks the
+# candidate producer proposal contracts/msgr-1-12-server.yaml against it. It is never published, and it
+# proves expected compatibility only, never live consumer registration.
+key: MSGR-9.5-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-backups-tier-v1
+  requires:
+    fields:
+    - tier
+    - receipt
+    wire:
+      tier:
+        name: tier
+        nullable: false
+        optional: false
+        enum:
+        - free
+        - paid
+      receipt:
+        name: receipt
+        nullable: false
+        optional: true
+- name: msgr-server-backups-media-upload-url-v1
+  requires:
+    fields:
+    - mediaId
+    - contentLength
+    wire:
+      mediaId:
+        name: mediaId
+        nullable: false
+        optional: false
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-backups-upload-url-response-v1
+  requires:
+    fields:
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
