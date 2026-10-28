@@ -1,0 +1,855 @@
+{
+  "ticket": "MSGR-1.11-SERVER",
+  "contractName": "msgr-protocol-compatibility-v1",
+  "generatedBy": "scripts/contract-receipts-1-11.mjs",
+  "command": "python3 <gantry>/.claude/skills/run-ticket-lane/engine/contract_gate.py <isolated>/instance MSGR-1.11-SERVER --worktree <worktree|mutant>",
+  "engine": [
+    {
+      "file": "contract_gate.py",
+      "sha256": "df177c4fd92b1963c4855bd2432b9665368aae2a6fe7ac4b1516a0db16ab4355"
+    },
+    {
+      "file": "contract_checkers.py",
+      "sha256": "b971ed91cd3618b713a200e89133c28833afef0e5e2287d22d105f7fa7d87b2f"
+    },
+    {
+      "file": "lane_contracts.py",
+      "sha256": "6a288beff9609f71b5c15ad1c1d22e525b0e892613f4aa44c378eb49993b686c"
+    }
+  ],
+  "assignedNames": [
+    "msgr-protocol-compatibility-v1"
+  ],
+  "consumedNames": [],
+  "referencedFiles": [],
+  "citedFiles": [
+    {
+      "file": "src/compat/compat-vectors.json",
+      "sha256": "cf57caa2bdb46f87ea03e142f3db6a7d3e7ba73a35e78f8a1136eddc0ac25b7e",
+      "checkedBy": "production tests (src/compat/policy.test.ts, src/compat/http-gate.test.ts, src/compat/websocket-compat.test.ts); the mock checker never reads it"
+    }
+  ],
+  "producerProposal": {
+    "record": "contracts/msgr-1-11-server.yaml",
+    "sha256": "79a477eba4c5182395c2bbb43f64d7ddd7fe280f0273a2122c04bf60a92b598e"
+  },
+  "consumerFixtures": [
+    {
+      "key": "MSGR-12.12-DESKTOP",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+      "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+    },
+    {
+      "key": "MSGR-16.13-DESKTOP",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+      "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+    }
+  ],
+  "isolatedStore": {
+    "publishedRecords": [
+      {
+        "file": "contracts/msgr-1-10-server.yaml",
+        "key": "MSGR-1.10-SERVER",
+        "sha256": "a098f10c04f2218a5df53967f3c3505e01d9f1ed9cccc50eee12fd768f4876c2"
+      },
+      {
+        "file": "contracts/msgr-12-1-desktop.yaml",
+        "key": "MSGR-12.1-DESKTOP",
+        "sha256": "c21d461685d66a846e4f33f12b69d2b7ebacda0085d8382f9ffa8b3ae9cb0018"
+      },
+      {
+        "file": "contracts/msgr-12-3-desktop.yaml",
+        "key": "MSGR-12.3-DESKTOP",
+        "sha256": "dac4e5e22efc47cf66303798ea1e299ca428f08db212cdd4f595ad6a63107907"
+      },
+      {
+        "file": "contracts/msgr-16-17-desktop.yaml",
+        "key": "MSGR-16.17-DESKTOP",
+        "sha256": "da82ca00f21de08fc29dad99beb6058898429f00910b8873f1633c1dbe431ece"
+      },
+      {
+        "file": "contracts/msgr-2-8-android.yaml",
+        "key": "MSGR-2.8-ANDROID",
+        "sha256": "9b8fc085d5a55d1289b11b74ae2e61688735def49c44315188f76df099c94d57"
+      },
+      {
+        "file": "contracts/msgr-2-9-ios.yaml",
+        "key": "MSGR-2.9-IOS",
+        "sha256": "bd102798197ba01f7b87e5486ca0bb0606136dab4bfa2ae11511cf30a1f170d4"
+      },
+      {
+        "file": "contracts/msgr-3-4-android.yaml",
+        "key": "MSGR-3.4-ANDROID",
+        "sha256": "e1a2cbdffc21a0673adb64d9f2c99286239aefeaacffe09eddef5d1aa49b612d"
+      },
+      {
+        "file": "contracts/msgr-3-6-android.yaml",
+        "key": "MSGR-3.6-ANDROID",
+        "sha256": "55b5d7f3d91db63cdb9bece725b876e194913609fc5e215dd02d9d5f0dd9f186"
+      },
+      {
+        "file": "contracts/msgr-3-7-android.yaml",
+        "key": "MSGR-3.7-ANDROID",
+        "sha256": "86d4109f8fa098a754a876555f0770339c8af9956897738b159a10152da0fa87"
+      },
+      {
+        "file": "contracts/msgr-5-12-android.yaml",
+        "key": "MSGR-5.12-ANDROID",
+        "sha256": "5b68097899ddb81f7d715791a5691fef872102ec9b7dc0833054c64b96f7a414"
+      },
+      {
+        "file": "contracts/msgr-5-13-ios.yaml",
+        "key": "MSGR-5.13-IOS",
+        "sha256": "af8f1ee0b2748e7fb2fdfb35914004428e1e49ce336b8a37ff46724a17c80c6b"
+      },
+      {
+        "file": "contracts/msgr-5-4-android.yaml",
+        "key": "MSGR-5.4-ANDROID",
+        "sha256": "c7b55edf82850347452af6dc0faa1c41677c4c80545d319ce6db35a6cbae9738"
+      },
+      {
+        "file": "contracts/msgr-5-5-ios.yaml",
+        "key": "MSGR-5.5-IOS",
+        "sha256": "7a9be3c640548d30662ed7fc42ad1fa30558c8c51febbe8105cf0c1193d78f37"
+      },
+      {
+        "file": "contracts/msgr-5-6-android.yaml",
+        "key": "MSGR-5.6-ANDROID",
+        "sha256": "1fdac270f269f595c4ae7f33aba51b5fdb6112346b13a237255e55e99ed508e9"
+      },
+      {
+        "file": "contracts/msgr-6-2-android.yaml",
+        "key": "MSGR-6.2-ANDROID",
+        "sha256": "35d0d36b1dd92fde26acbb3e9ccca592e1dacbcbc7395835e4cc3f30bf6fa98e"
+      },
+      {
+        "file": "contracts/msgr-7-2-android.yaml",
+        "key": "MSGR-7.2-ANDROID",
+        "sha256": "44dbd3e1b3c44518d0283c80df88736b7a3767769d58ca99adfd8a43ff3b7498"
+      },
+      {
+        "file": "contracts/msgr-8-2-android.yaml",
+        "key": "MSGR-8.2-ANDROID",
+        "sha256": "59e6b2f57898830d6b3e9538c25210a3eaa783cd676577c959866d2a15e48c72"
+      },
+      {
+        "file": "contracts/msgr-9-2-android.yaml",
+        "key": "MSGR-9.2-ANDROID",
+        "sha256": "83606c061aec2dad19f8f587ce22ecaa2262e6be9a03a0f69a3af6d2b5075d62"
+      }
+    ],
+    "candidates": [
+      {
+        "record": "contracts/msgr-1-11-server.yaml",
+        "as": "contracts/msgr-1-11-server.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+        "as": "contracts/msgr-12-12-desktop.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+        "as": "contracts/msgr-16-13-desktop.yaml"
+      }
+    ]
+  },
+  "registeredStoreConsumers": [],
+  "resolved": {
+    "msgr-protocol-compatibility-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "requires": {
+            "fields": [
+              "x-msgr-protocol",
+              "x-msgr-client",
+              "error.code",
+              "compat.acceptedMin",
+              "compat.acceptedMax",
+              "compat.updateUrl"
+            ],
+            "wire": {
+              "compat.acceptedMax": {
+                "name": "acceptedMax",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.acceptedMin": {
+                "name": "acceptedMin",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.updateUrl": {
+                "name": "updateUrl",
+                "nullable": true,
+                "optional": false
+              },
+              "error.code": {
+                "enum": [
+                  "PROTOCOL_INCOMPATIBLE"
+                ],
+                "name": "code",
+                "nullable": false,
+                "optional": false
+              },
+              "x-msgr-client": {
+                "name": "x-msgr-client"
+              },
+              "x-msgr-protocol": {
+                "name": "x-msgr-protocol"
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "requires": {
+            "fields": [
+              "x-msgr-protocol",
+              "error.code",
+              "compat.acceptedMin",
+              "compat.acceptedMax",
+              "compat.updateUrl"
+            ],
+            "wire": {
+              "compat.acceptedMax": {
+                "name": "acceptedMax",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.acceptedMin": {
+                "name": "acceptedMin",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.updateUrl": {
+                "name": "updateUrl",
+                "nullable": true,
+                "optional": false
+              },
+              "error.code": {
+                "enum": [
+                  "PROTOCOL_INCOMPATIBLE"
+                ],
+                "name": "code",
+                "nullable": false,
+                "optional": false
+              },
+              "x-msgr-protocol": {
+                "name": "x-msgr-protocol"
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-1.11-SERVER",
+          "spec": {
+            "fields": [
+              "x-msgr-protocol",
+              "x-msgr-client",
+              "error.code",
+              "error.message",
+              "error.requestId",
+              "compat.acceptedMin",
+              "compat.acceptedMax",
+              "compat.updateUrl"
+            ],
+            "wire": {
+              "compat.acceptedMax": {
+                "name": "acceptedMax",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.acceptedMin": {
+                "name": "acceptedMin",
+                "nullable": false,
+                "optional": false
+              },
+              "compat.updateUrl": {
+                "name": "updateUrl",
+                "nullable": true,
+                "optional": false
+              },
+              "error.code": {
+                "enum": [
+                  "PROTOCOL_INCOMPATIBLE"
+                ],
+                "name": "code",
+                "nullable": false,
+                "optional": false
+              },
+              "error.message": {
+                "name": "message",
+                "nullable": false,
+                "optional": false
+              },
+              "error.requestId": {
+                "name": "requestId",
+                "nullable": false,
+                "optional": false
+              },
+              "x-msgr-client": {
+                "name": "x-msgr-client",
+                "nullable": false,
+                "optional": true
+              },
+              "x-msgr-protocol": {
+                "name": "x-msgr-protocol",
+                "nullable": false,
+                "optional": true
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "scenario": "compatible candidate pair",
+      "expectedExit": 0,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-11-server.yaml",
+        "sha256": "79a477eba4c5182395c2bbb43f64d7ddd7fe280f0273a2122c04bf60a92b598e"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "required-field removal (compat.acceptedMax)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "    - compat.acceptedMax\n",
+          "to": ""
+        },
+        "sha256": "e4670759dd0bc28efdd6929af6009ccb2a13bc735af76a24b0dafb6670b06c23"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP requires field(s) ['compat.acceptedMax'] absent from the proposed contract",
+          "MSGR-16.13-DESKTOP requires field(s) ['compat.acceptedMax'] absent from the proposed contract"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "wire-name mismatch (acceptedMin serialized as acceptedMinimum)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "        name: acceptedMin\n",
+          "to": "        name: acceptedMinimum\n"
+        },
+        "sha256": "5cc5b3308dee2026abc78754eb72afd9be3fabf9476659b11e37f5f6fcfe5a56"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP: field 'compat.acceptedMin': producer serializes it as 'acceptedMinimum' but the consumer decodes 'acceptedMin'",
+          "MSGR-16.13-DESKTOP: field 'compat.acceptedMin': producer serializes it as 'acceptedMinimum' but the consumer decodes 'acceptedMin'"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "enum boundary (error.code spelled protocol_incompatible: case-sensitive)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "        - PROTOCOL_INCOMPATIBLE\n",
+          "to": "        - protocol_incompatible\n"
+        },
+        "sha256": "377e0647fe25cd181304f6773d43fb8d2c384fa32a45abb611efce6aeffd4173"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP: field 'error.code': producer emits ['protocol_incompatible'] which the consumer's enum ['PROTOCOL_INCOMPATIBLE'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-16.13-DESKTOP: field 'error.code': producer emits ['protocol_incompatible'] which the consumer's enum ['PROTOCOL_INCOMPATIBLE'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-12.12-DESKTOP: field 'error.code': consumer expects ['PROTOCOL_INCOMPATIBLE'] which the producer never emits (dead branch — advisory, non-blocking)",
+          "MSGR-16.13-DESKTOP: field 'error.code': consumer expects ['PROTOCOL_INCOMPATIBLE'] which the producer never emits (dead branch — advisory, non-blocking)"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "nullable boundary (acceptedMax nullable: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "        name: acceptedMax\n        nullable: false\n",
+          "to": "        name: acceptedMax\n        nullable: true\n"
+        },
+        "sha256": "1cd286d92a7db4be3b82dd907add721614b1ab226ce3481d59423505d10a64e5"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP: field 'compat.acceptedMax': producer may emit null but the consumer cannot decode null",
+          "MSGR-16.13-DESKTOP: field 'compat.acceptedMax': producer may emit null but the consumer cannot decode null"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "optional boundary (acceptedMin optional: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "        name: acceptedMin\n        nullable: false\n        optional: false\n",
+          "to": "        name: acceptedMin\n        nullable: false\n        optional: true\n"
+        },
+        "sha256": "65d9d6ecffb529660f57747adb7a7e57df977b44a107f14c135aeb3a6ca713e9"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP: field 'compat.acceptedMin': producer may omit it but the consumer requires it present",
+          "MSGR-16.13-DESKTOP: field 'compat.acceptedMin': producer may omit it but the consumer requires it present"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "optional boundary (updateUrl optional: true: the producer may omit it)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "        name: updateUrl\n        nullable: true\n        optional: false\n",
+          "to": "        name: updateUrl\n        nullable: true\n        optional: true\n"
+        },
+        "sha256": "0ddcef181f5839f36e98459816a2cee9c32775884b8c5530fda3c6538582df1c"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-12.12-DESKTOP",
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-12.12-DESKTOP: field 'compat.updateUrl': producer may omit it but the consumer requires it present",
+          "MSGR-16.13-DESKTOP: field 'compat.updateUrl': producer may omit it but the consumer requires it present"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "nullable boundary (updateUrl: a consumer that cannot decode the real null)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-11-server.yaml",
+        "sha256": "79a477eba4c5182395c2bbb43f64d7ddd7fe280f0273a2122c04bf60a92b598e"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "cb441c0d6711af8630cdf466488db522790cab852d0030b1e92e8695dc8b2e00",
+          "mutation": {
+            "from": "        name: updateUrl\n        nullable: true\n",
+            "to": "        name: updateUrl\n        nullable: false\n"
+          }
+        }
+      ],
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-16.13-DESKTOP"
+        ],
+        "details": [
+          "MSGR-16.13-DESKTOP: field 'compat.updateUrl': producer may emit null but the consumer cannot decode null"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable wire assertion (producer drops its compat.updateUrl wire entry)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "mutation": {
+          "from": "      compat.updateUrl:\n        name: updateUrl\n        nullable: true\n        optional: false\n",
+          "to": ""
+        },
+        "sha256": "4b7769991f3076c0f7e9d096f0b5abe30d9ffac09cc164c06a3b155bbecfbc57"
+      },
+      "consumers": [
+        {
+          "key": "MSGR-12.12-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-12-12-desktop.expectation.yaml",
+          "sha256": "3e510655699a78073273c71e1b9222f1cb7e22b1642dbdea13da4c13b82319e0"
+        },
+        {
+          "key": "MSGR-16.13-DESKTOP",
+          "coverage": "expectation-fixture",
+          "record": "test/contracts/msgr-16-13-desktop.expectation.yaml",
+          "sha256": "d352bb0d419cf3959236264520c22df2bb1a47529e679e4a680c632b6c0b30af"
+        }
+      ],
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-protocol-compatibility-v1: the store's copy of this record publishes wire facts for ['compat.updateUrl'] that this proposal dropped; re-carry or update them (a producer proposal must re-carry its `wire:` block — the gate never carries it forward for you)",
+          "msgr-protocol-compatibility-v1: could not run — unverifiable wire assertion(s) — publish the producer's `wire:` block for the named field(s), or repair the malformed entry: MSGR-12.12-DESKTOP: field 'compat.updateUrl': the consumer asserts wire facts the producer publishes none for; MSGR-16.13-DESKTOP: field 'compat.updateUrl': the consumer asserts wire facts the producer publishes none for"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "no consumer in the store (rejected as a no-op, never compatibility evidence)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-11-server.yaml",
+        "sha256": "79a477eba4c5182395c2bbb43f64d7ddd7fe280f0273a2122c04bf60a92b598e"
+      },
+      "consumers": [],
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-protocol-compatibility-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "publish rehearsal on an isolated copy of the real store, read back",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-1.11-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-1-11-server.yaml",
+        "sha256": "79a477eba4c5182395c2bbb43f64d7ddd7fe280f0273a2122c04bf60a92b598e"
+      },
+      "consumers": [],
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-1.11-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-protocol-compatibility-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-protocol-compatibility-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": true,
+        "reasons": [],
+        "copied_files": []
+      },
+      "stderr": "",
+      "readBack": {
+        "record": "contracts/msgr-1-11-server.yaml",
+        "sha256": "92e661d0f58802e0343706c3edb7da67afb32ada65a4d908534163eac0376ea6",
+        "specEqualsProposal": true,
+        "copiedFiles": [],
+        "candidateFixturePublished": false
+      },
+      "pass": true
+    }
+  ],
+  "allPass": true
+}
