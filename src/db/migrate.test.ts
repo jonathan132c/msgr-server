@@ -89,7 +89,7 @@ describe('readMigrationSet', () => {
     expect((await refusal(readMigrationSet(dir))).message).toContain('2_b.sql')
   })
 
-  it('reads the repo migrations/ dir: exactly 0001..0018, resolved independent of cwd', async () => {
+  it('reads the repo migrations/ dir: exactly 0001..0019, resolved independent of cwd', async () => {
     const set = await readMigrationSet(defaultMigrationsDir())
     expect(set.map((m) => m.file)).toEqual([
       '0001_accounts_devices_identity_keys.sql',
@@ -110,6 +110,7 @@ describe('readMigrationSet', () => {
       '0016_push_tokens_voip.sql',
       '0017_backups.sql',
       '0018_profiles_version.sql',
+      '0019_push_alert_capability.sql',
     ])
   })
 })
@@ -156,7 +157,7 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     return rows.length === 1
   }
 
-  it('applies the eighteen repo migrations exactly once; the second run applies zero', async () => {
+  it('applies the nineteen repo migrations exactly once; the second run applies zero', async () => {
     const first = await runMigrations(pool)
     expect(first).toEqual({
       applied: [
@@ -178,12 +179,13 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
         '0016_push_tokens_voip.sql',
         '0017_backups.sql',
         '0018_profiles_version.sql',
+        '0019_push_alert_capability.sql',
       ],
       skipped: 0,
     })
     const second = await runMigrations(pool)
-    expect(second).toEqual({ applied: [], skipped: 18 })
-    expect(await appliedRows()).toBe(18)
+    expect(second).toEqual({ applied: [], skipped: 19 })
+    expect(await appliedRows()).toBe(19)
     expect(await tableExists('groups')).toBe(true)
     expect(await tableExists('mailbox_lock_slots')).toBe(true)
     expect(await tableExists('backups')).toBe(true)

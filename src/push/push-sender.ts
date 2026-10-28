@@ -7,7 +7,7 @@ import type { ApnsConfig, ApnsEnv, Config, FcmConfig } from '../config.js'
 import type { PushPlatform } from './token-store.js'
 
 // Push wake (MSGR-1.8). A wake tells a backgrounded app "fetch your mailbox"
-// and nothing else: no guid, sender, count or content ever enters a payload,
+// and nothing else: no guid, sender, count or message content ever enters a payload,
 // so a provider (Apple, Google) learns only that this device got some mail.
 
 /**
@@ -17,6 +17,19 @@ import type { PushPlatform } from './token-store.js'
 export const APNS_WAKE_PAYLOAD: Readonly<Record<string, unknown>> = Object.freeze({
   aps: Object.freeze({ 'content-available': 1 }),
 })
+
+/** Generic OS-displayed alert: no sender, identifier, message text or key leaves the relay. */
+export const APNS_ALERT_PAYLOAD: Readonly<Record<string, unknown>> = Object.freeze({
+  aps: Object.freeze({
+    alert: Object.freeze({ title: 'msgr', body: 'New message' }),
+    sound: 'default',
+    'content-available': 1,
+  }),
+  'msgr.remote-alert': true,
+})
+
+/** Alert delivery is selected only for an opted-in APNs token with pending message envelopes. */
+export interface PushOptions { readonly alert?: boolean }
 
 /**
  * The whole APNs VoIP (PushKit) body for a call-offer wake (MSGR-8.1-SERVER):
@@ -43,7 +56,7 @@ export function fcmWakeMessage(token: string): { message: { token: string, data:
 
 /** Sends one content-free wake to one provider token. */
 export interface PushSender {
-  send(token: string): Promise<void>
+  send(token: string, options?: PushOptions): Promise<void>
   /** Release connections (APNs keeps an HTTP/2 session open); optional. */
   close?(): void
 }
@@ -108,10 +121,10 @@ export class LogPushSender implements PushSender {
     private readonly logger?: FastifyBaseLogger,
   ) {}
 
-  async send(_token: string): Promise<void> {
+  async send(_token: string, options: PushOptions = {}): Promise<void> {
     const payload = this.platform === 'apns-voip'
       ? APNS_VOIP_PAYLOAD
-      : this.platform === 'apns' ? APNS_WAKE_PAYLOAD : FCM_WAKE_DATA
+      : this.platform === 'apns' ? (options.alert === true ? APNS_ALERT_PAYLOAD : APNS_WAKE_PAYLOAD) : FCM_WAKE_DATA
     this.wakes.push({ platform: this.platform, payload })
     this.logger?.info({ platform: this.platform }, LOG_PUSH_SENDER_MESSAGE)
   }
@@ -305,7 +318,7 @@ export class ApnsPushSender implements PushSender {
   constructor(
     private readonly apns: ApnsConfig,
     private readonly post: Http2Post,
-    now: () => number = Date.now,
+    private readonly now: () => number = Date.now,
     private readonly onClose: () => void = () => undefined,
     options: ApnsSenderOptions = {},
   ) {
@@ -314,7 +327,8 @@ export class ApnsPushSender implements PushSender {
     this.providerToken = options.providerToken ?? new ApnsProviderToken(apns, now)
   }
 
-  async send(token: string): Promise<void> {
+  async send(token: string, options: PushOptions = {}): Promise<void> {
+    const alert = this.kind !== 'voip' && options.alert === true
     const authorization = `bearer ${this.providerToken.value()}`
     const headers: Record<string, string> = this.kind === 'voip'
       ? {
@@ -327,12 +341,17 @@ export class ApnsPushSender implements PushSender {
         }
       : {
           authorization,
-          'apns-push-type': 'background',
-          'apns-priority': '5',
+          'apns-push-type': alert ? 'alert' : 'background',
+          'apns-priority': alert ? '10' : '5',
           'apns-topic': this.apns.topic,
           'content-type': 'application/json',
         }
-    const payload = this.kind === 'voip' ? APNS_VOIP_PAYLOAD : APNS_WAKE_PAYLOAD
+    const payload = this.kind === 'voip' ? APNS_VOIP_PAYLOAD : alert ? APNS_ALERT_PAYLOAD : APNS_WAKE_PAYLOAD
+    if (alert) {
+      // Keep one generic pending alert per device while offline, rather than an old banner for every queued message.
+      headers['apns-collapse-id'] = 'msgr-messages'
+      headers['apns-expiration'] = String(Math.floor(this.now() / 1000) + 24 * 60 * 60)
+    }
     let res: PushHttpResponse
     try {
       // encodeURIComponent: the route already restricts APNs tokens to hex; this keeps the path one segment regardless.

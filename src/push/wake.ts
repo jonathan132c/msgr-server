@@ -26,7 +26,7 @@ export interface PushWakerDeps {
   /** Whether the device has a live delivery socket (ConnectionRegistry). */
   readonly connections: { has(aci: string, deviceId: number): boolean }
   /** Durable mailbox state: a registered socket alone cannot prove receipt. */
-  readonly pending: { hasPending(aci: string, deviceId: number): Promise<boolean> }
+  readonly pending: { hasPending(aci: string, deviceId: number, alertOnly?: boolean): Promise<boolean> }
   readonly tokens: PushTokenLookup
   readonly senders: PushSenders
   readonly metrics: PushMetrics
@@ -199,7 +199,9 @@ export class PushWaker {
     const { platform } = token
     metrics.attempts.inc()
     try {
-      await senders[platform].send(token.token)
+      const alert = platform === 'apns' && token.alertNotifications === true
+        && await this.deps.pending.hasPending(aci, deviceId, true)
+      await senders[platform].send(token.token, { alert })
       return 'sent'
     } catch (err) {
       metrics.failures.inc()
