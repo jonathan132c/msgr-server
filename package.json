@@ -14,6 +14,7 @@
     "start": "node dist/server/main.js",
     "migrate": "npm run build && node dist/db/migrate-cli.js",
     "contract:receipts": "node scripts/contract-receipts.mjs",
+    "contract:receipts:1-13": "node scripts/contract-receipts-1-13.mjs",
     "test:coverage-check": "node scripts/ci/coverage-check.mjs --self-test",
     "test:coverage-signal": "node scripts/ci/coverage-signal.mjs",
     "test:coverage": "vitest run --coverage && node scripts/ci/coverage-check.mjs"

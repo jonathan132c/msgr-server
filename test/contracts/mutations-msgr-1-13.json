@@ -1,0 +1,317 @@
+{
+  "about": "Deliberate edits of contracts/msgr-1-13-server.yaml replayed by scripts/contract-receipts-1-13.mjs. Each `from` must occur exactly once in the proposal. `name` is the contract the edit targets; `consumers` are the fixtures the gate must name as broken (exit 1). None of these schemas asserts an enum, so there is no enum boundary to exercise. Every name gets a required-field removal and a wire-name mismatch. Every consumer fixture asserts nullable: false and optional: false on at least one field of every name, so every name also gets a nullable-boundary and an optional-boundary flip of such a field, each a breaking change naming the consumers that assert it.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (msgr-server-profile-put-request-v1 drops aboutCiphertext)",
+      "name": "msgr-server-profile-put-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "    - nameCiphertext\n    - aboutCiphertext\n    - avatarKey\n",
+      "to": "    - nameCiphertext\n    - avatarKey\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-profile-put-request-v1 avatarKey serialized as avatar_key)",
+      "name": "msgr-server-profile-put-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      avatarKey:\n        name: avatarKey\n        nullable: false\n        optional: true\n",
+      "to": "      avatarKey:\n        name: avatar_key\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-profile-put-request-v1 nameCiphertext nullable: true)",
+      "name": "msgr-server-profile-put-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "    - avatarKey\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: false\n",
+      "to": "    - avatarKey\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-profile-put-request-v1 aboutCiphertext optional: true)",
+      "name": "msgr-server-profile-put-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      aboutCiphertext:\n        name: aboutCiphertext\n        nullable: false\n        optional: false\n      avatarKey:\n",
+      "to": "      aboutCiphertext:\n        name: aboutCiphertext\n        nullable: false\n        optional: true\n      avatarKey:\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-profile-get-response-v1 drops updatedAt, the legacy-record divergence)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 1,
+      "consumers": ["MSGR-2.15-IOS"],
+      "from": "    - identityKey\n    - updatedAt\n",
+      "to": "    - identityKey\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-profile-get-response-v1 avatarUrl serialized as avatar_url)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      avatarUrl:\n        name: avatarUrl\n",
+      "to": "      avatarUrl:\n        name: avatar_url\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-profile-get-response-v1 identityKey nullable: true)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      identityKey:\n        name: identityKey\n        nullable: false\n",
+      "to": "      identityKey:\n        name: identityKey\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-profile-get-response-v1 updatedAt optional: true)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 1,
+      "consumers": ["MSGR-2.15-IOS"],
+      "from": "      updatedAt:\n        name: updatedAt\n        nullable: false\n        optional: false\n",
+      "to": "      updatedAt:\n        name: updatedAt\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-avatar-upload-url-request-v1 drops contentLength)",
+      "name": "msgr-server-avatar-upload-url-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "    - contentLength\n",
+      "to": "    - contentBytes\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-avatar-upload-url-request-v1 contentLength serialized as content_length)",
+      "name": "msgr-server-avatar-upload-url-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      contentLength:\n        name: contentLength\n",
+      "to": "      contentLength:\n        name: content_length\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-avatar-upload-url-request-v1 contentLength nullable: true)",
+      "name": "msgr-server-avatar-upload-url-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: contentLength\n        nullable: false\n",
+      "to": "        name: contentLength\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-avatar-upload-url-request-v1 contentLength optional: true)",
+      "name": "msgr-server-avatar-upload-url-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: contentLength\n        nullable: false\n        optional: false\n",
+      "to": "        name: contentLength\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-avatar-upload-url-response-v1 drops uploadUrl)",
+      "name": "msgr-server-avatar-upload-url-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "    - uploadUrl\n",
+      "to": ""
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-avatar-upload-url-response-v1 nested uploadHeaders.content-length serialized as content_length)",
+      "name": "msgr-server-avatar-upload-url-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "      uploadHeaders.content-length:\n        name: content-length\n",
+      "to": "      uploadHeaders.content-length:\n        name: content_length\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-avatar-upload-url-response-v1 uploadUrl nullable: true)",
+      "name": "msgr-server-avatar-upload-url-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: uploadUrl\n        nullable: false\n",
+      "to": "        name: uploadUrl\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-avatar-upload-url-response-v1 nested uploadHeaders.content-length optional: true)",
+      "name": "msgr-server-avatar-upload-url-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: content-length\n        nullable: false\n        optional: false\n",
+      "to": "        name: content-length\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-avatar-blob-put-v1 drops content-length)",
+      "name": "msgr-server-avatar-blob-put-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "    - content-length\n",
+      "to": "    - content-range\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-avatar-blob-put-v1 Content-Length sent as X-Content-Length)",
+      "name": "msgr-server-avatar-blob-put-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: Content-Length\n",
+      "to": "        name: X-Content-Length\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-avatar-blob-put-v1 Content-Length nullable: true)",
+      "name": "msgr-server-avatar-blob-put-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: Content-Length\n        nullable: false\n",
+      "to": "        name: Content-Length\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-avatar-blob-put-v1 Content-Length optional: true)",
+      "name": "msgr-server-avatar-blob-put-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "from": "        name: Content-Length\n        nullable: false\n        optional: false\n",
+      "to": "        name: Content-Length\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-discovery-pepper-response-v1 drops pepper)",
+      "name": "msgr-server-discovery-pepper-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "    - pepper\n",
+      "to": "    - pepperBase64\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-discovery-pepper-response-v1 pepper serialized as pepper_b64)",
+      "name": "msgr-server-discovery-pepper-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "      pepper:\n        name: pepper\n",
+      "to": "      pepper:\n        name: pepper_b64\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-discovery-pepper-response-v1 pepper nullable: true)",
+      "name": "msgr-server-discovery-pepper-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: pepper\n        nullable: false\n",
+      "to": "        name: pepper\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-discovery-pepper-response-v1 pepper optional: true)",
+      "name": "msgr-server-discovery-pepper-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: pepper\n        nullable: false\n        optional: false\n",
+      "to": "        name: pepper\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-discovery-numbers-request-v1 drops hashes)",
+      "name": "msgr-server-discovery-numbers-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "    - hashes\n",
+      "to": "    - numberHashes\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-discovery-numbers-request-v1 hashes serialized as number_hashes)",
+      "name": "msgr-server-discovery-numbers-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "      hashes:\n        name: hashes\n",
+      "to": "      hashes:\n        name: number_hashes\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-discovery-numbers-request-v1 hashes nullable: true)",
+      "name": "msgr-server-discovery-numbers-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: hashes\n        nullable: false\n",
+      "to": "        name: hashes\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-discovery-numbers-request-v1 hashes optional: true)",
+      "name": "msgr-server-discovery-numbers-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: hashes\n        nullable: false\n        optional: false\n",
+      "to": "        name: hashes\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-discovery-numbers-response-v1 drops matches)",
+      "name": "msgr-server-discovery-numbers-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "    - matches\n",
+      "to": "    - results\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-discovery-numbers-response-v1 nested matches.numberHash serialized as number_hash)",
+      "name": "msgr-server-discovery-numbers-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "      matches.numberHash:\n        name: numberHash\n",
+      "to": "      matches.numberHash:\n        name: number_hash\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-discovery-numbers-response-v1 matches nullable: true)",
+      "name": "msgr-server-discovery-numbers-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: matches\n        nullable: false\n",
+      "to": "        name: matches\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-discovery-numbers-response-v1 matches optional: true)",
+      "name": "msgr-server-discovery-numbers-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: matches\n        nullable: false\n        optional: false\n",
+      "to": "        name: matches\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-discovery-numbers-response-v1 nested matches.aci nullable: true)",
+      "name": "msgr-server-discovery-numbers-response-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "      matches.aci:\n        name: aci\n        nullable: false\n",
+      "to": "      matches.aci:\n        name: aci\n        nullable: true\n"
+    },
+    {
+      "scenario": "required-field removal (msgr-server-discoverability-request-v1 drops byNumber)",
+      "name": "msgr-server-discoverability-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "    - byNumber\n",
+      "to": "    - discoverable\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-discoverability-request-v1 byNumber serialized as by_number)",
+      "name": "msgr-server-discoverability-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "      byNumber:\n        name: byNumber\n",
+      "to": "      byNumber:\n        name: by_number\n"
+    },
+    {
+      "scenario": "nullable boundary (msgr-server-discoverability-request-v1 byNumber nullable: true)",
+      "name": "msgr-server-discoverability-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: byNumber\n        nullable: false\n",
+      "to": "        name: byNumber\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (msgr-server-discoverability-request-v1 byNumber optional: true)",
+      "name": "msgr-server-discoverability-request-v1",
+      "expectedExit": 1,
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS"],
+      "from": "        name: byNumber\n        nullable: false\n        optional: false\n",
+      "to": "        name: byNumber\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (msgr-server-profile-get-response-v1 drops its updatedAt wire entry)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 2,
+      "consumers": [],
+      "from": "      updatedAt:\n        name: updatedAt\n        nullable: false\n        optional: false\n",
+      "to": ""
+    },
+    {
+      "scenario": "unverifiable wire assertion (msgr-server-discovery-pepper-response-v1 drops its pepper wire entry)",
+      "name": "msgr-server-discovery-pepper-response-v1",
+      "expectedExit": 2,
+      "consumers": [],
+      "from": "      pepper:\n        name: pepper\n        nullable: false\n        optional: false\n",
+      "to": ""
+    }
+  ]
+}

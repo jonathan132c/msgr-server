@@ -5,7 +5,7 @@ Usage: python3 resolve_pair.py <gantry engine dir> <isolated instance dir> <prod
 Prints JSON {name: {"consumers": [{"key", "requires"}], "producers": [{"key", "type", "spec"}]}} from
 Lane.consumers_of and Lane.producers_of over the isolated store, so a receipt states which consumer records
 contract_gate.py had to check and which producer spec the lane parsed. Read-only: it never writes the store.
-Used only by scripts/contract-receipts.mjs.
+Used only by scripts/contract-receipts.mjs (MSGR-1.10) and scripts/contract-receipts-lib.mjs (MSGR-1.13).
 """
 import json
 import sys
