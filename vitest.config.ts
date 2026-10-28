@@ -7,6 +7,7 @@ import { defineConfig } from 'vitest/config'
 // delivery lanes run their gates at once.
 export default defineConfig({
   test: {
+    bail: 1,
     coverage: {
       provider: 'v8',
       thresholds: coverageBaseline.floors,
