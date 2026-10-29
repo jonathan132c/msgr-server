@@ -21,6 +21,7 @@ import type { SubscriptionProvider } from '../backups/subscriptions.js'
 import { registerCallingRoutes } from '../calling/routes.js'
 import { TurnCredentialIssuer } from '../calling/turn.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
+import { installCompatGate } from '../compat/policy.js'
 import { configDigest } from '../config.js'
 import type { Config } from '../config.js'
 import { ConnectionRegistry, installWebsocketDelivery } from '../delivery/websocket.js'
@@ -383,6 +384,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       verifier: accounts,
       connections,
       provisioning,
+      compat: config.compat,
       rateLimitPerMin: config.rateLimitPerMin,
       trustedProxyHops: TRUSTED_PROXY_HOPS,
       ...(now === undefined ? {} : { now }),
@@ -448,10 +450,11 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
     // One encapsulated scope holds every device-authenticated route, so a route a
     // later ticket registers in it inherits the same hooks in the same order:
     // per-IP limit (onRequest: before any Argon2id work, so password guessing is
-    // throttled too) -> device auth -> per-account limit (needs request.device).
+    // throttled too) -> device auth -> compat gate (MSGR-1.11) -> per-account limit.
     void app.register(async (scope) => {
       scope.addHook('onRequest', limits.perIp)
       installDeviceAuth(scope, accounts)
+      installCompatGate(scope, config.compat)
       scope.addHook('preHandler', limits.perAccount)
       registerAccountRoutes(scope, { accounts, connections, objects })
       registerPushRoutes(scope, { tokens: pushTokens })

@@ -54,9 +54,10 @@ export type RawHandshake =
   | { kind: 'refused', status: number, body: string }
   | { kind: 'error', error: Error }
 
-/** Open a socket on path and resolve with how the handshake ended. */
-export function connectRaw(port: number, path: string, authorization?: string): Promise<RawHandshake> {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, authorization === undefined ? {} : { headers: { authorization } })
+/** Open a socket on path (with any extra upgrade headers, e.g. MSGR-1.11's x-msgr-protocol) and resolve with how the handshake ended. */
+export function connectRaw(port: number, path: string, authorization?: string, headers: Readonly<Record<string, string>> = {}): Promise<RawHandshake> {
+  const all = authorization === undefined ? { ...headers } : { ...headers, authorization }
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers: all })
   // Built before 'open' so no frame sent right after the handshake is missed.
   const client = new RawClient(socket)
   return within(`handshake on ${path}`, 5000, new Promise<RawHandshake>((resolve) => {

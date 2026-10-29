@@ -1,0 +1,62 @@
+{
+  "about": "Deliberate edits replayed by scripts/contract-receipts-1-11.mjs (MSGR-1.11-SERVER). Without `target` the edit applies to the candidate producer proposal contracts/msgr-1-11-server.yaml; with `target` it applies to that consumer's expectation fixture in the isolated store, the producer unchanged. Each `from` must occur exactly once in its text. `breaking` is the exact breaking_consumers the gate must name for an exit-1 run.",
+  "mutations": [
+    {
+      "scenario": "required-field removal (compat.acceptedMax)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "    - compat.acceptedMax\n",
+      "to": ""
+    },
+    {
+      "scenario": "wire-name mismatch (acceptedMin serialized as acceptedMinimum)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "        name: acceptedMin\n",
+      "to": "        name: acceptedMinimum\n"
+    },
+    {
+      "scenario": "enum boundary (error.code spelled protocol_incompatible: case-sensitive)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "        - PROTOCOL_INCOMPATIBLE\n",
+      "to": "        - protocol_incompatible\n"
+    },
+    {
+      "scenario": "nullable boundary (acceptedMax nullable: true)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "        name: acceptedMax\n        nullable: false\n",
+      "to": "        name: acceptedMax\n        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (acceptedMin optional: true)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "        name: acceptedMin\n        nullable: false\n        optional: false\n",
+      "to": "        name: acceptedMin\n        nullable: false\n        optional: true\n"
+    },
+    {
+      "scenario": "optional boundary (updateUrl optional: true: the producer may omit it)",
+      "expectedExit": 1,
+      "breaking": ["MSGR-12.12-DESKTOP", "MSGR-16.13-DESKTOP"],
+      "from": "        name: updateUrl\n        nullable: true\n        optional: false\n",
+      "to": "        name: updateUrl\n        nullable: true\n        optional: true\n"
+    },
+    {
+      "scenario": "nullable boundary (updateUrl: a consumer that cannot decode the real null)",
+      "target": "MSGR-16.13-DESKTOP",
+      "expectedExit": 1,
+      "breaking": ["MSGR-16.13-DESKTOP"],
+      "from": "        name: updateUrl\n        nullable: true\n",
+      "to": "        name: updateUrl\n        nullable: false\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (producer drops its compat.updateUrl wire entry)",
+      "expectedExit": 2,
+      "breaking": [],
+      "from": "      compat.updateUrl:\n        name: updateUrl\n        nullable: true\n        optional: false\n",
+      "to": ""
+    }
+  ]
+}

@@ -9,6 +9,9 @@ import type { RawData } from 'ws'
 import { UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE, parseDeviceCredential } from '../auth/device-auth.js'
 import type { DeviceVerifier } from '../auth/device-auth.js'
 import { TokenBuckets } from '../auth/rate-limit.js'
+import { refusalFor } from '../compat/policy.js'
+import type { CompatRefusal } from '../compat/policy.js'
+import type { CompatConfig } from '../config.js'
 import type { DeleteResult, MessageStore } from '../messages/message-store.js'
 import type { MailboxNotifier } from '../messages/notifier.js'
 import type { DeliveryMetrics } from '../metrics/registry.js'
@@ -62,6 +65,8 @@ export interface WebsocketDeliveryDeps {
   readonly metrics: DeliveryMetrics
   /** Device auth for the upgrade request (an AccountStore in production). */
   readonly verifier: DeviceVerifier
+  /** The protocol compatibility policy (MSGR-1.11-SERVER: config.compat); the same decision the HTTP scope applies. */
+  readonly compat: CompatConfig
   /** Live sockets by device; shared with whoever needs "does this device have a socket" (MSGR-1.8 push wake). */
   readonly connections: ConnectionRegistry
   /** Per-IP upgrade budget per minute (config.rateLimitPerMin). */
@@ -393,11 +398,17 @@ function upgradeClientIp(request: IncomingMessage, trustedProxyHops: number): st
  * {error: {code, message, requestId}} envelope the HTTP routes use, then close.
  */
 function refuse(socket: Duplex, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
+  respond(socket, { status, body: { error: { code, message, requestId: randomUUID() } } }, headers)
+}
+
+/** Write one complete raw HTTP response (e.g. MSGR-1.11's compatibility refusal) and close the socket. */
+function respond(socket: Duplex, refusal: CompatRefusal, headers: Record<string, string> = {}): void {
   if (!socket.writable) {
     socket.destroy()
     return
   }
-  const body = JSON.stringify({ error: { code, message, requestId: randomUUID() } })
+  const status = refusal.status
+  const body = JSON.stringify(refusal.body)
   const lines = [
     `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ''}`,
     'Connection: close',
@@ -459,6 +470,12 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
     const check = await deps.verifier.verifyDevice(credential.aci, credential.deviceId, credential.password)
     if (check.kind !== 'ok') return refuse(socket, 401, UNAUTHORIZED_CODE, UNAUTHORIZED_MESSAGE)
     await deps.verifier.touchLastSeen(credential.aci, credential.deviceId)
+    // MSGR-1.11-SERVER: after auth like the HTTP scope's gate, and before the upgrade, so nothing drains.
+    const incompatible = refusalFor(request.headers, deps.compat, randomUUID())
+    if (incompatible !== undefined) {
+      log.info({ deviceId: credential.deviceId, status: incompatible.status }, 'websocket refused by the compatibility policy')
+      return respond(socket, incompatible)
+    }
     if (closing) return refuse(socket, 503, 'UNAVAILABLE', 'server is shutting down')
     if (socket.destroyed) return
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -490,6 +507,7 @@ export function installWebsocketDelivery(app: FastifyInstance, deps: WebsocketDe
 
     if (provisioning !== undefined) {
       // After the per-IP take, so a refused flood is still throttled per IP (ticket MSGR-11.4-SERVER).
+      // No compatibility gate (MSGR-1.11): it is unauthenticated and relays one linking envelope, never mail.
       if (!provisioning.hasCapacity()) return refuse(socket, 503, 'UNAVAILABLE', 'too many devices are waiting to be provisioned')
       return provisioning.accept(request, socket, head)
     }

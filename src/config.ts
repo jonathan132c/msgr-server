@@ -99,6 +99,33 @@ export interface TurnConfig {
 /** The OAuth token endpoint a service-account JSON without token_uri uses. */
 export const GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
+/** MSGR_COMPAT_MIN_PROTOCOL when unset (ticket MSGR-1.11-SERVER: protocol 1 is what every shipped client speaks). */
+export const DEFAULT_COMPAT_MIN_PROTOCOL = 1
+
+/** MSGR_COMPAT_MAX_PROTOCOL when unset (ticket MSGR-1.11-SERVER: the server implements protocol 1 only). */
+export const DEFAULT_COMPAT_MAX_PROTOCOL = 1
+
+/** Highest protocol version a policy bound or a client header may name (src/compat/policy.ts: at most 4 digits). */
+export const MAX_COMPAT_PROTOCOL = 9999
+
+/**
+ * The messaging protocol compatibility policy (MSGR-1.11-SERVER), always
+ * present: every device-authenticated route and the delivery socket refuse a
+ * client whose declared protocol falls outside [minProtocol, maxProtocol].
+ */
+export interface CompatConfig {
+  /** MSGR_COMPAT_MIN_PROTOCOL: oldest protocol still served; DEFAULT_COMPAT_MIN_PROTOCOL when unset. */
+  readonly minProtocol: number
+  /** MSGR_COMPAT_MAX_PROTOCOL: newest protocol this server implements; DEFAULT_COMPAT_MAX_PROTOCOL when unset. */
+  readonly maxProtocol: number
+  /**
+   * MSGR_COMPAT_UPDATE_URL: the https update destination an incompatible client
+   * is pointed at, or null when unset. Operator config only — never taken from a
+   * request — and the desktop updater still checks it against its own pin.
+   */
+  readonly updateUrl: string | null
+}
+
 /** The typed configuration contract, parsed once at boot. */
 export interface Config {
   /** PORT: listen port; 8080 when unset (the only defaulted key). */
@@ -153,6 +180,8 @@ export interface Config {
   readonly objectStore?: ObjectStoreConfig
   /** TURN_*: present when any TURN_* key is set (then both are required); absent means GET /v1/calling/turn answers 503. */
   readonly turn?: TurnConfig
+  /** MSGR_COMPAT_*: the protocol compatibility policy (MSGR-1.11-SERVER); defaults to [1, 1] with no update URL. */
+  readonly compat: CompatConfig
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -175,6 +204,9 @@ export const DEFAULT_DISCOVERY_HASHES_PER_DAY = 20_000
 /** Every MSGR_* env key the server knows; any other MSGR_* key is a typo or a stale deploy and fails boot. */
 export const KNOWN_MSGR_KEYS: readonly string[] = [
   'MSGR_BUILD_SHA',
+  'MSGR_COMPAT_MAX_PROTOCOL',
+  'MSGR_COMPAT_MIN_PROTOCOL',
+  'MSGR_COMPAT_UPDATE_URL',
   'MSGR_DESTINATION_SEAL_SECRET',
   'MSGR_METRICS_ALLOW_CIDRS',
   'MSGR_TEST_DATABASE_URL',
@@ -404,6 +436,43 @@ function turnConfig(env: NodeJS.ProcessEnv): TurnConfig | undefined {
   return { secret, uris }
 }
 
+/**
+ * The protocol compatibility policy (MSGR-1.11-SERVER). Both bounds default
+ * when unset or empty (compose passes `${KEY:-}`); a malformed bound, an
+ * inverted range or an update URL that is not a plain https URL fails boot, so
+ * a typo can never widen what the server accepts or point clients somewhere
+ * unexpected. The messages never echo the update URL.
+ */
+function compatConfig(env: NodeJS.ProcessEnv): CompatConfig {
+  const minProtocol = positiveIntOr(env, 'MSGR_COMPAT_MIN_PROTOCOL', DEFAULT_COMPAT_MIN_PROTOCOL)
+  const maxProtocol = positiveIntOr(env, 'MSGR_COMPAT_MAX_PROTOCOL', DEFAULT_COMPAT_MAX_PROTOCOL)
+  if (maxProtocol > MAX_COMPAT_PROTOCOL) {
+    throw new ConfigError('MSGR_COMPAT_MAX_PROTOCOL', `must be at most ${MAX_COMPAT_PROTOCOL}`)
+  }
+  if (minProtocol > maxProtocol) {
+    throw new ConfigError('MSGR_COMPAT_MIN_PROTOCOL', 'must not exceed MSGR_COMPAT_MAX_PROTOCOL')
+  }
+  const raw = env['MSGR_COMPAT_UPDATE_URL']
+  if (raw === undefined || raw.trim() === '') return { minProtocol, maxProtocol, updateUrl: null }
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be an absolute https URL')
+  }
+  // https only, and no userinfo: the URL is handed to every refused client verbatim.
+  // WHATWG parsing is lenient (a backslash reads as a slash, `https:host` gains its
+  // slashes), so the raw value must equal its canonical form: the string clients
+  // receive is then exactly the URL these checks inspected, whatever parser reads it.
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be an absolute https URL without credentials')
+  }
+  if (raw !== url.href) {
+    throw new ConfigError('MSGR_COMPAT_UPDATE_URL', 'must be written in canonical URL form (as the WHATWG URL parser serializes it)')
+  }
+  return { minProtocol, maxProtocol, updateUrl: raw }
+}
+
 function jsonString(record: Record<string, unknown>, field: string): string | undefined {
   const value = record[field]
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
@@ -448,7 +517,8 @@ function fcmConfig(env: NodeJS.ProcessEnv): FcmConfig | undefined {
  * DISCOVERY_HASHES_PER_DAY (20,000), each its ticket's stated default. A
  * malformed value for any of them still fails boot.
  * The optional MSGR_METRICS_ALLOW_CIDRS is the empty allow list when unset,
- * which keeps /metrics closed.
+ * which keeps /metrics closed. The MSGR_COMPAT_* policy (MSGR-1.11-SERVER)
+ * defaults to protocols [1, 1] with no update URL.
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // Unknown MSGR_* keys first, so a typo'd key is reported even when other keys are fine.
@@ -516,6 +586,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ...optional('objectStore', objectStoreConfig(env)),
     // Optional like the object store: without it GET /v1/calling/turn answers 503.
     ...optional('turn', turnConfig(env)),
+    compat: compatConfig(env),
     buildSha,
   }
 }
@@ -555,6 +626,10 @@ export function configDigest(config: Config): string {
     DISCOVERY_HASHES_PER_DAY: config.discoveryHashesPerDay,
     DISCOVERY_LOOKUPS_PER_MIN: config.discoveryLookupsPerMin,
     MSGR_BUILD_SHA: config.buildSha,
+    // MSGR-1.11-SERVER: which protocols a deploy serves is exactly what an operator wants to compare.
+    MSGR_COMPAT_MAX_PROTOCOL: config.compat.maxProtocol,
+    MSGR_COMPAT_MIN_PROTOCOL: config.compat.minProtocol,
+    MSGR_COMPAT_UPDATE_URL: config.compat.updateUrl,
     MSGR_METRICS_ALLOW_CIDRS: config.metricsAllowCidrs,
     PORT: config.port,
     PUBLIC_BASE_URL: config.publicBaseUrl,

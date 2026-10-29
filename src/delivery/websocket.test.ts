@@ -337,6 +337,7 @@ describe('websocket delivery loop against a fake mailbox (no database)', () => {
       mailbox,
       metrics,
       connections,
+      compat: { minProtocol: 1, maxProtocol: 1, updateUrl: null },
       verifier: {
         verifyDevice: async (_aci, _deviceId, password) => {
           await beforeVerify?.()

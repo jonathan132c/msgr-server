@@ -1,0 +1,107 @@
+# MSGR-1.11-SERVER proposal: the authenticated messaging protocol compatibility signal
+# (msgr-protocol-compatibility-v1), consumed by MSGR-12.12-DESKTOP (delivery/outbox) and
+# MSGR-16.13-DESKTOP (protocol-incompatible stop + update prompt).
+#
+# Every wire fact below comes from the production encoder/decoder in src/compat/policy.ts:
+#   - Request (client -> server), on every device-authenticated HTTP route and on the
+#     WS /v1/websocket (and /websocket) upgrade request, beside the Basic device credential:
+#       x-msgr-protocol: the client's protocol version, canonical decimal 0..9999
+#         (PROTOCOL_PATTERN, policy.ts). OPTIONAL: absent means legacy protocol 1
+#         (LEGACY_PROTOCOL_VERSION), what every shipped iOS/Android client speaks; it is judged
+#         against the same bounds, so dropping it is no way around a raised floor.
+#       x-msgr-client: optional client/OS/version metadata, at most 64 characters of
+#         space-separated [A-Za-z0-9._/+-] tokens (CLIENT_PATTERN). Validated, never logged,
+#         never part of the decision.
+#   - Incompatibility result (decideCompatibility -> compatRefusal, policy.ts): HTTP status 426
+#     with body {error: {code, message, requestId}, compat: {acceptedMin, acceptedMax, updateUrl}}.
+#     error.code is exactly PROTOCOL_INCOMPATIBLE (case-sensitive). acceptedMin/acceptedMax are
+#     integers, always present, never null. updateUrl is always present and null when no update
+#     destination is configured.
+#   - Malformed x-msgr-protocol / x-msgr-client (repeated, non-canonical, oversized): 400
+#     VALIDATION_FAILED naming the header, never echoing its value. Not part of the fields below.
+#
+# Fields are JSON paths into the 426 body plus the two request header names. Each `name` is the
+# serialized key (the header name, or the last path segment of the body key).
+#
+# The `mock` checker compares only field names and the wire name/nullable/optional/enum facts.
+# It does NOT prove the status code, the order of checks, authentication, downgrade refusal,
+# the legacy rule, or where updateUrl comes from. Production-path tests pin those instead:
+#   - Status 426 and the exact bodies, byte for byte, against the retained vectors
+#     src/compat/compat-vectors.json: src/compat/policy.test.ts (encoder), src/compat/http-gate.test.ts
+#     (PUT /v1/messages/:aci, GET /v1/messages, DELETE /v1/messages/:guid, PUT /v1/groups/:id/messages
+#     through the production buildApp) and src/compat/websocket-compat.test.ts (the socket upgrade).
+#   - Authentication first: a missing or wrong credential gets the one fixed 401 whatever
+#     x-msgr-protocol says, so the policy is no oracle (same tests).
+#   - Refusal before delivery/submission: a refused request touches no mailbox store (the HTTP tests'
+#     pool records any store access; the socket test's mailbox records any read), and with a database
+#     src/compat/compat-db.test.ts proves a supported version exchanges ciphertext over send/pull/ack
+#     and the socket while an incompatible one stores and drains nothing.
+#   - Policy bounds come from loadConfig only (MSGR_COMPAT_MIN_PROTOCOL / MSGR_COMPAT_MAX_PROTOCOL,
+#     default [1, 1]; an inverted or malformed range fails boot): src/compat/compat-config.test.ts.
+#   - updateUrl is MSGR_COMPAT_UPDATE_URL (https, no credentials, else boot fails) or null, never a
+#     request value: forged request headers are ignored (policy.test.ts, http-gate.test.ts). The
+#     desktop updater must still verify any offered destination against its own pinned updater
+#     trust policy; the server neither knows nor replaces that pin.
+#
+# Scope: every device-authenticated HTTP route sits behind the same gate (one preHandler in the
+# authenticated scope, after device auth). The unauthenticated root-app routes (registration,
+# PUT /v1/devices/link, username-link resolve, backups) and the unauthenticated provisioning socket
+# are deliberately NOT gated: they carry no mail; the socket exemption is pinned by
+# src/compat/websocket-compat.test.ts.
+#
+# Gate receipts: scripts/contract-receipts-1-11.mjs runs contract_gate.py on an isolated store copy
+# against the expectation fixtures test/contracts/msgr-12-12-desktop.expectation.yaml and
+# test/contracts/msgr-16-13-desktop.expectation.yaml and the mutations in
+# test/contracts/mutations-1-11.json, retained as test/contracts/receipts-1-11.json and pinned to this
+# file's bytes by src/compat/compat-contract.test.ts. The fixtures are never published. This is a new
+# name, so there are no previously published facts to re-carry.
+key: MSGR-1.11-SERVER
+exposes:
+- name: msgr-protocol-compatibility-v1
+  type: mock
+  spec:
+    fields:
+    - x-msgr-protocol
+    - x-msgr-client
+    - error.code
+    - error.message
+    - error.requestId
+    - compat.acceptedMin
+    - compat.acceptedMax
+    - compat.updateUrl
+    wire:
+      x-msgr-protocol:
+        name: x-msgr-protocol
+        nullable: false
+        optional: true
+      x-msgr-client:
+        name: x-msgr-client
+        nullable: false
+        optional: true
+      error.code:
+        name: code
+        nullable: false
+        optional: false
+        enum:
+        - PROTOCOL_INCOMPATIBLE
+      error.message:
+        name: message
+        nullable: false
+        optional: false
+      error.requestId:
+        name: requestId
+        nullable: false
+        optional: false
+      compat.acceptedMin:
+        name: acceptedMin
+        nullable: false
+        optional: false
+      compat.acceptedMax:
+        name: acceptedMax
+        nullable: false
+        optional: false
+      compat.updateUrl:
+        name: updateUrl
+        nullable: true
+        optional: false
+dependsOn: []
