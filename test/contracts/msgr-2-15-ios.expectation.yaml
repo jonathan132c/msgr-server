@@ -1,0 +1,107 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-2.15-IOS (iOS shares and displays
+# profile pictures) is the pending consumer of five MSGR-1.13-SERVER names. Its blackboard assignment
+# is "dependsOn msgr-server-profile-put-request-v1, msgr-server-profile-get-response-v1,
+# msgr-server-avatar-upload-url-request-v1, msgr-server-avatar-upload-url-response-v1,
+# msgr-server-avatar-blob-put-v1, profile-cipher-v1, content-profile-key". It must "consume the server
+# actual updatedAt version and optional avatarUrl". The requirements below are the server's published
+# facts for those five names: updatedAt is required, and avatarUrl is optional. They are not the legacy
+# MSGR-2.9-IOS record's shape. profile-cipher-v1 and content-profile-key are client-owned and outside
+# this server proposal, so they are left out here.
+#
+# MSGR-2.15-IOS has no implementation or contract record yet. scripts/contract-receipts-1-13.mjs puts this
+# record only in an ISOLATED copy of the MSGR contract store. There, contract_gate.py checks the
+# candidate producer proposal contracts/msgr-1-13-server.yaml against it. The fixture is never
+# published. It proves expected compatibility only, never live consumer registration.
+key: MSGR-2.15-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-profile-put-request-v1
+  requires:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - avatarKey
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: true
+- name: msgr-server-profile-get-response-v1
+  requires:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - identityKey
+    - updatedAt
+    - avatarUrl
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      identityKey:
+        name: identityKey
+        nullable: false
+        optional: false
+      updatedAt:
+        name: updatedAt
+        nullable: false
+        optional: false
+      avatarUrl:
+        name: avatarUrl
+        nullable: false
+        optional: true
+- name: msgr-server-avatar-upload-url-request-v1
+  requires:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-upload-url-response-v1
+  requires:
+    fields:
+    - avatarKey
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: false
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-blob-put-v1
+  requires:
+    fields:
+    - content-length
+    wire:
+      content-length:
+        name: Content-Length
+        nullable: false
+        optional: false

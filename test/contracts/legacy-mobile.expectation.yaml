@@ -1,0 +1,147 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. These are the expectations of the
+# shipped mobile clients, as their legacy records state them in the MSGR store (msgr-2-8-android.yaml
+# and msgr-2-9-ios.yaml; neither is edited). They are re-pointed at the server-owned names, so the
+# candidate is checked against what already-supported clients send and decode. The receipts record
+# the sha256 of both source records.
+#
+# Transcription rule, per legacy name: every fact either record states. Where MSGR-2.9-IOS has a
+# dependsOn entry (a real consumer statement), that entry wins a disagreement. There is one
+# disagreement: MSGR-2.8-ANDROID marks profile-get-response identityKey `optional: true`, and
+# MSGR-2.9-IOS states no optional flag, so identityKey has no optional fact here. Nested keys
+# (uploadHeaders.content-length, matches.numberHash, matches.aci) come from MSGR-2.8-ANDROID, the only
+# record that states them. Neither legacy record knows updatedAt.
+#
+# This is the only consumer evidence for the four discovery names: no pending ticket is bound to
+# them. scripts/contract-receipts-1-13.mjs puts this record only in an ISOLATED copy of the store. It is
+# never published, and it proves expected compatibility only, never live consumer registration.
+key: LEGACY-MSGR-2.8-ANDROID-2.9-IOS
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-profile-put-request-v1
+  requires:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - avatarKey
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: true
+- name: msgr-server-profile-get-response-v1
+  requires:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - identityKey
+    - avatarUrl
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      identityKey:
+        name: identityKey
+        nullable: false
+      avatarUrl:
+        name: avatarUrl
+        nullable: false
+        optional: true
+- name: msgr-server-avatar-upload-url-request-v1
+  requires:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-upload-url-response-v1
+  requires:
+    fields:
+    - avatarKey
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: false
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-blob-put-v1
+  requires:
+    fields:
+    - content-length
+    wire:
+      content-length:
+        name: Content-Length
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-pepper-response-v1
+  requires:
+    fields:
+    - pepper
+    wire:
+      pepper:
+        name: pepper
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-numbers-request-v1
+  requires:
+    fields:
+    - hashes
+    wire:
+      hashes:
+        name: hashes
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-numbers-response-v1
+  requires:
+    fields:
+    - matches
+    wire:
+      matches:
+        name: matches
+        nullable: false
+        optional: false
+      matches.numberHash:
+        name: numberHash
+        nullable: false
+        optional: false
+      matches.aci:
+        name: aci
+        nullable: false
+        optional: false
+- name: msgr-server-discoverability-request-v1
+  requires:
+    fields:
+    - byNumber
+    wire:
+      byNumber:
+        name: byNumber
+        nullable: false
+        optional: false

@@ -1,0 +1,227 @@
+# MSGR-1.13-SERVER proposal: the server-owned profile, avatar and contact-discovery wire contracts.
+#
+# Backfill of behavior that already shipped (MSGR-2.2-SERVER, MSGR-2.3-SERVER, MSGR-2.13-SERVER,
+# MSGR-11.48-SERVER). Source revision inspected: 626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7 (branch
+# ticket/msgr-1-13-server, off origin/main). Every wire fact below is transcribed from the production
+# fastify schemas, which run with additionalProperties: false and coerceTypes: false (src/server/app.ts).
+# src/profiles/profile-contract.test.ts and src/discovery/discovery-contract.test.ts derive the same
+# field/wire maps from the live route schemas and fail when this file and the code disagree.
+#
+# Per name: production source, method/path, statuses, auth. Every route sits behind device auth
+# (Basic <aci>.<deviceId>:<password>; anything else is one fixed 401) and the per-IP and per-account
+# rate limiters. Schema validation runs before auth, so a malformed body is a 400 VALIDATION_FAILED.
+#   msgr-server-profile-put-request-v1: src/profiles/routes.ts, PUT /v1/profile. 204 stored; 400 bad
+#     body, a ciphertext that is not canonical base64 of 1-4096 bytes, or an avatarKey that is not an
+#     unclaimed key issued to the caller; 404 no account. avatarKey absent removes the avatar.
+#   msgr-server-profile-get-response-v1: src/profiles/routes.ts, GET /v1/profile/:aci, 200 body. Any
+#     authenticated account may read any profile. 404 NOT_FOUND when the account has no profile; 503
+#     UNAVAILABLE when it has an avatar but no object store is configured. avatarUrl (a 10-minute
+#     signed GET) is present only when an avatar is set; the strict serializer drops every undeclared
+#     field. updatedAt is profiles.version: an opaque random token, fresh on every write and compared
+#     for equality only. It is not a timestamp (MSGR-11.48-SERVER).
+#   msgr-server-avatar-upload-url-request-v1: src/profiles/routes.ts, POST /v1/profile/avatar/upload-url
+#     body. contentLength is an integer 1..1048576 (a string is a 400; no coercion).
+#   msgr-server-avatar-upload-url-response-v1: the same route's 200 body. avatarKey is server-minted as
+#     avatars/<caller aci>/<22 base64url chars>; uploadHeaders carries exactly content-length, a decimal
+#     string equal to the request's contentLength. 429 RATE_LIMITED when the account holds too many
+#     unclaimed keys; 503 UNAVAILABLE with no object store; 404 no account.
+#   msgr-server-avatar-blob-put-v1: src/profiles/object-store.ts (S3ObjectStore.signedUploadUrl). The
+#     client's presigned S3 PUT of the encrypted avatar. Content-Length is inside the SigV4 signed
+#     headers, so any other body length is refused by the store. HTTP header names are
+#     case-insensitive: uploadHeaders spells it content-length; this record uses the canonical
+#     Content-Length, like the legacy records.
+#   msgr-server-discovery-pepper-response-v1: src/discovery/routes.ts, GET /v1/discovery/pepper, 200
+#     body. pepper is base64 of the HMAC key, at least 1 character, served with cache-control no-store.
+#   msgr-server-discovery-numbers-request-v1: src/discovery/routes.ts, POST /v1/discovery/numbers body.
+#     hashes is 1-1000 strings, each standard padded base64 of a 32-byte HMAC-SHA256 with a canonical
+#     last character. 429 when the per-minute lookup limit or the per-UTC-day hash budget is spent.
+#   msgr-server-discovery-numbers-response-v1: the same route's 200 body: matches is an array of
+#     {numberHash, aci}, numberHash echoing the hash the caller sent. Opted-out accounts never match.
+#   msgr-server-discoverability-request-v1: src/accounts/routes.ts, PUT /v1/accounts/discoverability
+#     body. byNumber is a JSON boolean; "false" or 0 is a 400, never a silent opt-in. 204 stored.
+#
+# What the `mock` checker does NOT prove: it compares field names and the name/nullable/optional wire
+# facts only. Value formats and lengths, base64 round-trips, the avatarKey pattern, SigV4 signing,
+# authentication, 404 versus 503, rate limits and concurrency are proven by production tests instead:
+#   src/profiles/profile-contract.test.ts, src/discovery/discovery-contract.test.ts (each field absent,
+#     null or renamed is a 400; exact 200 key sets with and without an avatar; 404 vs 503; the signed
+#     Content-Length), src/profiles/routes.test.ts (ciphertext caps and canonical base64, avatar
+#     ownership, 429 too-many-pending, updatedAt fresh per write: MSGR-2.13 AC2, MSGR-11.48),
+#   src/profiles/profile-store.test.ts (upserts under the account row lock, the avatar-claim race),
+#   src/profiles/object-store.test.ts (SigV4 against an independent signer, the 1 MiB cap),
+#   src/discovery/routes.test.ts (1000/1001 hashes, non-canonical hashes, per-minute vs per-day 429).
+#
+# Equivalence/difference map against the legacy mobile-owned records. Those records are left intact:
+# there is no atomic ownership-transfer protocol, so this ticket publishes new, versioned names.
+#   profile-put-request (MSGR-2.8-ANDROID, MSGR-2.9-IOS) = msgr-server-profile-put-request-v1. Equal.
+#   profile-get-response (MSGR-2.8-ANDROID exposes, MSGR-2.9-IOS dependsOn) ~ msgr-server-profile-get-response-v1.
+#     Differences: (1) both legacy records omit updatedAt, which the server always sends; a client
+#     that ignores it never sees an avatar-only change. (2) MSGR-2.8-ANDROID marks identityKey
+#     optional: true; the server always sends it. (3) MSGR-2.9-IOS requires avatarUrl without an
+#     optional flag; the server omits it when no avatar is set. The mock checker cannot see (3)
+#     because the iOS record does not assert `optional`, so it is reported here rather than hidden.
+#     The pending consumer MSGR-2.15-IOS must decode updatedAt and treat avatarUrl as optional (its
+#     own task says so). test/contracts/msgr-2-15-ios.expectation.yaml binds it to these facts.
+#   avatar-upload-url-request (both) = msgr-server-avatar-upload-url-request-v1. Equal.
+#   avatar-upload-url-response (MSGR-2.8-ANDROID exposes, MSGR-2.9-IOS dependsOn) = msgr-server-avatar-upload-url-response-v1.
+#     MSGR-2.9-IOS asserts only the top-level uploadHeaders; the server guarantees the nested
+#     content-length, as MSGR-2.8-ANDROID states.
+#   avatar-blob-put (both) = msgr-server-avatar-blob-put-v1. Equal.
+#   discovery-pepper-response, discovery-numbers-request, discoverability-request (both) = the
+#     msgr-server-*-v1 names. Equal.
+#   discovery-numbers-response ~ msgr-server-discovery-numbers-response-v1: MSGR-2.9-IOS asserts only
+#     matches; the server guarantees the nested numberHash and aci, as MSGR-2.8-ANDROID states.
+#   No pending consumer is bound to the four discovery names yet: the only consumer expectations are
+#     the legacy records', carried in test/contracts/legacy-mobile.expectation.yaml.
+#   content-profile-key, profile-cipher-v1 and content-document-attachment stay client-owned: the
+#     server only stores and serves the ciphertext, and nothing here describes or opens it.
+#
+# Gate receipts: scripts/contract-receipts-1-13.mjs runs contract_gate.py on an isolated store copy
+# against the two expectation fixtures and the mutations in test/contracts/mutations-msgr-1-13.json,
+# retained as test/contracts/receipts-msgr-1-13.json and pinned to this file's bytes by the two contract
+# tests above. The fixtures are never published.
+key: MSGR-1.13-SERVER
+exposes:
+- name: msgr-server-profile-put-request-v1
+  type: mock
+  spec:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - avatarKey
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: true
+- name: msgr-server-profile-get-response-v1
+  type: mock
+  spec:
+    fields:
+    - nameCiphertext
+    - aboutCiphertext
+    - identityKey
+    - updatedAt
+    - avatarUrl
+    wire:
+      nameCiphertext:
+        name: nameCiphertext
+        nullable: false
+        optional: false
+      aboutCiphertext:
+        name: aboutCiphertext
+        nullable: false
+        optional: false
+      identityKey:
+        name: identityKey
+        nullable: false
+        optional: false
+      updatedAt:
+        name: updatedAt
+        nullable: false
+        optional: false
+      avatarUrl:
+        name: avatarUrl
+        nullable: false
+        optional: true
+- name: msgr-server-avatar-upload-url-request-v1
+  type: mock
+  spec:
+    fields:
+    - contentLength
+    wire:
+      contentLength:
+        name: contentLength
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-upload-url-response-v1
+  type: mock
+  spec:
+    fields:
+    - avatarKey
+    - uploadUrl
+    - uploadHeaders
+    wire:
+      avatarKey:
+        name: avatarKey
+        nullable: false
+        optional: false
+      uploadUrl:
+        name: uploadUrl
+        nullable: false
+        optional: false
+      uploadHeaders:
+        name: uploadHeaders
+        nullable: false
+        optional: false
+      uploadHeaders.content-length:
+        name: content-length
+        nullable: false
+        optional: false
+- name: msgr-server-avatar-blob-put-v1
+  type: mock
+  spec:
+    fields:
+    - content-length
+    wire:
+      content-length:
+        name: Content-Length
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-pepper-response-v1
+  type: mock
+  spec:
+    fields:
+    - pepper
+    wire:
+      pepper:
+        name: pepper
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-numbers-request-v1
+  type: mock
+  spec:
+    fields:
+    - hashes
+    wire:
+      hashes:
+        name: hashes
+        nullable: false
+        optional: false
+- name: msgr-server-discovery-numbers-response-v1
+  type: mock
+  spec:
+    fields:
+    - matches
+    wire:
+      matches:
+        name: matches
+        nullable: false
+        optional: false
+      matches.numberHash:
+        name: numberHash
+        nullable: false
+        optional: false
+      matches.aci:
+        name: aci
+        nullable: false
+        optional: false
+- name: msgr-server-discoverability-request-v1
+  type: mock
+  spec:
+    fields:
+    - byNumber
+    wire:
+      byNumber:
+        name: byNumber
+        nullable: false
+        optional: false
+dependsOn: []

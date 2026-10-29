@@ -13,6 +13,12 @@ the code gives.
 | `GET /v1/discovery/pepper` | → `{pepper}`: base64 of the UTF-8 bytes of `NUMBER_HASH_PEPPER`, served with `cache-control: no-store`. |
 | `POST /v1/discovery/numbers` | `{hashes: [numberHash, ...]}` (1 to 1,000) → `{matches: [{numberHash, aci}]}` |
 
+These request and response shapes are published as the server-owned contracts
+`msgr-server-discoverability-request-v1`, `msgr-server-discovery-pepper-response-v1`,
+`msgr-server-discovery-numbers-request-v1` and `msgr-server-discovery-numbers-response-v1`
+in `contracts/msgr-1-13-server.yaml` (MSGR-1.13-SERVER), pinned to these route schemas
+by `src/discovery/discovery-contract.test.ts`.
+
 A `numberHash` is standard padded base64 (the wire contract's encoding for
 binary values) of HMAC-SHA256 over the E.164 string, keyed by the pepper —
 the same value stored in `accounts.number_hash` (`src/crypto/number-hash.ts`).

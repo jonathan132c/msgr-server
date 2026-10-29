@@ -32,6 +32,11 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     src/profiles/        encrypted profiles (MSGR-2.2-SERVER): ProfileStore, PUT /v1/profile, GET /v1/profile/:aci,
                          POST /v1/profile/avatar/upload-url, and the ObjectStore port (SigV4-presigning S3 store,
                          in-memory store for tests, a 503-answering store when OBJECT_STORE_* is unset)
+    contracts/           blackboard contract proposals: msgr-1-10-server.yaml (PUT /v1/keys) and msgr-1-13-server.yaml
+                         (server-owned profile/avatar/discovery names); their contract_gate.py receipts are regenerated
+                         by `npm run contract:receipts` / `npm run contract:receipts:1-13 -- --kit <gantry> --instance <MSGR board>`
+                         into test/contracts/ and pinned by src/keys/prekey-contract.test.ts and
+                         src/{profiles/profile,discovery/discovery}-contract.test.ts
     src/backups/         secure backups (MSGR-9.1-SERVER): BackupStore, the recovery-key-signed /v1/backups routes,
                          the request-signature check (libsignal XEdDSA), the subscription-provider port and the sweep
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
