@@ -79,7 +79,7 @@ export const readRepoFile = (path: string): string => readFileSync(new URL(`../.
 
 export const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
-/** Mirrors scripts/contract-receipts-lib.mjs mutate(): one exact, unique replacement. */
+/** Mirrors scripts/contract-receipts.mjs mutate() (re-exported by contract-receipts-lib.mjs): one exact, unique replacement. */
 export function mutate(text: string, from: string, to: string): string {
   const at = text.indexOf(from)
   if (at < 0 || text.indexOf(from, at + 1) >= 0) throw new Error(`mutation target not unique: ${JSON.stringify(from)}`)

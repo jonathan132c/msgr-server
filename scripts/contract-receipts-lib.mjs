@@ -9,44 +9,17 @@
 // run (a no-op, never evidence) and a --publish rehearsal on a second isolated copy, read back. The real
 // publication is the workflow's own Contracts step. The isolated copies live in a temporary directory
 // inside this checkout and are removed afterwards. No host path is retained.
-// scripts/contract-receipts.mjs (MSGR-1.10-SERVER) predates this engine and is left byte-identical:
-// test/contracts/receipts.json cannot be regenerated once MSGR-1.10-SERVER has a published record.
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+// scripts/contract-receipts.mjs (MSGR-1.10-SERVER) predates this engine and is left byte-identical
+// (test/contracts/receipts.json cannot be regenerated once MSGR-1.10-SERVER has a published record);
+// its exported helpers are imported here, as the other per-ticket receipt scripts do, so there is one copy.
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isolate, mutate, run, sha256, storeRecords } from './contract-receipts.mjs'
+
+export { mutate, sha256 }
 
 const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '')
-export const sha256 = (text) => createHash('sha256').update(text).digest('hex')
-
-/** Replaces `from` with `to`; refuses a mutation whose target is absent or not unique. */
-export function mutate(text, from, to) {
-  const at = text.indexOf(from)
-  if (at < 0 || text.indexOf(from, at + 1) >= 0) throw new Error(`mutation target not unique: ${JSON.stringify(from)}`)
-  return text.slice(0, at) + to + text.slice(at + from.length)
-}
-
-async function storeRecords(instance) {
-  const names = (await readdir(join(instance, 'contracts'))).filter((n) => n.endsWith('.yaml')).sort()
-  return Promise.all(names.map(async (file) => {
-    const text = await readFile(join(instance, 'contracts', file), 'utf8')
-    return { file: `contracts/${file}`, key: /^key: (\S+)$/m.exec(text)?.[1] ?? null, sha256: sha256(text) }
-  }))
-}
-/** A private copy of the instance (config, normalized stories/dependencies, the whole contract store) plus candidates. */
-async function isolate(instance, dir, candidates) {
-  for (const sub of ['impl', 'normalized']) await mkdir(join(dir, sub), { recursive: true })
-  for (const file of ['config.json', 'impl/config.json', 'normalized/stories.yaml', 'normalized/dependencies.yaml']) {
-    await copyFile(join(instance, file), join(dir, file))
-  }
-  await cp(join(instance, 'contracts'), join(dir, 'contracts'), { recursive: true })
-  for (const [file, text] of candidates) await writeFile(join(dir, 'contracts', file), text)
-}
-function run(command, args) {
-  const r = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 })
-  return { exit: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
-}
 const sorted = (list) => [...(list ?? [])].sort()
 const sameSet = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
 
