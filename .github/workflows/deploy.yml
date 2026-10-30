@@ -1,5 +1,11 @@
 # Nightly deployment of the latest main commit, only after its quality gate passes.
 # Host secrets remain in /opt/msgr-server/deploy/.env; .deploy holds backups and the success marker.
+#
+# The gate runs HERE, in this workflow. Hosted "Quality Gate (gantry)" runs are optional
+# (the delivery engine's local gate proves PRs when `requireGithubCi` is off and disables
+# that workflow), so a deploy that waits for one would wait forever. The `gate` job below
+# mirrors that workflow's build job step for step; src/deploy/nightly.test.ts pins the two
+# in step, so edit them together.
 name: Deploy
 
 on:
@@ -9,15 +15,61 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: deploy-production
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  gate:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: scratch
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres -d scratch" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Record the revision under test
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install
+        run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        env:
+          MSGR_TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/scratch
+        run: npm run test:coverage
+      - name: Build
+        run: npm run build
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
+      - name: Compose carries no literal secret
+        run: bash scripts/ci/compose-no-literal-secrets.sh deploy/compose.yml
+      - name: Image build
+        run: docker build -t msgr-server:ci .
+      - name: Coverage rejection proofs
+        run: npm run test:coverage-check
+      - name: Untested-source and threshold signal
+        run: npm run test:coverage-signal
+
+  deploy:
+    needs: gate
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -28,16 +80,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # The exact commit the gate job tested, even if main moved while it ran.
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
-      - name: Require green CI for this exact revision
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Deploy only the gated revision
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
-          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/claude-quality-gate.yml/runs?head_sha=$sha&event=push&per_page=1" --jq '.workflow_runs[0].conclusion')
-          test "$conclusion" = success || { echo '::error::Latest main quality gate is missing, pending or failed'; exit 1; }
+          test "$sha" = '${{ needs.gate.outputs.sha }}' || { echo '::error::Checked-out revision differs from the gated one'; exit 1; }
           echo "DEPLOY_SHA=$sha" >> "$GITHUB_ENV"
       - name: Validate deployment configuration
         run: |

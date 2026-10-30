@@ -3,7 +3,8 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readF
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { readRepoFile, repoPath } from '../testing/deploy-artifacts.js'
+import { parseYaml, readRepoFile, repoPath, yamlAt } from '../testing/deploy-artifacts.js'
+import type { YamlNode } from '../testing/deploy-artifacts.js'
 
 const SHA = 'a'.repeat(40)
 const dirs: string[] = []
@@ -167,17 +168,64 @@ describe.skipIf(process.getuid?.() === 0)('private deployment environment', () =
 
 describe('nightly workflow signal', () => {
   const workflow = readRepoFile('.github/workflows/deploy.yml')
-  it('runs nightly and manually on main, checking CI on the actual checked-out commit', () => {
+  const jobs = parseYaml(workflow).find((node) => node.key === 'jobs')?.children ?? []
+  const runs = (job: YamlNode | undefined) => (yamlAt(job?.children ?? [], 'steps')?.children ?? [])
+    .map((step) => yamlAt(step.children, 'run')?.value ?? '')
+    .filter((run) => run !== '')
+
+  it('runs nightly and manually on main, deploying only the exact commit its own gate job tested', () => {
     expect(workflow).toContain("cron: '37 9 * * *'")
     expect(workflow).toContain('workflow_dispatch: {}')
     expect(workflow).not.toMatch(/^  push:/m)
     expect(workflow).toContain("github.ref == 'refs/heads/main'")
+    // The hosted quality-gate workflow is optional (the engine's local gate may have disabled it), so
+    // waiting for one of its runs would never deploy again. The gate runs here instead.
+    expect(workflow).not.toContain('claude-quality-gate.yml/runs')
+    expect(yamlAt(jobs, 'deploy', 'needs')?.value).toBe('gate')
+    expect(workflow).toContain('ref: ${{ needs.gate.outputs.sha }}')
     expect(workflow).toContain('sha=$(git rev-parse HEAD)')
-    expect(workflow).toContain('head_sha=$sha&event=push')
-    expect(workflow).toContain('test "$conclusion" = success')
+    expect(workflow).toContain('test "$sha" = \'${{ needs.gate.outputs.sha }}\'')
     expect(workflow).toContain('git archive HEAD')
     expect(workflow).toContain('nightly.sh')
     expect(workflow).toContain('StrictHostKeyChecking yes')
     expect(workflow).toContain('cancel-in-progress: false')
   })
+
+  it('gates with the same commands, database and image as the quality-gate workflow', () => {
+    const gate = yamlAt(jobs, 'gate')
+    const build = yamlAt(parseYaml(readRepoFile('.github/workflows/claude-quality-gate.yml')), 'jobs', 'build')
+    expect(build).toBeDefined()
+    // Every gate command, in order; the one extra step records the revision for the deploy job.
+    const extra = runs(gate).filter((run) => !runs(build).includes(run))
+    expect(extra).toEqual(['echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"'])
+    expect(runs(gate).filter((run) => run !== extra[0])).toEqual(runs(build))
+    expect(yamlAt(gate?.children ?? [], 'services', 'postgres', 'image')?.value)
+      .toBe(yamlAt(build?.children ?? [], 'services', 'postgres', 'image')?.value)
+    const dbUrl = (job: YamlNode | undefined) => workflowTestEnv(job, 'MSGR_TEST_DATABASE_URL')
+    expect(dbUrl(gate)).toBeDefined()
+    expect(dbUrl(gate)).toBe(dbUrl(build))
+    const nodeVersion = (job: YamlNode | undefined) => (yamlAt(job?.children ?? [], 'steps')?.children ?? [])
+      .map((step) => yamlAt(step.children, 'with', 'node-version')?.value).find((v) => v !== undefined)
+    expect(nodeVersion(gate)).toBeDefined()
+    expect(nodeVersion(gate)).toBe(nodeVersion(build))
+  })
+
+  it('lets no gate step be skipped or forgiven', () => {
+    const gate = yamlAt(jobs, 'gate')
+    expect(yamlAt(gate?.children ?? [], 'continue-on-error')).toBeUndefined()
+    const steps = yamlAt(gate?.children ?? [], 'steps')?.children ?? []
+    expect(steps.length).toBeGreaterThan(10)
+    for (const step of steps) {
+      expect(yamlAt(step.children, 'continue-on-error')).toBeUndefined()
+      expect(yamlAt(step.children, 'if')).toBeUndefined()
+    }
+  })
 })
+
+function workflowTestEnv(job: YamlNode | undefined, name: string): string | undefined {
+  for (const step of yamlAt(job?.children ?? [], 'steps')?.children ?? []) {
+    const value = yamlAt(step.children, 'env', name)?.value
+    if (value !== undefined) return value
+  }
+  return undefined
+}
