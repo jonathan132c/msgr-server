@@ -228,9 +228,11 @@ consistent, then snapshot the volume or its backing disk.
 
 The `Deploy` workflow runs at **09:37 UTC daily** (02:37 PDT / 01:37 PST),
 with a manual `workflow_dispatch` option. GitHub schedules can be delayed;
-this is a daily schedule, not an exact-time guarantee. The workflow checks
-out `main` and requires a successful `claude-quality-gate.yml` push run for
-that exact commit. Missing, pending or failed CI refuses deployment.
+this is a daily schedule, not an exact-time guarantee. The workflow's `gate`
+job runs the quality-gate build steps (the same commands as
+`claude-quality-gate.yml`, which may be disabled under the delivery engine's
+local-CI mode) against `main`'s head, and the `deploy` job ships exactly the
+SHA that job tested. A failed gate refuses deployment.
 
 The existing GitHub variables are `DEPLOY_HOST`, `DEPLOY_USER`,
 `DEPLOY_HOST_KEY` (pinned SSH host key) and `MSGR_DOMAIN`; the SSH identity is
