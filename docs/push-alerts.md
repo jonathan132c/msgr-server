@@ -10,6 +10,11 @@ the fixed title `msgr`, body `New message`, sound, content-available bit and
 `msgr.remote-alert: true`. No sender, identifier, ciphertext, message text or key
 is included. A per-device collapse ID coalesces offline alerts; APNs may retain
 one for at most 24 hours. Control-only mail remains a silent background wake.
+A typing indicator (MSGR-5.16-SERVER) sends no push at all: it is still stored
+and drained to a live socket, but it never wakes an offline device, never arms
+the socket ACK-grace recheck, and a typing-only backlog does not count as
+pending. Otherwise typing would alert for older queued mail before any new
+message was sent.
 
 The existing two-second socket ACK grace and trailing debounce recheck apply.
 A half-open socket therefore cannot suppress an alert indefinitely. A push does

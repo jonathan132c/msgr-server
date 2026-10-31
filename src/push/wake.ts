@@ -96,6 +96,9 @@ export class PushWaker {
   }
 
   private onMail(aci: string, deviceId: number, kind: WakeKind): void {
+    // A typing indicator (MSGR-5.16-SERVER) neither wakes an offline device nor arms the ACK-grace recheck: a woken
+    // opted-in iPhone would show a generic "New message" alert while the sender is only typing.
+    if (kind === 'none') return
     if (this.deps.connections.has(aci, deviceId)) {
       this.deferPending(aci, deviceId, SOCKET_ACK_GRACE_MS)
       return

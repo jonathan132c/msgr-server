@@ -322,7 +322,7 @@ describe('PushWaker call-offer wakes (MSGR-8.1)', () => {
     expect(h.tokens.gets).toEqual([{ deviceId: 1, channel: 'regular' }])
   })
 
-  it('treats a notify with no kind as ordinary (group sends, every pre-MSGR-8.1 caller)', async () => {
+  it('treats a notify with no kind as ordinary (every pre-MSGR-8.1 caller)', async () => {
     const h = harness()
     iosDevice(h)
     h.notifier.notify(ACI, 1)

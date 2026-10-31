@@ -95,11 +95,25 @@ describe.skipIf(testDbUrl === undefined)(SUITE, () => {
     expect(queued.rows[0]).toEqual({ count: 1 })
   })
 
-  it.each(['receipt', 'typing', 'sync', 'call'])('keeps %s control traffic silent on an opted-in iPhone', async type => {
+  it.each(['receipt', 'sync', 'call'])('keeps %s control traffic silent on an opted-in iPhone', async type => {
     await register(true)
     await enqueue(type)
     expect(pushes[0]?.headers['apns-push-type']).toBe('background')
     expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
+  })
+
+  it('sends no push at all for typing; the first push is the alert for the message sent after it (MSGR-5.16-SERVER)', async () => {
+    await register(true)
+    const typing = await app.inject({
+      method: 'PUT', url: `/v1/messages/${recipient}`, headers: { authorization: basic(sender) },
+      payload: { timestamp: Date.now(), messages: [{ destinationDeviceId: 1, destinationRegistrationId: 11,
+        type: 'typing', content: Buffer.from('opaque encrypted content').toString('base64') }] },
+    })
+    expect(typing.statusCode).toBe(200)
+    // Had typing woken the device, its push would be first and the message's would sit inside the debounce window.
+    await enqueue('ciphertext')
+    expect(pushes).toHaveLength(1)
+    expect(pushes[0]?.headers['apns-push-type']).toBe('alert')
   })
 
   it('preserves silent delivery for an older app that has not opted in', async () => {
