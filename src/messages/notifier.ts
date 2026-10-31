@@ -6,8 +6,13 @@ export type MailboxListener = () => void
  * envelope-derived bit that ever leaves the route, and the sender declares it
  * (the `callOffer` flag on PUT /v1/messages): the server cannot read the
  * ciphertext, so it never infers a call offer on its own.
+ *
+ * 'none' (MSGR-5.16-SERVER) is a typing indicator: a live socket still drains
+ * it, but an offline or suspended device is never woken for it. Waking for it
+ * let an opted-in iPhone show a "New message" alert (for older queued mail)
+ * while the sender was only typing.
  */
-export type WakeKind = 'ordinary' | 'call-offer'
+export type WakeKind = 'ordinary' | 'call-offer' | 'none'
 
 /**
  * Told which device got mail and which wake it asks for, and nothing else;

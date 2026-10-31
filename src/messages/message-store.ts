@@ -252,6 +252,11 @@ interface PendingRow {
 // drain or going out under an invented type.
 const KNOWN_TYPE_CODES = ENVELOPE_TYPES.map((type) => ENVELOPE_TYPE_CODES[type])
 
+// What a deferred push-wake recheck counts as pending (MSGR-5.16-SERVER): a
+// queued typing indicator still drains to a live socket, but it alone must
+// never turn a stalled-socket or trailing-debounce recheck into a wake.
+const WAKEABLE_TYPE_CODES = KNOWN_TYPE_CODES.filter((code) => code !== ENVELOPE_TYPE_CODES.typing)
+
 function toDelivered(row: PendingRow): DeliveredEnvelope {
   const type = envelopeTypeOf(row.type)
   // Unreachable: listPending filters on KNOWN_TYPE_CODES.
@@ -406,7 +411,10 @@ export class MessageStore {
     return { messages: rows.slice(0, limit).map(toDelivered), more: rows.length > limit }
   }
 
-  /** Whether deliverable, unexpired mail remains after a socket's ACK grace. Reads metadata only. */
+  /**
+   * Whether deliverable, unexpired mail that warrants a wake remains after a socket's ACK grace (typing indicators
+   * never do, MSGR-5.16-SERVER); alertOnly narrows it to message envelopes. Reads metadata only.
+   */
   async hasPending(aci: string, deviceId: number, alertOnly = false): Promise<boolean> {
     const { rows } = await this.pool.query<{ pending: boolean }>(
       `SELECT EXISTS (
@@ -414,7 +422,7 @@ export class MessageStore {
          WHERE destination_aci = $1 AND destination_device_id = $2 AND expires_at > now()
            AND type = ANY ($3::smallint[])
        ) AS pending`,
-      [aci, deviceId, alertOnly ? [ENVELOPE_TYPE_CODES.ciphertext, ENVELOPE_TYPE_CODES.prekey] : KNOWN_TYPE_CODES],
+      [aci, deviceId, alertOnly ? [ENVELOPE_TYPE_CODES.ciphertext, ENVELOPE_TYPE_CODES.prekey] : WAKEABLE_TYPE_CODES],
     )
     return rows[0]?.pending ?? false
   }

@@ -90,4 +90,33 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       await app.close()
     }
   })
+
+  it('a typing-only backlog is not pending for a wake recheck, yet still drains; a message makes it pending (MSGR-5.16-SERVER)', async () => {
+    const sender = await account()
+    const recipient = await account()
+    const app: FastifyInstance = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
+      accounts: { pool }, logStream: new LogCapture(),
+      push: { senders: { apns: new LogPushSender('apns'), fcm: new LogPushSender('fcm'), 'apns-voip': new LogPushSender('apns-voip') } },
+    })
+    const put = async (type: string): Promise<void> => {
+      const response = await app.inject({
+        method: 'PUT', url: `/v1/messages/${recipient}`, headers: { authorization: basic(sender) },
+        payload: { timestamp: Date.now(), messages: [{ destinationDeviceId: 1, destinationRegistrationId: 11,
+          type, content: Buffer.from('synthetic opaque ciphertext').toString('base64') }] },
+      })
+      expect(response.statusCode).toBe(200)
+    }
+    try {
+      const store = new MessageStore(pool)
+      await put('typing')
+      expect(await store.hasPending(recipient, 1)).toBe(false)
+      expect(await store.hasPending(recipient, 1, true)).toBe(false)
+      expect((await store.listPending(recipient, 1, 10)).messages.map((e) => e.type)).toEqual(['typing'])
+      await put('ciphertext')
+      expect(await store.hasPending(recipient, 1)).toBe(true)
+      expect(await store.hasPending(recipient, 1, true)).toBe(true)
+    } finally {
+      await app.close()
+    }
+  })
 })

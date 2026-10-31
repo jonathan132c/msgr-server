@@ -135,6 +135,14 @@ describe('mailbox submission: wiring, auth and schema before any database work (
     expect(wakeKindOf(undefined)).toBe('ordinary')
   })
 
+  it('asks no wake at all for a typing indicator, and an ordinary one for every message or other envelope (MSGR-5.16-SERVER)', () => {
+    expect(wakeKindOf({ type: 'typing' })).toBe('none')
+    expect(wakeKindOf({ type: 'typing', callOffer: false })).toBe('none')
+    for (const type of ['ciphertext', 'prekey', 'receipt', 'sync', 'call']) {
+      expect(wakeKindOf({ type })).toBe('ordinary')
+    }
+  })
+
   it('rejects a non-uuid aci and any query string with 400', async () => {
     app = withIdlePool()
     expect((await app.inject({ method: 'PUT', url: '/v1/messages/not-an-aci', payload: batch([envelope(1, 1)]) })).statusCode).toBe(400)
@@ -455,6 +463,22 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.['type']).toBe('call')
     expect(delivered[0]).not.toHaveProperty('callOffer')
+  })
+
+  it('stores and drains a typing indicator but notifies it with no wake, while a message beside it still wakes (MSGR-5.16-SERVER)', async () => {
+    const spy = new SpyNotifier()
+    app = appWith(new LogCapture(), spy)
+    const sender = await account({ 1: 11 })
+    const recipient = await account({ 1: 101, 2: 102 })
+    const res = await submit(app, sender, recipient, batch([
+      envelope(1, 101, { type: 'typing' }),
+      envelope(2, 102, { type: 'ciphertext' }),
+    ]))
+    expect(res.statusCode).toBe(200)
+    expect(spy.calls.map((c) => c.deviceId)).toEqual([1, 2])
+    expect(spy.kinds).toEqual(['none', 'ordinary'])
+    const pulled = await app.inject({ method: 'GET', url: '/v1/messages', headers: { authorization: basic(recipient, 1, PASSWORD) } })
+    expect((pulled.json() as { messages: Array<Record<string, unknown>> }).messages.map((m) => m['type'])).toEqual(['typing'])
   })
 
   it(`holds each device's mailbox at ${MAILBOX_CAP}, dropping the oldest with a warn log that carries no content`, async () => {

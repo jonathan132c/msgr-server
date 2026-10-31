@@ -5,6 +5,8 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { hashCode } from '../crypto/code-hash.js'
 import { runMigrations } from '../db/migrate.js'
+import { MailboxNotifier } from '../messages/notifier.js'
+import type { WakeKind } from '../messages/notifier.js'
 import { LogPushSender } from '../push/push-sender.js'
 import { buildApp } from '../server/app.js'
 import { LogCapture } from '../testing/log-capture.js'
@@ -150,9 +152,10 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return aci
   }
 
-  function appWith(capture = new LogCapture()): FastifyInstance {
+  function appWith(capture = new LogCapture(), mailbox?: MailboxNotifier): FastifyInstance {
     return buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
       logStream: capture,
+      ...(mailbox === undefined ? {} : { mailbox }),
       accounts: { pool, now: frozenClock() },
       push: { senders: { apns: new LogPushSender('apns'), fcm: new LogPushSender('fcm'), 'apns-voip': new LogPushSender('apns-voip') } },
     })
@@ -204,14 +207,14 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   }
 
   /** The envelope list for a group batch: one per (aci, device) -> registration id. */
-  function batch(targets: [string, number, number][]): object {
+  function batch(targets: [string, number, number][], type = 'ciphertext'): object {
     return {
       timestamp: 1_700_000_000_123,
       messages: targets.map(([destinationAci, destinationDeviceId, destinationRegistrationId]) => ({
         destinationAci,
         destinationDeviceId,
         destinationRegistrationId,
-        type: 'ciphertext',
+        type,
         content: randomBytes(24).toString('base64'),
       })),
     }
@@ -320,6 +323,28 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(res.statusCode).toBe(400)
     expect((res.json() as ErrorBody).error.code).toBe('VALIDATION_FAILED')
     expect(await revision(g)).toBe(1)
+  })
+
+  it('MSGR-5.16-SERVER: a group typing indicator is stored for every member but asks no wake; a group message wakes each mailbox', async () => {
+    const kinds: Array<{ aci: string, deviceId: number, kind: WakeKind }> = []
+    const mailbox = new class extends MailboxNotifier {
+      override notify(aci: string, deviceId: number, onError?: (err: unknown) => void, kind: WakeKind = 'ordinary'): void {
+        kinds.push({ aci, deviceId, kind })
+        super.notify(aci, deviceId, onError, kind)
+      }
+    }()
+    app = appWith(new LogCapture(), mailbox)
+    const a = await account({ 1: 11 })
+    const b = await account({ 1: 21, 2: 22 })
+    const g = await create(a, [{ aci: b, role: 'member' }])
+    const targets: [string, number, number][] = [[b, 1, 21], [b, 2, 22]]
+
+    expect((await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(targets, 'typing'))).statusCode).toBe(200)
+    expect(await groupRows(g)).toBe(2)
+    expect(kinds.map((k) => k.kind)).toEqual(['none', 'none'])
+    kinds.length = 0
+    expect((await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(targets))).statusCode).toBe(200)
+    expect(sorted(kinds)).toEqual([{ aci: b, deviceId: 1, kind: 'ordinary' }, { aci: b, deviceId: 2, kind: 'ordinary' }])
   })
 
   it('MSGR-6.1 AC3: a 3-member group with 5 devices total and a batch addressing all 5 stores 5 envelopes; a removed member gets none of the next', async () => {

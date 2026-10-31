@@ -12,6 +12,7 @@ import {
   MAX_REGISTRATION_ID,
   MESSAGES_BODY_LIMIT,
   decodeContent,
+  wakeKindOf,
 } from '../messages/routes.js'
 import { API_PREFIX, envelopeError, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
 import {
@@ -484,11 +485,16 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
           }
           // storeGroupBatch has returned, so its transaction has committed. Only
           // stored mailboxes are notified: a recipient that blocked the sender
-          // gets no drain and no push wake.
+          // gets no drain and no push wake. Each mailbox's wake follows its own
+          // envelope's type, so a group typing indicator wakes no one (MSGR-5.16-SERVER);
+          // toGroupEnvelopes refused repeated addresses, so the key is unique.
+          const wireEnvelopes = new Map(request.body.messages.map((message) => [
+            `${message.destinationAci.toLowerCase()}.${message.destinationDeviceId}`, message,
+          ]))
           for (const mailbox of result.stored) {
             deps.notifier.notify(mailbox.aci, mailbox.deviceId, (err) => {
               request.log.error({ err }, 'mailbox listener failed')
-            })
+            }, wakeKindOf(wireEnvelopes.get(`${mailbox.aci.toLowerCase()}.${mailbox.deviceId}`)))
           }
           return reply.status(200).send({})
       }

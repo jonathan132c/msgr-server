@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { MAX_DEVICE_ID, authenticatedDevice } from '../auth/device-auth.js'
 import { API_PREFIX, envelopeError, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
-import { ENVELOPE_CALL, ENVELOPE_TYPES, ENVELOPE_TYPE_CODES } from './envelope-type.js'
+import { ENVELOPE_CALL, ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, ENVELOPE_TYPING } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
 import type { DeliveryMetrics } from '../metrics/registry.js'
 import { MAILBOX_CAP, deliveredEnvelopeSchema } from './message-store.js'
@@ -96,9 +96,18 @@ export function decodeContent(value: string, field: string, maxBytes: number = M
   return buf
 }
 
-/** The wake one wire envelope asks for (MSGR-8.1): a call offer only when the sender flagged it. */
-export function wakeKindOf(message: { readonly callOffer?: boolean } | undefined): WakeKind {
-  return message?.callOffer === true ? 'call-offer' : 'ordinary'
+/**
+ * The wake one wire envelope asks for: a call offer only when the sender
+ * flagged it (MSGR-8.1); none at all for a typing indicator (MSGR-5.16-SERVER),
+ * which is worthless by the time a woken app could show it and must never
+ * surface as an alert before a message is sent. The schema refuses callOffer
+ * on anything but a call envelope, so the two never collide.
+ */
+export function wakeKindOf(
+  message: { readonly type?: string, readonly callOffer?: boolean } | undefined,
+): WakeKind {
+  if (message?.callOffer === true) return 'call-offer'
+  return message?.type === ENVELOPE_TYPING ? 'none' : 'ordinary'
 }
 
 function toEnvelopes(messages: readonly WireEnvelope[]): OutgoingEnvelope[] {
