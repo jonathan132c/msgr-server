@@ -18,12 +18,17 @@ export const APNS_WAKE_PAYLOAD: Readonly<Record<string, unknown>> = Object.freez
   aps: Object.freeze({ 'content-available': 1 }),
 })
 
-/** Generic OS-displayed alert: no sender, identifier, message text or key leaves the relay. */
+/**
+ * Generic OS-displayed alert: no sender, identifier, message text or key leaves the relay.
+ * mutable-content (MSGR-1.16) lets the iOS Notification Service Extension replace the
+ * generic body with text it decrypts on the device; without the extension iOS shows it as-is.
+ */
 export const APNS_ALERT_PAYLOAD: Readonly<Record<string, unknown>> = Object.freeze({
   aps: Object.freeze({
     alert: Object.freeze({ title: 'msgr', body: 'New message' }),
     sound: 'default',
     'content-available': 1,
+    'mutable-content': 1,
   }),
   'msgr.remote-alert': true,
 })
