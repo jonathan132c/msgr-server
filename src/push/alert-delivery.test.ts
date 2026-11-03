@@ -87,7 +87,7 @@ describe.skipIf(testDbUrl === undefined)(SUITE, () => {
     expect(pushes[0]?.headers['apns-collapse-id']).toBe('msgr-messages')
     expect(Number(pushes[0]?.headers['apns-expiration'])).toBeGreaterThan(Date.now() / 1000 + 86_000)
     expect(pushes[0]?.payload).toEqual({
-      aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1 },
+      aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1, 'mutable-content': 1 },
       'msgr.remote-alert': true,
     })
     expect(JSON.stringify(pushes)).not.toContain('opaque encrypted content')

@@ -76,7 +76,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       expect(recording.wakes).toHaveLength(0)
       await within('APNs fallback while real socket remains unacknowledged', 5_000, sent)
       expect(recording.wakes).toEqual([{ platform: 'apns', payload: alertNotifications ? {
-        aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1 },
+        aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1, 'mutable-content': 1 },
         'msgr.remote-alert': true,
       } : { aps: { 'content-available': 1 } } }])
       expect(await new MessageStore(pool).hasPending(recipient, 1)).toBe(true)

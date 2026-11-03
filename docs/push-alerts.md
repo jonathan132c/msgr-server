@@ -6,9 +6,14 @@ An older client registering again clears the capability. FCM and PushKit cannot 
 
 For opted-in devices, the push worker checks the durable mailbox for unexpired
 `ciphertext` or `prekey` envelopes. It sends a priority-10 APNs `alert` with only
-the fixed title `msgr`, body `New message`, sound, content-available bit and
-`msgr.remote-alert: true`. No sender, identifier, ciphertext, message text or key
-is included. A per-device collapse ID coalesces offline alerts; APNs may retain
+the fixed title `msgr`, body `New message`, sound, content-available bit,
+`mutable-content: 1` and `msgr.remote-alert: true`. No sender, identifier,
+ciphertext, message text or key is included. `mutable-content` (MSGR-1.16-SERVER)
+makes iOS hand the alert to the app's Notification Service Extension, which may
+replace the generic body with text it decrypts on the device; a device without
+the extension (or an older app build) shows the same generic `msgr` /
+`New message` alert as before. The silent wake, VoIP and FCM payloads are
+unchanged. A per-device collapse ID coalesces offline alerts; APNs may retain
 one for at most 24 hours. Control-only mail remains a silent background wake.
 A typing indicator (MSGR-5.16-SERVER) sends no push at all: it is still stored
 and drained to a live socket, but it never wakes an offline device, never arms

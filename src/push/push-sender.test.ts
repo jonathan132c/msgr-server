@@ -7,6 +7,7 @@ import { loadConfig } from '../config.js'
 import type { ApnsConfig, FcmConfig } from '../config.js'
 import { TEST_ENV, apnsTestEnv, fcmTestEnv } from '../testing/fixtures.js'
 import {
+  APNS_ALERT_PAYLOAD,
   APNS_JWT_TTL_MS,
   APNS_ORIGINS,
   APNS_VOIP_PAYLOAD,
@@ -23,6 +24,7 @@ import {
   UNCONFIGURED_REASON,
   UnconfiguredPushSender,
   createPushSenders,
+  fcmWakeMessage,
 } from './push-sender.js'
 import type { Http2Post, PushFetch } from './push-sender.js'
 
@@ -203,6 +205,31 @@ describe('ApnsPushSender', () => {
     expect(jwt.signature).toHaveLength(64)
     const publicKey = createPublicKey(config.keyP8)
     expect(verify('sha256', Buffer.from(jwt.input), { key: publicKey, dsaEncoding: 'ieee-p1363' }, jwt.signature)).toBe(true)
+  })
+
+  it('sends the opted-in alert as mutable-content: 1 beside the unchanged generic alert, sound and content-available (MSGR-1.16)', async () => {
+    const http2 = recordingHttp2(200)
+    await new ApnsPushSender(apnsConfig(), http2.post, () => 1_700_000_000_000).send(APNS_TOKEN, { alert: true })
+    const call = http2.calls[0]
+    expect(JSON.parse(call?.body ?? '')).toEqual({
+      aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1, 'mutable-content': 1 },
+      'msgr.remote-alert': true,
+    })
+    expect(JSON.parse(call?.body ?? '')).toEqual(APNS_ALERT_PAYLOAD)
+    expect(call?.headers).toMatchObject({
+      'apns-push-type': 'alert',
+      'apns-priority': '10',
+      'apns-collapse-id': 'msgr-messages',
+    })
+    // The extension replaces the body on-device; the relay still sends nothing that names a message.
+    for (const word of ['guid', 'sender', 'count']) expect(call?.body).not.toContain(word)
+  })
+
+  it('keeps the silent wake, VoIP and FCM payloads byte-identical to MSGR-1.8 / MSGR-8.1 (MSGR-1.16)', () => {
+    expect(JSON.stringify(APNS_WAKE_PAYLOAD)).toBe('{"aps":{"content-available":1}}')
+    expect(JSON.stringify(APNS_VOIP_PAYLOAD)).toBe('{"aps":{}}')
+    expect(JSON.stringify(FCM_WAKE_DATA)).toBe('{"wake":"1"}')
+    expect(JSON.stringify(fcmWakeMessage(FCM_TOKEN))).toBe(`{"message":{"token":"${FCM_TOKEN}","data":{"wake":"1"},"android":{"priority":"high"}}}`)
   })
 
   it('targets the production gateway when APNS_ENV=production', async () => {
