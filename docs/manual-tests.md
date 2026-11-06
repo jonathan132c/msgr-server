@@ -136,3 +136,37 @@ Steps and expected observations:
 Expected observation: coturn runs and relays with only its three capabilities,
 caps one user's allocations, refuses the reserved ranges, and keeps a bounded
 log.
+
+## MSGR-1.17-SERVER — typing on Desktop never re-alerts the phone
+
+Proves on real devices that only a prekey/ciphertext envelope raises an alert:
+an own-device sync from Desktop (sent after every typing pause) is a silent
+wake even while older mail is undrained. The rule is pinned by
+`src/push/alert-cause.test.ts`; only a live run proves the phone stays quiet.
+
+Setup:
+1. The deployed relay running this build (`/healthz` `buildSha` at or after the
+   MSGR-1.17-SERVER commit).
+2. User A's iPhone with an app build that registers `alertNotifications: true`,
+   linked to msgr Desktop. Push notifications are allowed on the phone.
+3. User B, on any second device, in a 1:1 conversation with A.
+
+Steps and expected observations:
+1. Background the phone (go to the home screen and lock it). From B, send A one
+   message.
+   - Expect exactly one `New message` alert with sound on the phone. Do not open
+     it: this message stays undrained (pending) on the relay.
+2. On Desktop, open the 1:1 conversation with B and type for one minute without
+   sending, pausing for a few seconds now and then (each pause makes Desktop send
+   a draft sync to the phone).
+   - Expect no new banner, no banner refresh and no sound on the phone for the
+     whole minute.
+3. On Desktop, send the message.
+   - Expect the sent message to alert exactly once on B's device, and A's phone
+     (which receives it as an own-device sync) to show no repeat of the step-1
+     alert and no sound.
+4. From B, send A another message.
+   - Expect exactly one `New message` alert with sound.
+
+Expected observation: no banner and no sound while typing continues on Desktop;
+the message sent at the end alerts once, and every message from B alerts once.

@@ -102,6 +102,20 @@ describe.skipIf(testDbUrl === undefined)(SUITE, () => {
     expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
   })
 
+  it.each(['sync', 'receipt'])('keeps %s silent, with no collapse id or sound, while an older ciphertext is still pending (MSGR-1.17-SERVER)', async type => {
+    await register(true)
+    // An older message the phone was already alerted for and has not drained (type code 1 = ciphertext).
+    await pool.query(
+      `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, server_timestamp, expires_at)
+       VALUES (gen_random_uuid(), $1, 1, 1, '\\x00', now() - interval '1 minute', now() + interval '1 day')`,
+      [recipient],
+    )
+    await enqueue(type)
+    expect(pushes[0]?.headers['apns-push-type']).toBe('background')
+    expect(pushes[0]?.headers).not.toHaveProperty('apns-collapse-id')
+    expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
+  })
+
   it('sends no push at all for typing; the first push is the alert for the message sent after it (MSGR-5.16-SERVER)', async () => {
     await register(true)
     const typing = await app.inject({

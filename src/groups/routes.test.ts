@@ -344,7 +344,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(kinds.map((k) => k.kind)).toEqual(['none', 'none'])
     kinds.length = 0
     expect((await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(targets))).statusCode).toBe(200)
-    expect(sorted(kinds)).toEqual([{ aci: b, deviceId: 1, kind: 'ordinary' }, { aci: b, deviceId: 2, kind: 'ordinary' }])
+    // MSGR-1.17-SERVER: a group ciphertext is the alertable kind.
+    expect(sorted(kinds)).toEqual([{ aci: b, deviceId: 1, kind: 'alertable' }, { aci: b, deviceId: 2, kind: 'alertable' }])
   })
 
   it('MSGR-6.1 AC3: a 3-member group with 5 devices total and a batch addressing all 5 stores 5 envelopes; a removed member gets none of the next', async () => {
