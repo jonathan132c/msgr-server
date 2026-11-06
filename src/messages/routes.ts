@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { MAX_DEVICE_ID, authenticatedDevice } from '../auth/device-auth.js'
 import { API_PREFIX, envelopeError, errorSchema, noQuery, rateLimitedSchema, sendError } from '../server/http.js'
-import { ENVELOPE_CALL, ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, ENVELOPE_TYPING } from './envelope-type.js'
+import { ENVELOPE_CALL, ENVELOPE_CIPHERTEXT, ENVELOPE_PREKEY, ENVELOPE_TYPES, ENVELOPE_TYPE_CODES, ENVELOPE_TYPING } from './envelope-type.js'
 import type { EnvelopeType } from './envelope-type.js'
 import type { DeliveryMetrics } from '../metrics/registry.js'
 import { MAILBOX_CAP, deliveredEnvelopeSchema } from './message-store.js'
@@ -102,12 +102,18 @@ export function decodeContent(value: string, field: string, maxBytes: number = M
  * which is worthless by the time a woken app could show it and must never
  * surface as an alert before a message is sent. The schema refuses callOffer
  * on anything but a call envelope, so the two never collide.
+ *
+ * Only a prekey or ciphertext envelope is 'alertable' (MSGR-1.17-SERVER): a
+ * sync, receipt or non-offer call wake is background-only, so a Desktop draft
+ * sync never re-alerts the phone for older mail it was already alerted for.
  */
 export function wakeKindOf(
   message: { readonly type?: string, readonly callOffer?: boolean } | undefined,
 ): WakeKind {
   if (message?.callOffer === true) return 'call-offer'
-  return message?.type === ENVELOPE_TYPING ? 'none' : 'ordinary'
+  if (message?.type === ENVELOPE_TYPING) return 'none'
+  if (message?.type === ENVELOPE_PREKEY || message?.type === ENVELOPE_CIPHERTEXT) return 'alertable'
+  return 'ordinary'
 }
 
 function toEnvelopes(messages: readonly WireEnvelope[]): OutgoingEnvelope[] {

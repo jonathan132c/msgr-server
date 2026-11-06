@@ -135,12 +135,20 @@ describe('mailbox submission: wiring, auth and schema before any database work (
     expect(wakeKindOf(undefined)).toBe('ordinary')
   })
 
-  it('asks no wake at all for a typing indicator, and an ordinary one for every message or other envelope (MSGR-5.16-SERVER)', () => {
+  it('asks no wake at all for a typing indicator (MSGR-5.16-SERVER)', () => {
     expect(wakeKindOf({ type: 'typing' })).toBe('none')
     expect(wakeKindOf({ type: 'typing', callOffer: false })).toBe('none')
-    for (const type of ['ciphertext', 'prekey', 'receipt', 'sync', 'call']) {
+  })
+
+  it('makes only a prekey or ciphertext envelope alertable; sync, receipt and a non-offer call are ordinary (MSGR-1.17-SERVER)', () => {
+    for (const type of ['ciphertext', 'prekey']) {
+      expect(wakeKindOf({ type })).toBe('alertable')
+      expect(wakeKindOf({ type, callOffer: false })).toBe('alertable')
+    }
+    for (const type of ['receipt', 'sync', 'call']) {
       expect(wakeKindOf({ type })).toBe('ordinary')
     }
+    expect(wakeKindOf({ type: 'call', callOffer: true })).toBe('call-offer')
   })
 
   it('rejects a non-uuid aci and any query string with 400', async () => {
@@ -476,7 +484,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     ]))
     expect(res.statusCode).toBe(200)
     expect(spy.calls.map((c) => c.deviceId)).toEqual([1, 2])
-    expect(spy.kinds).toEqual(['none', 'ordinary'])
+    // MSGR-1.17-SERVER: a ciphertext is the alertable kind; the typing beside it still asks no wake.
+    expect(spy.kinds).toEqual(['none', 'alertable'])
     const pulled = await app.inject({ method: 'GET', url: '/v1/messages', headers: { authorization: basic(recipient, 1, PASSWORD) } })
     expect((pulled.json() as { messages: Array<Record<string, unknown>> }).messages.map((m) => m['type'])).toEqual(['typing'])
   })

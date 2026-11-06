@@ -20,6 +20,20 @@ export const TOKEN_DROPPED_MESSAGE = 'push token unregistered by the provider; d
 /** The warn line written when a wake fails for any other reason. */
 export const WAKE_FAILED_MESSAGE = 'push wake failed'
 
+/** The wake kinds a deferred recheck can send: it never infers a call offer, and never runs for 'none'. */
+type DeferredKind = 'alertable' | 'ordinary'
+
+/** One pending recheck per device; kind is the strongest mail kind that arrived since its last read began. */
+interface DeferredCheck {
+  readonly timer: ReturnType<typeof setTimeout>
+  dirty: boolean
+  kind: DeferredKind
+}
+
+function strongest(a: DeferredKind, b: DeferredKind): DeferredKind {
+  return a === 'alertable' || b === 'alertable' ? 'alertable' : 'ordinary'
+}
+
 /** What PushWaker needs from the composition root. */
 export interface PushWakerDeps {
   readonly notifier: MailboxNotifier
@@ -58,11 +72,17 @@ export interface PushWakerDeps {
  * device's regular wake is already high-priority and data-only). An ordinary
  * wake never touches the VoIP token: a VoIP push that does not ring a call
  * gets an iOS app killed.
+ *
+ * Only an 'alertable' wake (a prekey or ciphertext envelope arrived since the
+ * device's last push, MSGR-1.17-SERVER) may become an APNs alert; every other
+ * wake is background-only, even while older alert-worthy mail is pending. The
+ * ACK-grace and debounce rechecks carry the strongest kind that arrived while
+ * they waited, so a recheck alerts only for new alert-worthy mail.
  */
 export class PushWaker {
   private readonly lastWake = new Map<string, number>()
   private readonly inFlight = new Set<Promise<void>>()
-  private readonly deferred = new Map<string, { timer: ReturnType<typeof setTimeout>, dirty: boolean }>()
+  private readonly deferred = new Map<string, DeferredCheck>()
   private generation = 0
   private readonly now: () => number
   private readonly debounceMs: number
@@ -100,7 +120,8 @@ export class PushWaker {
     // opted-in iPhone would show a generic "New message" alert while the sender is only typing.
     if (kind === 'none') return
     if (this.deps.connections.has(aci, deviceId)) {
-      this.deferPending(aci, deviceId, SOCKET_ACK_GRACE_MS)
+      // A call offer on a live socket defers as ordinary: generic pending mail cannot establish a live call offer.
+      this.deferPending(aci, deviceId, SOCKET_ACK_GRACE_MS, kind === 'alertable' ? 'alertable' : 'ordinary')
       return
     }
     this.dispatchWake(aci, deviceId, kind)
@@ -111,8 +132,9 @@ export class PushWaker {
     const key = `${aci.toLowerCase()}.${deviceId}${kind === 'call-offer' ? '#offer' : ''}`
     const last = this.lastWake.get(key)
     if (last !== undefined && now - last < this.debounceMs) {
-      // The previous wake may already have drained before this mail arrived. Recheck at the trailing boundary.
-      if (kind === 'ordinary') this.deferPending(aci, deviceId, this.debounceMs - (now - last))
+      // The previous wake may already have drained before this mail arrived. Recheck at the trailing boundary,
+      // carrying the kind so a ciphertext inside the window still alerts there and a sync never does.
+      if (kind === 'ordinary' || kind === 'alertable') this.deferPending(aci, deviceId, this.debounceMs - (now - last), kind)
       return
     }
     this.lastWake.set(key, now)
@@ -121,12 +143,13 @@ export class PushWaker {
     this.inFlight.add(wake)
   }
 
-  /** Deferred checks always use the ordinary channel: generic pending mail cannot establish a live call offer. */
-  private deferPending(aci: string, deviceId: number, delayMs: number): void {
+  /** Deferred checks never use the VoIP channel; an alertable arrival upgrades the check already waiting. */
+  private deferPending(aci: string, deviceId: number, delayMs: number, kind: DeferredKind): void {
     const key = `${aci.toLowerCase()}.${deviceId}`
     const previous = this.deferred.get(key)
     if (previous !== undefined) {
       previous.dirty = true
+      previous.kind = strongest(previous.kind, kind)
       return
     }
     const generation = this.generation
@@ -135,7 +158,7 @@ export class PushWaker {
       this.inFlight.add(running)
     }, delayMs)
     timer.unref()
-    this.deferred.set(key, { timer, dirty: false })
+    this.deferred.set(key, { timer, dirty: false, kind })
   }
 
   private async recheckPending(aci: string, deviceId: number, key: string, generation: number): Promise<void> {
@@ -144,14 +167,19 @@ export class PushWaker {
     // Retire synchronously at every final decision, before returning to the microtask queue. A new mail signal then
     // creates its own check; an old check can never delete a replacement installed after stop/restart.
     const retire = (): void => { if (this.deferred.get(key) === entry) this.deferred.delete(key) }
+    // The kinds that arrived before the current read began. An empty read proves that mail drained, so the next
+    // iteration only counts what arrived during it (entry.kind, which notify upgrades while the read is in flight).
+    let kind: DeferredKind = 'ordinary'
     try {
       do {
         entry.dirty = false
+        kind = entry.kind
+        entry.kind = 'ordinary'
         const pending = await this.deps.pending.hasPending(aci, deviceId)
         if (generation !== this.generation) { retire(); return }
         if (pending) {
           retire()
-          this.dispatchWake(aci, deviceId, 'ordinary')
+          this.dispatchWake(aci, deviceId, strongest(kind, entry.kind))
           return
         }
         // A new mail signal during the database read must not be swallowed by an older empty result.
@@ -161,7 +189,10 @@ export class PushWaker {
       retire()
       // No token, content, address or provider error reaches this diagnostic.
       this.deps.logger.warn({ deviceId }, 'pending mailbox check failed before push wake')
-      if (generation === this.generation) this.dispatchWake(aci, deviceId, 'ordinary')
+      // MSGR-1.17-SERVER: the fallback carries the kind that arrived while the check waited, decided deliberately.
+      // It still wakes for sync-only mail (a failed read proves nothing was delivered) but only alerts when a
+      // prekey/ciphertext arrived; deliver's own alert-only read then keeps drained mail from alerting.
+      if (generation === this.generation) this.dispatchWake(aci, deviceId, strongest(kind, entry.kind))
     }
   }
 
@@ -178,11 +209,11 @@ export class PushWaker {
       const voip = await this.lookup(aci, deviceId, 'voip')
       if (voip === null) return
       // A dead VoIP token was just dropped: the regular token still reaches the device.
-      if (voip !== undefined && (await this.deliver(aci, deviceId, voip)) !== 'dropped') return
+      if (voip !== undefined && (await this.deliver(aci, deviceId, voip, kind)) !== 'dropped') return
     }
     const token = await this.lookup(aci, deviceId, 'regular')
     if (token === null || token === undefined) return
-    await this.deliver(aci, deviceId, token)
+    await this.deliver(aci, deviceId, token, kind)
   }
 
   // undefined: no token in that slot; null: the lookup failed (already logged).
@@ -197,12 +228,14 @@ export class PushWaker {
 
   // One provider send, routed by the token's platform. 'dropped' means the
   // provider said the token is dead and its row is gone.
-  private async deliver(aci: string, deviceId: number, token: PushToken): Promise<'sent' | 'failed' | 'dropped'> {
+  // An alert needs both an alertable cause (MSGR-1.17-SERVER) and alert-worthy mail still pending, so neither a
+  // sync/receipt wake over older mail nor a wake for mail already drained ever re-alerts.
+  private async deliver(aci: string, deviceId: number, token: PushToken, kind: WakeKind): Promise<'sent' | 'failed' | 'dropped'> {
     const { tokens, senders, metrics, logger } = this.deps
     const { platform } = token
     metrics.attempts.inc()
     try {
-      const alert = platform === 'apns' && token.alertNotifications === true
+      const alert = kind === 'alertable' && platform === 'apns' && token.alertNotifications === true
         && await this.deps.pending.hasPending(aci, deviceId, true)
       await senders[platform].send(token.token, { alert })
       return 'sent'

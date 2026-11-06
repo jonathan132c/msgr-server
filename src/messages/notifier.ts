@@ -11,8 +11,15 @@ export type MailboxListener = () => void
  * it, but an offline or suspended device is never woken for it. Waking for it
  * let an opted-in iPhone show a "New message" alert (for older queued mail)
  * while the sender was only typing.
+ *
+ * 'alertable' (MSGR-1.17-SERVER) is a prekey or ciphertext envelope, the only
+ * mail that may raise an APNs alert. 'ordinary' (sync, receipt, a call that is
+ * not an offer) only ever gets a background wake, even while older
+ * alert-worthy mail is still pending: that mail was alerted when it arrived,
+ * and re-alerting for it let a Desktop draft sync re-ring the phone on every
+ * typing pause.
  */
-export type WakeKind = 'ordinary' | 'call-offer' | 'none'
+export type WakeKind = 'alertable' | 'ordinary' | 'call-offer' | 'none'
 
 /**
  * Told which device got mail and which wake it asks for, and nothing else;

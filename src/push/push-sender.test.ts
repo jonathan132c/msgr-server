@@ -225,6 +225,15 @@ describe('ApnsPushSender', () => {
     for (const word of ['guid', 'sender', 'count']) expect(call?.body).not.toContain(word)
   })
 
+  it('sends alert: false as the background wake: no collapse id, no sound, no alert (MSGR-1.17-SERVER)', async () => {
+    const http2 = recordingHttp2(200)
+    await new ApnsPushSender(apnsConfig(), http2.post, () => 1_700_000_000_000).send(APNS_TOKEN, { alert: false })
+    const call = http2.calls[0]
+    expect(call?.body).toBe('{"aps":{"content-available":1}}')
+    expect(call?.headers).not.toHaveProperty('apns-collapse-id')
+    expect(call?.headers).toMatchObject({ 'apns-push-type': 'background', 'apns-priority': '5' })
+  })
+
   it('keeps the silent wake, VoIP and FCM payloads byte-identical to MSGR-1.8 / MSGR-8.1 (MSGR-1.16)', () => {
     expect(JSON.stringify(APNS_WAKE_PAYLOAD)).toBe('{"aps":{"content-available":1}}')
     expect(JSON.stringify(APNS_VOIP_PAYLOAD)).toBe('{"aps":{}}')

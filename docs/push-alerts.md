@@ -4,8 +4,21 @@
 Migration 0019 stores this device capability, defaulting existing tokens to false.
 An older client registering again clears the capability. FCM and PushKit cannot opt in.
 
-For opted-in devices, the push worker checks the durable mailbox for unexpired
-`ciphertext` or `prekey` envelopes. It sends a priority-10 APNs `alert` with only
+The alert rule (MSGR-1.17-SERVER): an alert is sent only for a wake caused by a
+`prekey` or `ciphertext` envelope that arrived since the device's last push.
+A wake caused only by `sync`, `receipt` or a non-offer `call` envelope is a
+silent background wake (no alert, no sound, no `apns-collapse-id`) even while
+older `prekey`/`ciphertext` mail is still pending: that mail was alerted when
+it arrived, and the collapse ID keeps its banner on screen. Before this rule,
+the alert followed whether ANY such mail was pending, so a Desktop draft sync
+(sent after every typing pause) re-alerted the phone for a message it had
+already been alerted for. The socket ACK-grace and debounce rechecks carry the
+strongest kind that arrived since the last push: they alert only when a
+`prekey`/`ciphertext` envelope arrived during the wait.
+
+For an opted-in device whose wake is alertable, the push worker also checks the
+durable mailbox for unexpired `ciphertext` or `prekey` envelopes, so mail that
+was already drained never alerts. It sends a priority-10 APNs `alert` with only
 the fixed title `msgr`, body `New message`, sound, content-available bit,
 `mutable-content: 1` and `msgr.remote-alert: true`. No sender, identifier,
 ciphertext, message text or key is included. `mutable-content` (MSGR-1.16-SERVER)
