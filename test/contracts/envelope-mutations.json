@@ -1,0 +1,61 @@
+{
+  "about": "Deliberate edits of contracts/msgr-23-1-server.yaml replayed by scripts/envelope-contract-receipts.mjs. Each `from` must occur exactly once in the whole proposal, and each edits msgr-server-envelope-type-v1, which the MSGR-23.2-ANDROID, MSGR-23.3-IOS and MSGR-23.4-DESKTOP expectation fixtures consume. Exit 1 must name all three consumers; exit 2 is could-not-run, never a pass. The enum boundary is exercised twice: a misspelled story and an extra value no consumer decodes.",
+  "mutations": [
+    {
+      "scenario": "enum boundary (story emitted as Story, a spelling no consumer decodes)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "        - story\n",
+      "to": "        - Story\n"
+    },
+    {
+      "scenario": "enum boundary (producer also emits stories, which no consumer enum lists)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "        - story\n",
+      "to": "        - story\n        - stories\n"
+    },
+    {
+      "scenario": "required-field removal (the envelope drops type)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "    fields:\n    - type\n",
+      "to": "    fields: []\n"
+    },
+    {
+      "scenario": "wire-name mismatch (type serialized as envelopeType)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "        name: type\n",
+      "to": "        name: envelopeType\n"
+    },
+    {
+      "scenario": "nullable boundary (type nullable: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "        nullable: false\n",
+      "to": "        nullable: true\n"
+    },
+    {
+      "scenario": "optional boundary (type optional: true)",
+      "expectedExit": 1,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "        optional: false\n",
+      "to": "        optional: true\n"
+    },
+    {
+      "scenario": "unverifiable wire assertion (the proposal drops its type wire entry)",
+      "expectedExit": 2,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "    wire:\n      type:\n        name: type\n        nullable: false\n        optional: false\n        enum:\n        - prekey\n        - ciphertext\n        - receipt\n        - typing\n        - sync\n        - call\n        - story\n",
+      "to": "    wire: {}\n"
+    },
+    {
+      "scenario": "unverifiable: unknown checker type artifact (type: artifact)",
+      "expectedExit": 2,
+      "contract": "msgr-server-envelope-type-v1",
+      "from": "- name: msgr-server-envelope-type-v1\n  type: mock\n",
+      "to": "- name: msgr-server-envelope-type-v1\n  type: artifact\n"
+    }
+  ]
+}

@@ -106,6 +106,10 @@ export function decodeContent(value: string, field: string, maxBytes: number = M
  * Only a prekey or ciphertext envelope is 'alertable' (MSGR-1.17-SERVER): a
  * sync, receipt or non-offer call wake is background-only, so a Desktop draft
  * sync never re-alerts the phone for older mail it was already alerted for.
+ * A story (MSGR-23.1-SERVER) is 'ordinary' for the same reason: posting one
+ * must never ring a phone, even while older alert-worthy mail is pending, so
+ * it is deliberately left on the background (content-available / FCM
+ * data-only) fallthrough below rather than joining prekey/ciphertext.
  */
 export function wakeKindOf(
   message: { readonly type?: string, readonly callOffer?: boolean } | undefined,

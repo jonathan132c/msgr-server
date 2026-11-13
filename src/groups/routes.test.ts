@@ -348,6 +348,31 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(sorted(kinds)).toEqual([{ aci: b, deviceId: 1, kind: 'alertable' }, { aci: b, deviceId: 2, kind: 'alertable' }])
   })
 
+  it('MSGR-23.1-SERVER: a group story fanned out to three member devices expires 24 h after storage on every row and wakes each in the background', async () => {
+    const kinds: Array<{ aci: string, deviceId: number, kind: WakeKind }> = []
+    const mailbox = new class extends MailboxNotifier {
+      override notify(aci: string, deviceId: number, onError?: (err: unknown) => void, kind: WakeKind = 'ordinary'): void {
+        kinds.push({ aci, deviceId, kind })
+        super.notify(aci, deviceId, onError, kind)
+      }
+    }()
+    app = appWith(new LogCapture(), mailbox)
+    const a = await account({ 1: 11 })
+    const b = await account({ 1: 21, 2: 22 })
+    const c = await account({ 1: 31 })
+    const g = await create(a, [{ aci: b, role: 'member' }, { aci: c, role: 'member' }])
+    const targets: [string, number, number][] = [[b, 1, 21], [b, 2, 22], [c, 1, 31]]
+
+    const sent = await inject('PUT', `${GROUPS}/${g}/messages`, a, batch(targets, 'story'))
+    expect(sent.statusCode, sent.body).toBe(200)
+    const { rows } = await pool.query<{ type: number, day: boolean }>(
+      `SELECT type, expires_at = server_timestamp + interval '24 hours' AS day FROM messages WHERE group_id = $1`,
+      [g],
+    )
+    expect(rows).toEqual([{ type: 7, day: true }, { type: 7, day: true }, { type: 7, day: true }])
+    expect(sorted(kinds)).toEqual(sorted(targets.map(([aci, deviceId]) => ({ aci, deviceId, kind: 'ordinary' as WakeKind }))))
+  })
+
   it('MSGR-6.1 AC3: a 3-member group with 5 devices total and a batch addressing all 5 stores 5 envelopes; a removed member gets none of the next', async () => {
     // A sends from its only device; addressing the sending device is optional
     // (leaving it out is valid too), so "all 5 devices" includes A's own.

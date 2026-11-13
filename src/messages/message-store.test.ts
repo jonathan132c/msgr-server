@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runMigrations } from '../db/migrate.js'
 import { announceDbSkip, resetSchema, scratchPool, testDbUrl } from '../testing/fixtures.js'
 import { ENVELOPE_TYPE_CODES, ENVELOPE_TYPES, envelopeTypeOf } from './envelope-type.js'
-import { MAILBOX_CAP, MessageStore } from './message-store.js'
+import { MAILBOX_CAP, MESSAGE_TTL_DAYS, MessageStore, STORY_TTL_HOURS } from './message-store.js'
 import type { MessageBatch, OutgoingEnvelope } from './message-store.js'
 
 const DB_SUITE = 'message store (database: MSGR_TEST_DATABASE_URL)'
@@ -17,6 +17,13 @@ describe('envelope type codes', () => {
     for (const type of ENVELOPE_TYPES) expect(envelopeTypeOf(ENVELOPE_TYPE_CODES[type])).toBe(type)
     expect(ENVELOPE_TYPE_CODES.ciphertext).toBe(1)
     expect(envelopeTypeOf(99)).toBeUndefined()
+  })
+
+  it('MSGR-23.1-SERVER: pins the whole persisted code map, story appended as 7 and last in the schema enum', () => {
+    expect(ENVELOPE_TYPE_CODES).toEqual({ ciphertext: 1, prekey: 2, receipt: 3, typing: 4, sync: 5, call: 6, story: 7 })
+    expect(ENVELOPE_TYPES).toEqual(['prekey', 'ciphertext', 'receipt', 'typing', 'sync', 'call', 'story'])
+    expect(envelopeTypeOf(7)).toBe('story')
+    expect(envelopeTypeOf(8)).toBeUndefined()
   })
 })
 
@@ -94,6 +101,25 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       [recipient],
     )
     expect(stored.map((r) => r.guid)).toEqual(result.guids)
+  })
+
+  it('MSGR-23.1-SERVER: a story row expires exactly STORY_TTL_HOURS after storage, a ciphertext row MESSAGE_TTL_DAYS', async () => {
+    const sender = await account({ 1: 1 })
+    const recipient = await account({ 1: 10, 2: 20 })
+    const story: OutgoingEnvelope = { ...out(1, 10), type: ENVELOPE_TYPE_CODES.story }
+    expect((await store.storeBatch(to(recipient, sender, [story, out(2, 20)]))).kind).toBe('stored')
+    const { rows: stored } = await pool.query<{ type: number, story_ttl: boolean, message_ttl: boolean }>(
+      `SELECT type,
+              expires_at = server_timestamp + make_interval(hours => $2) AS story_ttl,
+              expires_at = server_timestamp + make_interval(days => $3) AS message_ttl
+       FROM messages WHERE destination_aci = $1 ORDER BY destination_device_id`,
+      [recipient, STORY_TTL_HOURS, MESSAGE_TTL_DAYS],
+    )
+    expect(STORY_TTL_HOURS).toBe(24)
+    expect(stored).toEqual([
+      { type: 7, story_ttl: true, message_ttl: false },
+      { type: ENVELOPE_TYPE_CODES.ciphertext, story_ttl: false, message_ttl: true },
+    ])
   })
 
   it('answers unknown-recipient for an aci with no account', async () => {
