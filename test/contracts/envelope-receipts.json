@@ -1,0 +1,1279 @@
+{
+  "ticket": "MSGR-23.1-SERVER",
+  "sourceRevision": "7d758c5f05f9d3df12a02a7a2546499b2b2b7e74",
+  "contractNames": [
+    "msgr-server-envelope-type-v1"
+  ],
+  "generatedBy": "scripts/envelope-contract-receipts.mjs",
+  "command": "python3 <gantry>/.claude/skills/run-ticket-lane/engine/contract_gate.py <isolated>/instance MSGR-23.1-SERVER --worktree <worktree|mutant>",
+  "engine": [
+    {
+      "file": "contract_gate.py",
+      "sha256": "df177c4fd92b1963c4855bd2432b9665368aae2a6fe7ac4b1516a0db16ab4355"
+    },
+    {
+      "file": "contract_checkers.py",
+      "sha256": "b971ed91cd3618b713a200e89133c28833afef0e5e2287d22d105f7fa7d87b2f"
+    },
+    {
+      "file": "lane_contracts.py",
+      "sha256": "6a288beff9609f71b5c15ad1c1d22e525b0e892613f4aa44c378eb49993b686c"
+    },
+    {
+      "file": "lane_lib.py",
+      "sha256": "8ff741234d911139b22950c3f35400a0f5980572de66defae04fb2f4f7c8b3e2"
+    }
+  ],
+  "assignedNames": [
+    "msgr-server-envelope-type-v1"
+  ],
+  "consumedNames": [],
+  "referencedFiles": [],
+  "uncoveredNames": [],
+  "boundaries": {
+    "nullable": "exercised (type nullable: true)",
+    "optional": "exercised (type optional: true)",
+    "enum": "exercised (story spelled Story; an extra value stories)",
+    "version": "none on the wire: no envelope carries a version field; the version is the immutable -v1 name, and a renamed fact breaks the v1 consumers (the wire-name mismatch scenario)"
+  },
+  "producerProposal": {
+    "record": "contracts/msgr-23-1-server.yaml",
+    "sha256": "f02c8591cb1a092751cdd51bd480c78282fc10b36e456826026e5fb2f50d5388"
+  },
+  "mutationsFile": {
+    "record": "test/contracts/envelope-mutations.json",
+    "sha256": "d44339bbfaae5f49f000f772c846eebfbe2f5eb95420afe838cc545ac90e55a0"
+  },
+  "consumerFixtures": [
+    {
+      "key": "MSGR-23.2-ANDROID",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+      "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+    },
+    {
+      "key": "MSGR-23.3-IOS",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+      "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+    },
+    {
+      "key": "MSGR-23.4-DESKTOP",
+      "coverage": "expectation-fixture",
+      "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+      "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+    }
+  ],
+  "isolatedStore": {
+    "publishedRecords": [
+      {
+        "file": "contracts/msgr-1-10-server.yaml",
+        "key": "MSGR-1.10-SERVER",
+        "sha256": "a098f10c04f2218a5df53967f3c3505e01d9f1ed9cccc50eee12fd768f4876c2"
+      },
+      {
+        "file": "contracts/msgr-1-11-server.yaml",
+        "key": "MSGR-1.11-SERVER",
+        "sha256": "92e661d0f58802e0343706c3edb7da67afb32ada65a4d908534163eac0376ea6"
+      },
+      {
+        "file": "contracts/msgr-1-12-server.yaml",
+        "key": "MSGR-1.12-SERVER",
+        "sha256": "74373822bfdedcbe93527e1a515bbc70f65a5881bf4bc5ae0946d81da91c6ffc"
+      },
+      {
+        "file": "contracts/msgr-1-13-server.yaml",
+        "key": "MSGR-1.13-SERVER",
+        "sha256": "14889947af353971d34a7e489eee0366a8610a566bc5c3201a59b02fb635b01e"
+      },
+      {
+        "file": "contracts/msgr-1-14-server.yaml",
+        "key": "MSGR-1.14-SERVER",
+        "sha256": "7a4b113d59537de5f652ac5e0261e08330cd1ae307f0f85f1302865a4eb3b6fe"
+      },
+      {
+        "file": "contracts/msgr-1-15-server.yaml",
+        "key": "MSGR-1.15-SERVER",
+        "sha256": "6fedbea3332f8b2d82e5a087c843749a2cfccf71ae7fdf1cf4db1a25990ceff8"
+      },
+      {
+        "file": "contracts/msgr-11-126-desktop.yaml",
+        "key": "MSGR-11.126-DESKTOP",
+        "sha256": "a1bfa7dd2f3edaac2e54b69346ba1abc28048c399a3e5593f9d21b3d4214b0ee"
+      },
+      {
+        "file": "contracts/msgr-12-1-desktop.yaml",
+        "key": "MSGR-12.1-DESKTOP",
+        "sha256": "c21d461685d66a846e4f33f12b69d2b7ebacda0085d8382f9ffa8b3ae9cb0018"
+      },
+      {
+        "file": "contracts/msgr-12-10-desktop.yaml",
+        "key": "MSGR-12.10-DESKTOP",
+        "sha256": "0fa42c493aaacf7f89708ffcbfb8ef5ca835e04c853f2c50db9520094163309c"
+      },
+      {
+        "file": "contracts/msgr-12-11-desktop.yaml",
+        "key": "MSGR-12.11-DESKTOP",
+        "sha256": "4ba20ff2fba74b69a8d73032d42d05b1a8bd995de28d4df54f3ca56cdf29a16d"
+      },
+      {
+        "file": "contracts/msgr-12-12-desktop.yaml",
+        "key": "MSGR-12.12-DESKTOP",
+        "sha256": "c6e53b968d34ffb6d7598422e324a6735bf8fb9d7f4ad83e556be17f4c877e41"
+      },
+      {
+        "file": "contracts/msgr-12-13-desktop.yaml",
+        "key": "MSGR-12.13-DESKTOP",
+        "sha256": "5af77359c1b102708970a537ca2477a1fd3c55565ac47120d9b1bbe9d540257c"
+      },
+      {
+        "file": "contracts/msgr-12-3-desktop.yaml",
+        "key": "MSGR-12.3-DESKTOP",
+        "sha256": "dac4e5e22efc47cf66303798ea1e299ca428f08db212cdd4f595ad6a63107907"
+      },
+      {
+        "file": "contracts/msgr-12-5-desktop.yaml",
+        "key": "MSGR-12.5-DESKTOP",
+        "sha256": "7e023f8f83fba39de1a228304fecdbe2c94e073be91fab50820843b1b92f6622"
+      },
+      {
+        "file": "contracts/msgr-12-6-desktop.yaml",
+        "key": "MSGR-12.6-DESKTOP",
+        "sha256": "5eabcea16d52defbd913ddba73fcea9e89c8dfb344ab13ec6fdea2531281b396"
+      },
+      {
+        "file": "contracts/msgr-12-7-desktop.yaml",
+        "key": "MSGR-12.7-DESKTOP",
+        "sha256": "921f94251294093f800cedd965c1b6f4ffd93de09dddcf0b5ae93ba34097f0e8"
+      },
+      {
+        "file": "contracts/msgr-12-8-desktop.yaml",
+        "key": "MSGR-12.8-DESKTOP",
+        "sha256": "9446ec9c1aeae116915089b2ef78fa63893d39ba2b5a61eec5202c2915458532"
+      },
+      {
+        "file": "contracts/msgr-12-9-desktop.yaml",
+        "key": "MSGR-12.9-DESKTOP",
+        "sha256": "826cef48624d51c0d3ad7b7325179b29173eae1ecf7b9223653223c7e105fcee"
+      },
+      {
+        "file": "contracts/msgr-13-2-desktop.yaml",
+        "key": "MSGR-13.2-DESKTOP",
+        "sha256": "65d7b28268dd6dbc140d7a8d93690b3447111b5c462f9ca403c06988021f9d62"
+      },
+      {
+        "file": "contracts/msgr-13-3-desktop.yaml",
+        "key": "MSGR-13.3-DESKTOP",
+        "sha256": "e935746383e55ac41794ebada6f1d61e6d771ba45cac786c8dc2930360856aff"
+      },
+      {
+        "file": "contracts/msgr-13-4-desktop.yaml",
+        "key": "MSGR-13.4-DESKTOP",
+        "sha256": "7a99d62d9d21932199eeb142ebd8ef911dbda579f143ec7000a5f5acba38cb76"
+      },
+      {
+        "file": "contracts/msgr-13-5-desktop.yaml",
+        "key": "MSGR-13.5-DESKTOP",
+        "sha256": "9264317a06f84dd62d4f349faff169a97eb09f3d195e6978b9bf08e5ac42e918"
+      },
+      {
+        "file": "contracts/msgr-13-6-desktop.yaml",
+        "key": "MSGR-13.6-DESKTOP",
+        "sha256": "b530403b028ea976a84d2b6eeed98b6bb744b40495c68c225e69e52990d5edf9"
+      },
+      {
+        "file": "contracts/msgr-13-7-desktop.yaml",
+        "key": "MSGR-13.7-DESKTOP",
+        "sha256": "599c2623a74130d6642d2bdcc4051fe2d8564bcd225a17760a23ab6876b39867"
+      },
+      {
+        "file": "contracts/msgr-13-8-desktop.yaml",
+        "key": "MSGR-13.8-DESKTOP",
+        "sha256": "f4ef8740c130e6780a84e5d40120bcca7c800218e415d1838f0e9bf41277ac83"
+      },
+      {
+        "file": "contracts/msgr-14-1-desktop.yaml",
+        "key": "MSGR-14.1-DESKTOP",
+        "sha256": "72c46b3296cc30e3b270b56c418f1fd39e5c66f54df00a6dab6551679d27153f"
+      },
+      {
+        "file": "contracts/msgr-14-10-desktop.yaml",
+        "key": "MSGR-14.10-DESKTOP",
+        "sha256": "7abb113177cee9b2ca57b6ccbb79838345385636537eb39ca51e326892ab79f2"
+      },
+      {
+        "file": "contracts/msgr-14-11-desktop.yaml",
+        "key": "MSGR-14.11-DESKTOP",
+        "sha256": "cb8d78b1f8149ff54b53698a6da416ef204ec1b7108e03a10faf4ac95e863661"
+      },
+      {
+        "file": "contracts/msgr-14-12-desktop.yaml",
+        "key": "MSGR-14.12-DESKTOP",
+        "sha256": "867b93559c53797cae9ef1c604ec4a4903f2126291a4dd765ba92c2625a29a3c"
+      },
+      {
+        "file": "contracts/msgr-14-15-desktop.yaml",
+        "key": "MSGR-14.15-DESKTOP",
+        "sha256": "33c6b72638dee48d5037c7dd567c3f9ebd2a9d6586a7205e370f9927601a9cad"
+      },
+      {
+        "file": "contracts/msgr-14-16-desktop.yaml",
+        "key": "MSGR-14.16-DESKTOP",
+        "sha256": "bce703042c5897bcfd49efbf9d391d1a8f459125124792070c931d2ae033e561"
+      },
+      {
+        "file": "contracts/msgr-14-2-desktop.yaml",
+        "key": "MSGR-14.2-DESKTOP",
+        "sha256": "15d3b222d0c00f6705da708d0e0de3c135f9c1c118566df4200b02b21968e4a2"
+      },
+      {
+        "file": "contracts/msgr-14-20-desktop.yaml",
+        "key": "MSGR-14.20-DESKTOP",
+        "sha256": "1217ddbed370130c883bfe7ee3088d5f0c9bd0d03aa39b4f79754fc01870b577"
+      },
+      {
+        "file": "contracts/msgr-14-23-desktop.yaml",
+        "key": "MSGR-14.23-DESKTOP",
+        "sha256": "718a9f0f2801ce85deaa74d2344376278416785e8db91b6a22a3e61174821406"
+      },
+      {
+        "file": "contracts/msgr-14-3-desktop.yaml",
+        "key": "MSGR-14.3-DESKTOP",
+        "sha256": "90f213eb604b40b88b1fa3d2277a2b55949b196c19fcf95b9c52df1d2c59f87c"
+      },
+      {
+        "file": "contracts/msgr-14-4-desktop.yaml",
+        "key": "MSGR-14.4-DESKTOP",
+        "sha256": "29ead07b7586deed738bbaa857b7860f561eda4aef60db5954355463346b0b8a"
+      },
+      {
+        "file": "contracts/msgr-14-5-desktop.yaml",
+        "key": "MSGR-14.5-DESKTOP",
+        "sha256": "90338be16134af590bc62a3c9fe67746bb0cc5ed3d12344a5be87aa0246a355f"
+      },
+      {
+        "file": "contracts/msgr-14-6-desktop.yaml",
+        "key": "MSGR-14.6-DESKTOP",
+        "sha256": "01c19019329b6e8a324d54313a79fa994daf165c4345666f19db02a9a6d8d559"
+      },
+      {
+        "file": "contracts/msgr-14-7-desktop.yaml",
+        "key": "MSGR-14.7-DESKTOP",
+        "sha256": "74bc4ae33822a7784dd9ef2918ed125c60c0008ad1d365a6218f247361480127"
+      },
+      {
+        "file": "contracts/msgr-14-8-desktop.yaml",
+        "key": "MSGR-14.8-DESKTOP",
+        "sha256": "6ddf961e3f323ac25123bcb1f2b1a69d8010a219449dc847a096399eb0d88570"
+      },
+      {
+        "file": "contracts/msgr-14-9-desktop.yaml",
+        "key": "MSGR-14.9-DESKTOP",
+        "sha256": "917cee3052186553df843cd9c315e03b31ab531b9601770aad9bd3302b9bde60"
+      },
+      {
+        "file": "contracts/msgr-15-2-desktop.yaml",
+        "key": "MSGR-15.2-DESKTOP",
+        "sha256": "18bbd67fd4b8539733f91e4a55c127db72ef3c556b036ea6cf17fcd63e04e8c3"
+      },
+      {
+        "file": "contracts/msgr-15-7-desktop.yaml",
+        "key": "MSGR-15.7-DESKTOP",
+        "sha256": "d55b775e786b0d9b8e0cd1becb4e8aaa08e4a17a09dfcaad91871b89c9059bd3"
+      },
+      {
+        "file": "contracts/msgr-15-8-desktop.yaml",
+        "key": "MSGR-15.8-DESKTOP",
+        "sha256": "ad7b6cb3ee3c44c3f124d7587604e146556217461288e0b54bac627d12c99e01"
+      },
+      {
+        "file": "contracts/msgr-15-9-desktop.yaml",
+        "key": "MSGR-15.9-DESKTOP",
+        "sha256": "58de2de69188aeacdeb2ba4f4e7fc89c8e317d75d0c5404718665bc0a43dd0ab"
+      },
+      {
+        "file": "contracts/msgr-16-12-desktop.yaml",
+        "key": "MSGR-16.12-DESKTOP",
+        "sha256": "a4787bb188d11030df49e41487bdb60d91091c60a7ba4e04144304bd44672566"
+      },
+      {
+        "file": "contracts/msgr-16-13-desktop.yaml",
+        "key": "MSGR-16.13-DESKTOP",
+        "sha256": "752c9ea9e7598a5992b7b476ba6288c3871f16d3c452545051699febaf60a493"
+      },
+      {
+        "file": "contracts/msgr-16-15-desktop.yaml",
+        "key": "MSGR-16.15-DESKTOP",
+        "sha256": "4714fa4c44c7f18e267b9f9ad9a1af69016367c00c25611dba1c7571a0336f11"
+      },
+      {
+        "file": "contracts/msgr-16-17-desktop.yaml",
+        "key": "MSGR-16.17-DESKTOP",
+        "sha256": "da82ca00f21de08fc29dad99beb6058898429f00910b8873f1633c1dbe431ece"
+      },
+      {
+        "file": "contracts/msgr-16-4-desktop.yaml",
+        "key": "MSGR-16.4-DESKTOP",
+        "sha256": "2e3c25695adf4e0b5ba511a3cc81e5f6c15ad803d688dd2fae0792ad32d045c2"
+      },
+      {
+        "file": "contracts/msgr-18-4-android.yaml",
+        "key": "MSGR-18.4-ANDROID",
+        "sha256": "0b06acbb6abfb806f82ec25a749f614ef35242f1fe5cc02a69c017f28bdca419"
+      },
+      {
+        "file": "contracts/msgr-18-5-ios.yaml",
+        "key": "MSGR-18.5-IOS",
+        "sha256": "f4d6475145f3b53ca5d6c555e112060dd1a3bdf58150655df7a13c9690c7a399"
+      },
+      {
+        "file": "contracts/msgr-2-12-ios.yaml",
+        "key": "MSGR-2.12-IOS",
+        "sha256": "647c91263bc7be3e9bef7679813139821a75f72751f0473409d5630dd0111dff"
+      },
+      {
+        "file": "contracts/msgr-2-15-ios.yaml",
+        "key": "MSGR-2.15-IOS",
+        "sha256": "a47b56f5afbf3b4d43a6c80c955c4f129c094ef70a7f550a1e1342a82eb59aaa"
+      },
+      {
+        "file": "contracts/msgr-2-8-android.yaml",
+        "key": "MSGR-2.8-ANDROID",
+        "sha256": "9b8fc085d5a55d1289b11b74ae2e61688735def49c44315188f76df099c94d57"
+      },
+      {
+        "file": "contracts/msgr-2-9-ios.yaml",
+        "key": "MSGR-2.9-IOS",
+        "sha256": "bd102798197ba01f7b87e5486ca0bb0606136dab4bfa2ae11511cf30a1f170d4"
+      },
+      {
+        "file": "contracts/msgr-3-19-android.yaml",
+        "key": "MSGR-3.19-ANDROID",
+        "sha256": "912f8a6ed3cd5ee0f5e9e311bd69f1c14d48e1c0f9877b4c1a87330672a1358b"
+      },
+      {
+        "file": "contracts/msgr-3-4-android.yaml",
+        "key": "MSGR-3.4-ANDROID",
+        "sha256": "e1a2cbdffc21a0673adb64d9f2c99286239aefeaacffe09eddef5d1aa49b612d"
+      },
+      {
+        "file": "contracts/msgr-3-6-android.yaml",
+        "key": "MSGR-3.6-ANDROID",
+        "sha256": "55b5d7f3d91db63cdb9bece725b876e194913609fc5e215dd02d9d5f0dd9f186"
+      },
+      {
+        "file": "contracts/msgr-3-7-android.yaml",
+        "key": "MSGR-3.7-ANDROID",
+        "sha256": "86d4109f8fa098a754a876555f0770339c8af9956897738b159a10152da0fa87"
+      },
+      {
+        "file": "contracts/msgr-4-22-ios.yaml",
+        "key": "MSGR-4.22-IOS",
+        "sha256": "468f88a1e31a0b74589310c734e97ddcfb90233c9c125514b2e142c2545fb897"
+      },
+      {
+        "file": "contracts/msgr-5-12-android.yaml",
+        "key": "MSGR-5.12-ANDROID",
+        "sha256": "5b68097899ddb81f7d715791a5691fef872102ec9b7dc0833054c64b96f7a414"
+      },
+      {
+        "file": "contracts/msgr-5-13-ios.yaml",
+        "key": "MSGR-5.13-IOS",
+        "sha256": "af8f1ee0b2748e7fb2fdfb35914004428e1e49ce336b8a37ff46724a17c80c6b"
+      },
+      {
+        "file": "contracts/msgr-5-14-android.yaml",
+        "key": "MSGR-5.14-ANDROID",
+        "sha256": "ba6d403e4767f8fcc686e8bc5f96f575af24e898d4ba2251dde012fba3d05ad4"
+      },
+      {
+        "file": "contracts/msgr-5-15-ios.yaml",
+        "key": "MSGR-5.15-IOS",
+        "sha256": "fc6e45f41ab831ac60bc83a10ef577b74015328c798981d0350fd24029091e1c"
+      },
+      {
+        "file": "contracts/msgr-5-4-android.yaml",
+        "key": "MSGR-5.4-ANDROID",
+        "sha256": "c7b55edf82850347452af6dc0faa1c41677c4c80545d319ce6db35a6cbae9738"
+      },
+      {
+        "file": "contracts/msgr-5-5-ios.yaml",
+        "key": "MSGR-5.5-IOS",
+        "sha256": "7a9be3c640548d30662ed7fc42ad1fa30558c8c51febbe8105cf0c1193d78f37"
+      },
+      {
+        "file": "contracts/msgr-5-6-android.yaml",
+        "key": "MSGR-5.6-ANDROID",
+        "sha256": "1fdac270f269f595c4ae7f33aba51b5fdb6112346b13a237255e55e99ed508e9"
+      },
+      {
+        "file": "contracts/msgr-6-2-android.yaml",
+        "key": "MSGR-6.2-ANDROID",
+        "sha256": "35d0d36b1dd92fde26acbb3e9ccca592e1dacbcbc7395835e4cc3f30bf6fa98e"
+      },
+      {
+        "file": "contracts/msgr-6-4-android.yaml",
+        "key": "MSGR-6.4-ANDROID",
+        "sha256": "e3123f6a2a8ba2cfa1e4e7bd6729c425e363ea290e80d581393c0d0ccff6a041"
+      },
+      {
+        "file": "contracts/msgr-7-2-android.yaml",
+        "key": "MSGR-7.2-ANDROID",
+        "sha256": "44dbd3e1b3c44518d0283c80df88736b7a3767769d58ca99adfd8a43ff3b7498"
+      },
+      {
+        "file": "contracts/msgr-7-4-ios.yaml",
+        "key": "MSGR-7.4-IOS",
+        "sha256": "8bfc00b5fcc94a24b7028d27c35e1a940cfdfed14d3c78d67f362522a2c733e3"
+      },
+      {
+        "file": "contracts/msgr-7-5-ios.yaml",
+        "key": "MSGR-7.5-IOS",
+        "sha256": "c2a9d914431ca6db4d8eadcc983e10cf93dc43b54c709b1c69f79d653a3b4cbe"
+      },
+      {
+        "file": "contracts/msgr-7-6-ios.yaml",
+        "key": "MSGR-7.6-IOS",
+        "sha256": "a2f2ccdc5705573e8e84b5efe43a8388e781eedbb831771582288c46a55f66bf"
+      },
+      {
+        "file": "contracts/msgr-8-2-android.yaml",
+        "key": "MSGR-8.2-ANDROID",
+        "sha256": "59e6b2f57898830d6b3e9538c25210a3eaa783cd676577c959866d2a15e48c72"
+      },
+      {
+        "file": "contracts/msgr-9-2-android.yaml",
+        "key": "MSGR-9.2-ANDROID",
+        "sha256": "83606c061aec2dad19f8f587ce22ecaa2262e6be9a03a0f69a3af6d2b5075d62"
+      },
+      {
+        "file": "contracts/msgr-9-4-ios.yaml",
+        "key": "MSGR-9.4-IOS",
+        "sha256": "f4fb21640cef59104712b6348b52c2ab1254b7ac68140513375cd2208d0e22e2"
+      }
+    ],
+    "candidates": [
+      {
+        "record": "contracts/msgr-23-1-server.yaml",
+        "as": "contracts/msgr-23-1-server.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+        "as": "contracts/msgr-23-2-android.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+        "as": "contracts/msgr-23-3-ios.yaml"
+      },
+      {
+        "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+        "as": "contracts/msgr-23-4-desktop.yaml"
+      }
+    ]
+  },
+  "registeredStoreConsumers": [],
+  "resolved": {
+    "msgr-server-envelope-type-v1": {
+      "consumers": [
+        {
+          "key": "MSGR-23.2-ANDROID",
+          "requires": {
+            "fields": [
+              "type"
+            ],
+            "wire": {
+              "type": {
+                "enum": [
+                  "prekey",
+                  "ciphertext",
+                  "receipt",
+                  "typing",
+                  "sync",
+                  "call",
+                  "story"
+                ],
+                "name": "type",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-23.3-IOS",
+          "requires": {
+            "fields": [
+              "type"
+            ],
+            "wire": {
+              "type": {
+                "enum": [
+                  "prekey",
+                  "ciphertext",
+                  "receipt",
+                  "typing",
+                  "sync",
+                  "call",
+                  "story"
+                ],
+                "name": "type",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        },
+        {
+          "key": "MSGR-23.4-DESKTOP",
+          "requires": {
+            "fields": [
+              "type"
+            ],
+            "wire": {
+              "type": {
+                "enum": [
+                  "prekey",
+                  "ciphertext",
+                  "receipt",
+                  "typing",
+                  "sync",
+                  "call",
+                  "story"
+                ],
+                "name": "type",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          }
+        }
+      ],
+      "producers": [
+        {
+          "key": "MSGR-23.1-SERVER",
+          "spec": {
+            "fields": [
+              "type"
+            ],
+            "wire": {
+              "type": {
+                "enum": [
+                  "prekey",
+                  "ciphertext",
+                  "receipt",
+                  "typing",
+                  "sync",
+                  "call",
+                  "story"
+                ],
+                "name": "type",
+                "nullable": false,
+                "optional": false
+              }
+            }
+          },
+          "type": "mock"
+        }
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "scenario": "compatible candidate pair",
+      "expectedExit": 0,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-23-1-server.yaml",
+        "sha256": "f02c8591cb1a092751cdd51bd480c78282fc10b36e456826026e5fb2f50d5388"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "enum boundary (story emitted as Story, a spelling no consumer decodes)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "        - story\n",
+          "to": "        - Story\n"
+        },
+        "sha256": "a98c52dd472a802e456d56c5b4098e2fc3d2cd934458944aed0960c1e574f82c"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID: field 'type': producer emits ['Story'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-23.3-IOS: field 'type': producer emits ['Story'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-23.4-DESKTOP: field 'type': producer emits ['Story'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-23.2-ANDROID: field 'type': consumer expects ['story'] which the producer never emits (dead branch — advisory, non-blocking)",
+          "MSGR-23.3-IOS: field 'type': consumer expects ['story'] which the producer never emits (dead branch — advisory, non-blocking)",
+          "MSGR-23.4-DESKTOP: field 'type': consumer expects ['story'] which the producer never emits (dead branch — advisory, non-blocking)"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "enum boundary (producer also emits stories, which no consumer enum lists)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "        - story\n",
+          "to": "        - story\n        - stories\n"
+        },
+        "sha256": "d27a6dcb2ffe30ef376a67c5ece044a3895f55b5b2b193f02110b72dd9948ef0"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID: field 'type': producer emits ['stories'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-23.3-IOS: field 'type': producer emits ['stories'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)",
+          "MSGR-23.4-DESKTOP: field 'type': producer emits ['stories'] which the consumer's enum ['call', 'ciphertext', 'prekey', 'receipt', 'story', 'sync', 'typing'] cannot decode (exact, case-sensitive wire spellings; declare coercesUnknown: true if the consumer coerces unknowns)"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "required-field removal (the envelope drops type)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "    fields:\n    - type\n",
+          "to": "    fields: []\n"
+        },
+        "sha256": "fee9f5910ec639723915e773d94df23053cba5e9182a24440b20c822af47a462"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID requires field(s) ['type'] absent from the proposed contract",
+          "MSGR-23.3-IOS requires field(s) ['type'] absent from the proposed contract",
+          "MSGR-23.4-DESKTOP requires field(s) ['type'] absent from the proposed contract"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "wire-name mismatch (type serialized as envelopeType)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "        name: type\n",
+          "to": "        name: envelopeType\n"
+        },
+        "sha256": "ad8a7fa2b96946ac12b65b05abbe34c0550222c13becc281e34420f91b603e0d"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID: field 'type': producer serializes it as 'envelopeType' but the consumer decodes 'type'",
+          "MSGR-23.3-IOS: field 'type': producer serializes it as 'envelopeType' but the consumer decodes 'type'",
+          "MSGR-23.4-DESKTOP: field 'type': producer serializes it as 'envelopeType' but the consumer decodes 'type'"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "nullable boundary (type nullable: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "        nullable: false\n",
+          "to": "        nullable: true\n"
+        },
+        "sha256": "a5222e75ea2a98a427d24d403aec272f7293efdc76a23370e67be2aca5ffdd7f"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID: field 'type': producer may emit null but the consumer cannot decode null",
+          "MSGR-23.3-IOS: field 'type': producer may emit null but the consumer cannot decode null",
+          "MSGR-23.4-DESKTOP: field 'type': producer may emit null but the consumer cannot decode null"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "optional boundary (type optional: true)",
+      "expectedExit": 1,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "        optional: false\n",
+          "to": "        optional: true\n"
+        },
+        "sha256": "fc8939718414779de3daa019e89c9ce2fbc36b2d714c569c80df45f7e80ac98d"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 1,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": true,
+        "breaking_consumers": [
+          "MSGR-23.2-ANDROID",
+          "MSGR-23.3-IOS",
+          "MSGR-23.4-DESKTOP"
+        ],
+        "details": [
+          "MSGR-23.2-ANDROID: field 'type': producer may omit it but the consumer requires it present",
+          "MSGR-23.3-IOS: field 'type': producer may omit it but the consumer requires it present",
+          "MSGR-23.4-DESKTOP: field 'type': producer may omit it but the consumer requires it present"
+        ],
+        "severity": "breaking",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable wire assertion (the proposal drops its type wire entry)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "    wire:\n      type:\n        name: type\n        nullable: false\n        optional: false\n        enum:\n        - prekey\n        - ciphertext\n        - receipt\n        - typing\n        - sync\n        - call\n        - story\n",
+          "to": "    wire: {}\n"
+        },
+        "sha256": "63bc2ce6df1022bd4655258677e001755b7c75ebae5d6d02d8324232494e8a32"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-envelope-type-v1: the store's copy of this record publishes wire facts for ['type'] that this proposal dropped; re-carry or update them (a producer proposal must re-carry its `wire:` block — the gate never carries it forward for you)",
+          "msgr-server-envelope-type-v1: could not run — unverifiable wire assertion(s) — publish the producer's `wire:` block for the named field(s), or repair the malformed entry: MSGR-23.2-ANDROID: field 'type': the consumer asserts wire facts the producer publishes none for; MSGR-23.3-IOS: field 'type': the consumer asserts wire facts the producer publishes none for; MSGR-23.4-DESKTOP: field 'type': the consumer asserts wire facts the producer publishes none for"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "unverifiable: unknown checker type artifact (type: artifact)",
+      "expectedExit": 2,
+      "countsAsEvidence": true,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "mutant-of-candidate-proposal",
+        "contract": "msgr-server-envelope-type-v1",
+        "mutation": {
+          "from": "- name: msgr-server-envelope-type-v1\n  type: mock\n",
+          "to": "- name: msgr-server-envelope-type-v1\n  type: artifact\n"
+        },
+        "sha256": "ae2ec41e64d2e826ad6e9d557e5964eccece0a74cb1aa7352d3581e4cf216d52"
+      },
+      "consumers": {
+        "msgr-server-envelope-type-v1": [
+          {
+            "key": "MSGR-23.2-ANDROID",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+            "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30"
+          },
+          {
+            "key": "MSGR-23.3-IOS",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+            "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd"
+          },
+          {
+            "key": "MSGR-23.4-DESKTOP",
+            "coverage": "expectation-fixture",
+            "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+            "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b"
+          }
+        ]
+      },
+      "exit": 2,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "artifact"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-envelope-type-v1: could not run — unknown checker type 'artifact' (expected mock | graphql | graphql-sdl | openapi)"
+        ],
+        "severity": "unknown",
+        "error": true,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "no consumer in the store (rejected as a no-op, never compatibility evidence)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-23-1-server.yaml",
+        "sha256": "f02c8591cb1a092751cdd51bd480c78282fc10b36e456826026e5fb2f50d5388"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-envelope-type-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": false,
+        "reasons": []
+      },
+      "stderr": "",
+      "pass": true
+    },
+    {
+      "scenario": "consumer-only record gated (exposes nothing, so dependsOn is never checked: rejected as a no-op)",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": null,
+      "consumers": {},
+      "consumerOnly": [
+        {
+          "key": "MSGR-23.2-ANDROID",
+          "record": "test/contracts/msgr-23-2-android.expectation.yaml",
+          "sha256": "b247feff18ca37dff0bcb75981188e9fd57bb36573f19b6958eea5c18ed04a30",
+          "exit": 0,
+          "verdict": {
+            "key": "MSGR-23.2-ANDROID",
+            "contracts": [],
+            "breaking": false,
+            "breaking_consumers": [],
+            "details": [],
+            "severity": "safe",
+            "error": false,
+            "published": false,
+            "reasons": []
+          },
+          "stderr": ""
+        },
+        {
+          "key": "MSGR-23.3-IOS",
+          "record": "test/contracts/msgr-23-3-ios.expectation.yaml",
+          "sha256": "22f7edd0275b5256bf9d15276010b69be69ba943d9db46a084ad259aa311addd",
+          "exit": 0,
+          "verdict": {
+            "key": "MSGR-23.3-IOS",
+            "contracts": [],
+            "breaking": false,
+            "breaking_consumers": [],
+            "details": [],
+            "severity": "safe",
+            "error": false,
+            "published": false,
+            "reasons": []
+          },
+          "stderr": ""
+        },
+        {
+          "key": "MSGR-23.4-DESKTOP",
+          "record": "test/contracts/msgr-23-4-desktop.expectation.yaml",
+          "sha256": "cb522c023175dccc42a40a18aff0615811a6d12c9c798cb8e313bce85ccb0b3b",
+          "exit": 0,
+          "verdict": {
+            "key": "MSGR-23.4-DESKTOP",
+            "contracts": [],
+            "breaking": false,
+            "breaking_consumers": [],
+            "details": [],
+            "severity": "safe",
+            "error": false,
+            "published": false,
+            "reasons": []
+          },
+          "stderr": ""
+        }
+      ],
+      "exit": 0,
+      "pass": true
+    },
+    {
+      "scenario": "publish rehearsal on an isolated copy of the real store, read back",
+      "expectedExit": 0,
+      "countsAsEvidence": false,
+      "producer": {
+        "key": "MSGR-23.1-SERVER",
+        "source": "candidate-proposal",
+        "record": "contracts/msgr-23-1-server.yaml",
+        "sha256": "f02c8591cb1a092751cdd51bd480c78282fc10b36e456826026e5fb2f50d5388"
+      },
+      "consumers": {},
+      "exit": 0,
+      "verdict": {
+        "key": "MSGR-23.1-SERVER",
+        "contracts": [
+          {
+            "name": "msgr-server-envelope-type-v1",
+            "type": "mock"
+          }
+        ],
+        "breaking": false,
+        "breaking_consumers": [],
+        "details": [
+          "msgr-server-envelope-type-v1: no consumers in the store — nothing can break"
+        ],
+        "severity": "safe",
+        "error": false,
+        "published": true,
+        "reasons": [],
+        "copied_files": []
+      },
+      "stderr": "",
+      "readBack": {
+        "record": "contracts/msgr-23-1-server.yaml",
+        "sha256": "9a054e32197fa0f11fa848b1bee7f1962cb6db5e78339520aa07bddd827a1f46",
+        "specEqualsProposal": true,
+        "copiedFiles": [],
+        "candidateFixturePublished": false,
+        "publishedRecordsUnchanged": true
+      },
+      "pass": true
+    }
+  ],
+  "allPass": true
+}

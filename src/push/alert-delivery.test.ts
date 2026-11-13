@@ -95,25 +95,52 @@ describe.skipIf(testDbUrl === undefined)(SUITE, () => {
     expect(queued.rows[0]).toEqual({ count: 1 })
   })
 
-  it.each(['receipt', 'sync', 'call'])('keeps %s control traffic silent on an opted-in iPhone', async type => {
+  it.each(['receipt', 'sync', 'call', 'story'])('keeps %s traffic silent on an opted-in iPhone', async type => {
     await register(true)
     await enqueue(type)
     expect(pushes[0]?.headers['apns-push-type']).toBe('background')
     expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
   })
 
-  it.each(['sync', 'receipt'])('keeps %s silent, with no collapse id or sound, while an older ciphertext is still pending (MSGR-1.17-SERVER)', async type => {
-    await register(true)
-    // An older message the phone was already alerted for and has not drained (type code 1 = ciphertext).
+  /** An older message the phone was already alerted for and has not drained (type code 1 = ciphertext). */
+  async function seedAlertedCiphertext(): Promise<void> {
     await pool.query(
       `INSERT INTO messages (guid, destination_aci, destination_device_id, type, content, server_timestamp, expires_at)
        VALUES (gen_random_uuid(), $1, 1, 1, '\\x00', now() - interval '1 minute', now() + interval '1 day')`,
       [recipient],
     )
+  }
+
+  it.each(['sync', 'receipt', 'story'])('keeps %s silent, with no collapse id or sound, while an older ciphertext is still pending (MSGR-1.17-SERVER)', async type => {
+    await register(true)
+    await seedAlertedCiphertext()
     await enqueue(type)
     expect(pushes[0]?.headers['apns-push-type']).toBe('background')
     expect(pushes[0]?.headers).not.toHaveProperty('apns-collapse-id')
     expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
+  })
+
+  it('MSGR-23.1-SERVER: offline with an alerted ciphertext pending, a story sends the background payload and a new ciphertext the alert', async () => {
+    await register(true)
+    await seedAlertedCiphertext()
+    await enqueue('story')
+    expect(pushes[0]?.headers['apns-push-type']).toBe('background')
+    expect(pushes[0]?.headers['apns-priority']).toBe('5')
+    expect(JSON.stringify(pushes[0]?.payload)).not.toContain('alert')
+    expect(pushes[0]?.payload).toEqual({ aps: { 'content-available': 1 } })
+    const story = await pool.query<{ type: number }>('SELECT type FROM messages WHERE destination_aci = $1 AND type = 7', [recipient])
+    expect(story.rowCount).toBe(1)
+  })
+
+  it('MSGR-23.1-SERVER: the same offline device with an alerted ciphertext pending still gets the alert for a new ciphertext', async () => {
+    await register(true)
+    await seedAlertedCiphertext()
+    await enqueue('ciphertext')
+    expect(pushes[0]?.headers['apns-push-type']).toBe('alert')
+    expect(pushes[0]?.payload).toEqual({
+      aps: { alert: { title: 'msgr', body: 'New message' }, sound: 'default', 'content-available': 1, 'mutable-content': 1 },
+      'msgr.remote-alert': true,
+    })
   })
 
   it('sends no push at all for typing; the first push is the alert for the message sent after it (MSGR-5.16-SERVER)', async () => {

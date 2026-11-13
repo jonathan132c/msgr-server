@@ -1,0 +1,29 @@
+# EXPECTATION FIXTURE, not a registered or implemented consumer. MSGR-23.4-DESKTOP (view stories on the
+# linked desktop app) is named by MSGR-23.1-SERVER as a consumer of msgr-server-envelope-type-v1: it
+# decodes the `type` of every delivered envelope, so it must decode every spelling the server emits,
+# story included. It has no implementation or contract record yet, so
+# scripts/envelope-contract-receipts.mjs places this record in an ISOLATED copy of the MSGR contract store
+# only, where contract_gate.py checks the candidate producer proposal contracts/msgr-23-1-server.yaml
+# against it. It is never published, and it proves expected compatibility only, never live consumer
+# registration.
+key: MSGR-23.4-DESKTOP
+coverage: expectation-fixture
+exposes: []
+dependsOn:
+- name: msgr-server-envelope-type-v1
+  requires:
+    fields:
+    - type
+    wire:
+      type:
+        name: type
+        nullable: false
+        optional: false
+        enum:
+        - prekey
+        - ciphertext
+        - receipt
+        - typing
+        - sync
+        - call
+        - story

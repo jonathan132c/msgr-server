@@ -113,6 +113,8 @@ describe('mailbox submission: wiring, auth and schema before any database work (
     ['a string timestamp', batch([envelope(1, 1)], { timestamp: '1700000000123' })],
     ['callOffer: true on a ciphertext envelope (MSGR-8.1)', batch([envelope(1, 1, { callOffer: true })])],
     ['callOffer: true on a sync envelope (MSGR-8.1)', batch([envelope(1, 1, { type: 'sync', callOffer: true })])],
+    ['callOffer: true on a story envelope (MSGR-23.1)', batch([envelope(1, 1, { type: 'story', callOffer: true })])],
+    ['type stories, one letter off the story type (MSGR-23.1)', batch([envelope(1, 1, { type: 'stories' })])],
     ['a non-boolean callOffer (MSGR-8.1)', batch([envelope(1, 1, { type: 'call', callOffer: 'yes' })])],
   ])('rejects %s with 400 before auth', async (_what, payload) => {
     app = withIdlePool()
@@ -145,8 +147,10 @@ describe('mailbox submission: wiring, auth and schema before any database work (
       expect(wakeKindOf({ type })).toBe('alertable')
       expect(wakeKindOf({ type, callOffer: false })).toBe('alertable')
     }
-    for (const type of ['receipt', 'sync', 'call']) {
+    // MSGR-23.1-SERVER: a story is background-only, never alertable.
+    for (const type of ['receipt', 'sync', 'call', 'story']) {
       expect(wakeKindOf({ type })).toBe('ordinary')
+      expect(wakeKindOf({ type, callOffer: false })).toBe('ordinary')
     }
     expect(wakeKindOf({ type: 'call', callOffer: true })).toBe('call-offer')
   })

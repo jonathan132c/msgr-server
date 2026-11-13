@@ -1,0 +1,64 @@
+# MSGR-23.1-SERVER proposal: the SERVER-owned envelope type vocabulary, now carrying story.
+#
+# Source revision: origin/main 7d758c5f05f9d3df12a02a7a2546499b2b2b7e74 (src/messages/envelope-type.ts,
+# src/messages/message-store.ts, src/messages/routes.ts, src/groups/routes.ts).
+# The enum below is copied from ENVELOPE_TYPES in src/messages/envelope-type.ts, the one constant every
+# envelope schema is built from: the PUT /v1/messages/:aci item, the PUT /v1/groups/:id/messages item,
+# and deliveredEnvelopeSchema (the GET /v1/messages item and the WebSocket frame). `type` is required
+# and never null on all three, and the server hands a stored envelope back under the exact spelling it
+# accepted. Spellings are exact and case-sensitive; any other value (stories, Story, plaintext, ...) is
+# a 400 VALIDATION_FAILED before any handler runs.
+#
+# This ticket's change: story is APPENDED (additive for the server; a consumer that decodes `type` into
+# a closed enum must add story or coerce unknowns). Codes 1-6 and the order of the other six are unchanged.
+#
+# Facts the `mock` checker does NOT compare, pinned by src/messages/envelope-contract.test.ts against the
+# live constants, one row per type (persisted messages.type code, the push wake it asks for, retention):
+#   type        code  wake        retention
+#   prekey      2     alertable   30 days
+#   ciphertext  1     alertable   30 days
+#   receipt     3     ordinary    30 days
+#   typing      4     none        30 days
+#   sync        5     ordinary    30 days
+#   call        6     ordinary    30 days
+#   story       7     ordinary    24 hours
+# wake: alertable may raise an APNs alert (MSGR-1.17-SERVER); ordinary is a background wake only
+# (APNs content-available, FCM data-only), so posting a story never rings a phone even while older
+# alert-worthy mail is pending; none stores and drains but never pushes (MSGR-5.16-SERVER); a call
+# envelope flagged callOffer: true is a call-offer wake (MSGR-8.1-SERVER), and callOffer on a story is
+# a 400. retention: expires_at = server_timestamp + STORY_TTL_HOURS (24) for story, + MESSAGE_TTL_DAYS
+# (30 calendar days) for every other type, on the database clock; the expiry sweep deletes the row and
+# GET /v1/messages / the WebSocket drain stop serving it once expires_at has passed, with or without an
+# ack. The relay never looks inside the content of any type.
+#
+# Affected pending consumers: MSGR-23.2-ANDROID, MSGR-23.3-IOS and MSGR-23.4-DESKTOP (story posting and
+# viewing) are assigned msgr-server-envelope-type-v1. None has an implementation or contract record yet,
+# so they are checked only through the expectation fixtures in test/contracts/ (never published,
+# expected compatibility only). No published record names an envelope type contract, so there is no
+# legacy record to reconcile.
+#
+# Gate receipts: scripts/envelope-contract-receipts.mjs runs contract_gate.py on an isolated store copy
+# against those fixtures and the mutations in test/contracts/envelope-mutations.json, retained as
+# test/contracts/envelope-receipts.json and pinned to this file's bytes by
+# src/messages/envelope-contract.test.ts.
+key: MSGR-23.1-SERVER
+exposes:
+- name: msgr-server-envelope-type-v1
+  type: mock
+  spec:
+    fields:
+    - type
+    wire:
+      type:
+        name: type
+        nullable: false
+        optional: false
+        enum:
+        - prekey
+        - ciphertext
+        - receipt
+        - typing
+        - sync
+        - call
+        - story
+dependsOn: []

@@ -119,4 +119,27 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       await app.close()
     }
   })
+
+  it('a story-only backlog is pending for a background recheck but never alert-worthy, and drains as type story (MSGR-23.1-SERVER)', async () => {
+    const sender = await account()
+    const recipient = await account()
+    const app: FastifyInstance = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '100000' }), {
+      accounts: { pool }, logStream: new LogCapture(),
+      push: { senders: { apns: new LogPushSender('apns'), fcm: new LogPushSender('fcm'), 'apns-voip': new LogPushSender('apns-voip') } },
+    })
+    try {
+      const response = await app.inject({
+        method: 'PUT', url: `/v1/messages/${recipient}`, headers: { authorization: basic(sender) },
+        payload: { timestamp: Date.now(), messages: [{ destinationDeviceId: 1, destinationRegistrationId: 11,
+          type: 'story', content: Buffer.from('synthetic opaque ciphertext').toString('base64') }] },
+      })
+      expect(response.statusCode).toBe(200)
+      const store = new MessageStore(pool)
+      expect(await store.hasPending(recipient, 1)).toBe(true)
+      expect(await store.hasPending(recipient, 1, true)).toBe(false)
+      expect((await store.listPending(recipient, 1, 10)).messages.map((e) => e.type)).toEqual(['story'])
+    } finally {
+      await app.close()
+    }
+  })
 })

@@ -7,6 +7,9 @@ import type { EnvelopeType } from './envelope-type.js'
 /** How long an undelivered envelope is kept: expires_at = server timestamp + 30 days (ticket MSGR-1.6). */
 export const MESSAGE_TTL_DAYS = 30
 
+/** How long a story envelope is kept: expires_at = server timestamp + 24 hours, every other type MESSAGE_TTL_DAYS (MSGR-23.1-SERVER). */
+export const STORY_TTL_HOURS = 24
+
 /** Most pending envelopes kept per recipient device; past it the oldest are dropped (ticket MSGR-1.6). */
 export const MAILBOX_CAP = 10_000
 
@@ -117,15 +120,21 @@ export interface MailboxTrim extends MailboxAddress {
 }
 
 /**
- * Insert every row in one statement, each expiring MESSAGE_TTL_DAYS from now.
- * The caller holds the mailbox lock of every destination account and has
- * already checked the rows against the device lists.
+ * Insert every row in one statement. A story row (MSGR-23.1-SERVER) expires
+ * exactly STORY_TTL_HOURS after its server timestamp; every other row
+ * MESSAGE_TTL_DAYS calendar days after it. Both columns read the statement's
+ * one now(), so the expiry is exact. The 1:1 and group (MSGR-6.1) writers
+ * share this insert, so both apply the same rule, and the sweep and the
+ * expires_at > now() reads need nothing story-specific. The caller holds the
+ * mailbox lock of every destination account and has already checked the rows
+ * against the device lists.
  */
 export async function insertEnvelopes(tx: PoolClient, origin: EnvelopeOrigin, rows: readonly EnvelopeRow[]): Promise<void> {
   await tx.query(
     `INSERT INTO messages (guid, destination_aci, destination_device_id, source_aci, source_device_id,
                            type, content, client_timestamp, group_id, server_timestamp, expires_at)
-     SELECT g, a, d, $1, $2, t, c, $3, $4::uuid, now(), now() + make_interval(days => $5)
+     SELECT g, a, d, $1, $2, t, c, $3, $4::uuid, now(),
+            now() + CASE WHEN t = $11 THEN make_interval(hours => $12) ELSE make_interval(days => $5) END
      FROM unnest($6::uuid[], $7::uuid[], $8::smallint[], $9::smallint[], $10::bytea[]) AS m (g, a, d, t, c)`,
     [
       origin.sourceAci,
@@ -138,6 +147,8 @@ export async function insertEnvelopes(tx: PoolClient, origin: EnvelopeOrigin, ro
       rows.map((r) => r.destinationDeviceId),
       rows.map((r) => r.type),
       rows.map((r) => r.content),
+      ENVELOPE_TYPE_CODES.story,
+      STORY_TTL_HOURS,
     ],
   )
 }

@@ -34,6 +34,18 @@ the socket ACK-grace recheck, and a typing-only backlog does not count as
 pending. Otherwise typing would alert for older queued mail before any new
 message was sent.
 
+A `story` envelope (MSGR-23.1-SERVER, persisted code 7) is never alert-worthy:
+its wake is the background kind (APNs `content-available` only, FCM data-only),
+even while older `prekey`/`ciphertext` mail is pending, so posting a story never
+rings anyone's phone. Unlike typing it does wake an offline device and counts as
+pending for the ACK-grace and debounce rechecks, but never for the alert check.
+A story row expires 24 hours (`STORY_TTL_HOURS`) after it is stored instead of
+the 30 days every other type keeps; the expiry sweep then deletes it and
+`GET /v1/messages` and the WebSocket drain stop serving it, acked or not. The
+wire contract (type, code, wake kind, retention) is recorded in
+`contracts/msgr-23-1-server.yaml` for MSGR-23.2-ANDROID, MSGR-23.3-IOS and
+MSGR-23.4-DESKTOP.
+
 The existing two-second socket ACK grace and trailing debounce recheck apply.
 A half-open socket therefore cannot suppress an alert indefinitely. A push does
 not acknowledge or delete mail. Apple accepting a push is not proof that a phone
