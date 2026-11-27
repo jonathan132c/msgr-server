@@ -63,7 +63,7 @@ subprojects/repos/msgr-server/
 - Secrets only from env: database URLs, push credentials and signing keys come from the deployment environment; nothing secret is committed; .env/.env.local stay gitignored; .env.example lists keys, never real values.
 - Every fastify route declares a JSON schema for its body, params and query; unvalidated input is rejected before any handler runs.
 - TLS terminates at the edge: the server speaks plain HTTP/WS behind a TLS-terminating proxy and is never exposed to the internet directly.
-- The gate is exactly `npm ci --ignore-scripts && npm run typecheck && npm test`; a change is not done until it exits 0 locally (CI runs the same).
+- The gate is exactly `.claude/gate-plan.json` (npm ci --ignore-scripts, typecheck, build, `bash scripts/gate/with-pg.sh`); GitHub-hosted CI runs it whole and is the merge authority, while the lane's local gate runs setup/check plus only the changed test files (the test phase's `focus`).
 - tsconfig strictness (strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, noImplicitOverride, verbatimModuleSyntax, isolatedModules) must not be relaxed.
 - vitest.config.ts keeps the worker pool pinned (maxWorkers 4) and 20000ms test/hook timeouts; unpinning reintroduces false timeouts when several delivery lanes gate concurrently on a shared host.
 - buildSha comes from MSGR_BUILD_SHA and falls back to "dev" when unset or empty (pinned by src/version.test.ts).
@@ -76,23 +76,25 @@ subprojects/repos/msgr-server/
 ```bash
 npm ci --ignore-scripts
 npm run typecheck
-npm test
+bash scripts/gate/with-pg.sh
 npm run build
 ```
 Run `/quality-gate` to run the full gate automatically.
 
 ## Custom Skills
-- `/quality-gate` — Use when checking a change is done - runs msgr-server's exact gate (npm ci --ignore-scripts, typecheck, test, build) and reports pass/fail.
+- `/quality-gate` — Use when checking a change is done - runs msgr-server's exact gate (npm ci --ignore-scripts, typecheck, the test suite against a scratch Postgres via scripts/gate/with-pg.sh, build) and reports pass/fail.
 - `/run-relay-server` — Use when starting the msgr relay server locally to see a change working end to end - builds, starts it on PORT, and probes GET /healthz.
 
 ## Custom Agents
-- the `relay-server-engineer` agent — Use when adding or changing relay server code under src/ - a new fastify route, registration/device-auth/prekey/mailbox/push module, WebSocket delivery, env-driven config, or the build-sha module - or when someone asks to implement a MSGR SERVER ticket's server-side behavior.
+- the `deploy-stack-reviewer` agent — Use when reviewing a change to Dockerfile, deploy/, scripts/deploy/, .github/workflows/deploy.yml or src/deploy/ — "is this compose change safe", "does the nightly Deploy still mirror the gate", "did this introduce a literal secret or a host port" — before it ships.
 - the `relay-security-reviewer` agent — Use when reviewing a diff under src/ or .env.example for the relay's security posture - "is this route safe", "does this leak plaintext or secrets", "review the mailbox/prekey/auth change" - before it ships.
-- the `toolchain-config-reviewer` agent — Use when a change touches vitest.config.ts, tsconfig.json, package.json, package-lock.json or .nvmrc - "bump a dependency", "why are tests timing out", "loosen this compiler flag", "add a lint step" - and needs a check that the gate is not weakened.
+- the `relay-server-engineer` agent — Use when adding or changing relay server code under src/ - a new fastify route, registration/device-auth/prekey/mailbox/push module, WebSocket delivery, env-driven config, or the build-sha module - or when someone asks to implement a MSGR SERVER ticket's server-side behavior.
 - the `signal-spec-reviewer` agent — Use when docs/signal-blueprint.md changes, or when someone asks whether server behavior (prekeys, sessions, mailbox, sealed sender, groups) matches the Signal protocol reference that tickets cite.
+- the `toolchain-config-reviewer` agent — Use when a change touches vitest.config.ts, tsconfig.json, package.json, package-lock.json or .nvmrc - "bump a dependency", "why are tests timing out", "loosen this compiler flag", "add a lint step" - and needs a check that the gate is not weakened.
+- the `wire-contract-reviewer` agent — Use when a change touches contracts/*.yaml, test/contracts/, a contract-receipts script, or src/testing/contract-pins.ts — "does this route field change break a client", "were the receipts regenerated", "is every consumer fixture still satisfied" — before it ships.
 
 ## Custom Workflows
-- `/domain-review` — review the current diff across this project's domains, adversarially verify each finding, then run the quality gate.
+- `/domain-review` — Review the current diff across msgr-server's domains, adversarially verify each finding, then run the quality gate.
 
 ## Flake Hunt
 ```bash

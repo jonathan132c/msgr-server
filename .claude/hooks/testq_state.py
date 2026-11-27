@@ -25,6 +25,7 @@ queue's contract is that a broken queue must never block a build. The one except
 which raises deliberately so acquire() can catch it and run the command unqueued.
 """
 import fcntl
+import hashlib
 import json
 import os
 import random
@@ -38,6 +39,43 @@ CORRUPT_GRACE_SECS = 60         # a torn write settles in milliseconds; only rea
 POLL_MIN, POLL_MAX = 1.0, 3.0
 HEARTBEAT_SECS = 15     # how often a waiter says it is still queued (silence reads as a hang)
 PS_TIMEOUT = 2
+
+
+# Exact previous committed UI runner; it imports no native ownership/observation helpers.
+LEGACY_RUNNER_SHA256 = 'bd1d9bdbbeab67b66a186a9cc5379cf9c9509876b763b1019293d2457ed593cf'
+
+
+class _VerifiedLegacyRecord(dict):
+    """Ephemeral verified input for pure policy; JSON cannot supply this Python type."""
+
+
+def verify_legacy_record(rec):
+    """Re-derive legacy physical identity on each read; never persist a trust marker."""
+    if not isinstance(rec, dict):
+        return rec
+    rec = dict(rec)  # discard any earlier in-memory verification before rechecking physical bytes
+    claim = rec.get('ui')
+    binding = claim.get('wrapper') if isinstance(claim, dict) else None
+    if (not isinstance(binding, dict) or 'helpers' in binding
+            or binding.get('script_sha256') != LEGACY_RUNNER_SHA256):
+        return rec
+    path = binding.get('script')
+    if not isinstance(path, str):
+        return rec
+    try:
+        if os.path.realpath(path) != path:
+            return rec
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1_048_576:
+                return rec
+            data = handle.read(1_048_577)
+        if len(data) <= 1_048_576 and hashlib.sha256(data).hexdigest() == LEGACY_RUNNER_SHA256:
+            return _VerifiedLegacyRecord(rec)
+    except OSError:
+        pass
+    return rec
 
 
 def state_dir():
@@ -127,7 +165,7 @@ def _read_dir(path):
         p = os.path.join(path, name)
         try:
             with open(p) as f:
-                out.append((name[:-5], json.load(f), True))
+                out.append((name[:-5], verify_legacy_record(json.load(f)), True))
         except FileNotFoundError:
             out.append((name[:-5], None, False))        # vanished mid-scan — say nothing about it
         except Exception:  # noqa — corrupt or torn write
@@ -208,6 +246,11 @@ def _entry_alive(rec, now=None):
     legitimate build may run for hours and must not be evicted while it is running."""
     if not isinstance(rec, dict):
         return False
+    # A slot RETAINED over an unproven cleanup (testq.retain) names every survivor: it stays held
+    # until the LAST of them is gone, each judged by this same rule.
+    if any(_entry_alive({**r, "ts": rec.get("ts")}, now) for r in rec.get("retained") or ()
+           if isinstance(r, dict)):
+        return True
     pid = rec.get("pid")
     if not isinstance(pid, int) or not pid_alive(pid):
         return False

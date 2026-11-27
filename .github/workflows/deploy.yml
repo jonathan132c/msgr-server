@@ -1,11 +1,11 @@
 # Nightly deployment of the latest main commit, only after its quality gate passes.
 # Host secrets remain in /opt/msgr-server/deploy/.env; .deploy holds backups and the success marker.
 #
-# The gate runs HERE, in this workflow. Hosted "Quality Gate (gantry)" runs are optional
-# (the delivery engine's local gate proves PRs when `requireGithubCi` is off and disables
-# that workflow), so a deploy that waits for one would wait forever. The `gate` job below
-# mirrors that workflow's build job step for step; src/deploy/nightly.test.ts pins the two
-# in step, so edit them together.
+# The gate runs HERE, in this workflow, so the deploy depends on no other workflow's run or
+# commit status (neither hosted "Quality Gate (gantry)" PR runs nor a local-CI status): a
+# schedule has no PR to wait on, and whichever gate is the merge authority can change without
+# stranding the deploy. The `gate` job below mirrors that workflow's build job step for step;
+# src/deploy/nightly.test.ts pins the two in step, so edit them together.
 name: Deploy
 
 on:
@@ -43,20 +43,22 @@ jobs:
       - name: Record the revision under test
         id: revision
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Gate contract (gantry)
+        run: python3 .claude/hooks/gate_contract.py
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - name: Install
         run: npm ci --ignore-scripts
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Test
-        env:
-          MSGR_TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/scratch
-        run: npm run test:coverage
-      - name: Build
-        run: npm run build
+      # Same executor as the quality-gate workflow: phases (and the test database URL) come from
+      # .claude/gate-plan.json's ciProfiles; a schedule/dispatch event selects its `default` profile.
+      - name: typecheck
+        run: python3 .claude/hooks/gate_contract.py --run-phase typecheck --profile ci
+      - name: test
+        run: python3 .claude/hooks/gate_contract.py --run-phase test --profile ci
+      - name: build
+        run: python3 .claude/hooks/gate_contract.py --run-phase build --profile ci
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=high
       - name: Compose carries no literal secret
