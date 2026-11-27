@@ -351,6 +351,16 @@ def capability_descendants(rec, table):
     return found
 
 
+def _depth(pid, table):
+    """Recorded ancestors of `pid` (cycle-safe). terminate() signals in ascending depth: a part whose
+    child died before its own TERM resumed and ran its next command (DK-65.4-FORGE, 2026-11-26)."""
+    seen = set()
+    while pid in table and pid not in seen:
+        seen.add(pid)
+        pid = table[pid]['parent']
+    return len(seen)
+
+
 def terminate(child, known, grace=REAP_GRACE, ownership=None):
     """Only signal identities we observed below our child; never a bare reused PID."""
     table = process_table()
@@ -364,7 +374,7 @@ def terminate(child, known, grace=REAP_GRACE, ownership=None):
         if ownership:
             targets.update(capability_descendants(ownership, table))
         signalled = False
-        for who in targets.values():
+        for who in sorted(targets.values(), key=lambda w: _depth(w['pid'], table)):
             if alive(who, table):
                 try:
                     os.kill(who['pid'], sig)

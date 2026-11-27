@@ -38,7 +38,13 @@ SWEEPS = (
     (re.compile(r'git\s+push\b[^|;&\n]*[\s+](main|master)(?![\w./-])'), "push targeting a protected branch"),
     (re.compile(r'git\s+push\b[^|;&\n]*(--force(-with-lease)?|\s-f)\b'), "force push"),
     (re.compile(r'git\s+reset\s+--hard'), "git reset --hard"),
-    (re.compile(r'gh\s+pr\s+(merge|close|reopen)\b'), "gh pr merge/close/reopen"),
+    (re.compile(r'gh\s+pr\b[^|;&\n]*\b(merge|close|reopen)\b'), "gh pr merge/close/reopen"),
+    # The review surface (ADR 0055): the one Bash-holding review spawn reads attacker-shaped diffs,
+    # and an approval is the merge gate. Quoted/nested forms, the REST endpoint with any query
+    # string, and the GraphQL mutations all land here; the plain forms are denied in Pass A too.
+    (re.compile(r'gh\s+pr\b[^|;&\n]*\breview\b'), "gh pr review (prreview.py is the only reviewer)"),
+    (re.compile(r'pulls/\d+/reviews\b'), "pull-request reviews API"),
+    (re.compile(r'(addPullRequestReview|submitPullRequestReview)\b'), "GraphQL pull-request review mutation"),
 )
 
 
@@ -56,7 +62,10 @@ def deny(agent_type, reason):
 def normalize(seg):
     """Whitespace tokens with leading command/sudo/nohup/env + VAR=VAL wrappers
     dropped and any directory prefix stripped off token 0 (/usr/bin/git -> git)."""
-    toks = seg.split()
+    # Quotes and backslashes inside a token cannot change what the shell runs (`gh pr 'review'`,
+    # `gh pr re\view` both run `gh pr review`), so they cannot be allowed to defeat the match.
+    toks = [re.sub(r"\$?['\"]|\\", "", t) for t in seg.split()]
+    toks = [t for t in toks if t]
     while toks and (toks[0] in ("command", "sudo", "nohup", "env")
                     or VAR_ASSIGN_RE.match(toks[0])):
         toks.pop(0)
@@ -127,6 +136,9 @@ def main():
         die(f"git-action-guard: Bash call from subagent '{agent_type}' carries no "
             "command string — failing closed")
 
+    # A backslash-newline is ONE command line to the shell; joining it keeps `gh pr \⏎ review`
+    # inside a single segment for Pass A and inside the sweeps' gap for Pass B.
+    cmd = cmd.replace("\\\n", " ")
     segments = [s for s in SEGMENT_RE.split(cmd) if s.strip()]
 
     # D1: a commit-on-protected-branch is undetectable from the command string alone,
@@ -170,19 +182,37 @@ def main():
                 deny(agent_type, "force branch delete")
         elif toks and toks[0] == "gh":
             rest = gh_sub(toks)
+            # `gh pr -R o/r review …`: gh resolves the verb AFTER persistent flags, so skip them
+            # (value-taking ones with their value) before reading the verb.
+            if rest[:1] == ["pr"]:
+                verb = rest[1:]
+                while verb and verb[0].startswith("-"):
+                    verb = verb[2:] if verb[0] in ("-R", "--repo", "--hostname") and not verb[0].count("=") else verb[1:]
+                rest = ["pr"] + verb
             if rest[:1] == ["pr"] and rest[1:2] and rest[1] in ("merge", "close", "reopen"):
                 deny(agent_type, f"gh pr {rest[1]} — merging/closing PRs is merge.py's "
                                  "lane, and no sanctioned path ever reopens one")
+            # `gh pr review` (approve / request-changes / comment) is prreview.py's lane: the
+            # verification review lane (verify-feature) now hands a Bash-holding agent an
+            # attacker-influenceable diff, and an approval is the merge gate on a protected repo.
+            if rest[:1] == ["pr"] and rest[1:2] == ["review"]:
+                deny(agent_type, "gh pr review — reviewing/approving PRs is prreview.py's lane")
             if rest[:1] == ["api"] and any("/merge" in t for t in rest[1:]):
                 deny(agent_type, "gh api call to a merge endpoint")
+            if rest[:1] == ["api"] and any(t.rstrip("/").endswith("/reviews") and "/pulls/" in t for t in rest[1:]):
+                deny(agent_type, "gh api call to a pull-request reviews endpoint")
+            if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):
+                deny(agent_type, f"gh alias {rest[1]} — an alias would hide the subcommand from this guard")
         elif toks and toks[0] == "crontab" and toks[1:] != ["-l"]:
             deny(agent_type, "crontab modification (only `crontab -l` is allowed)")
         if any(s in seg for s in RAW_PERSIST) or PROFILE_PERSIST_RE.search(seg):
             deny(agent_type, "persistence mechanism (service/cron/shell-profile)")
 
-    # Pass B — raw whole-command sweep.
+    # Pass B — raw whole-command sweep, over the text as written AND with quotes/backslashes
+    # removed (a quoted or escaped subcommand runs exactly like the plain one).
+    dequoted = re.sub(r"\$?['\"]|\\", "", cmd)
     for rx, reason in SWEEPS:
-        if rx.search(cmd):
+        if rx.search(cmd) or rx.search(dequoted):
             deny(agent_type, reason)
     return 0
 

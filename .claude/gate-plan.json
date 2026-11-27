@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "phases": [
+    {
+      "name": "npm-ci",
+      "kind": "setup",
+      "argv": [
+        "npm",
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cwd": "."
+    },
+    {
+      "name": "typecheck",
+      "kind": "check",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "cwd": "."
+    },
+    {
+      "name": "build",
+      "kind": "check",
+      "argv": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "."
+    },
+    {
+      "name": "test",
+      "kind": "test",
+      "argv": [
+        "bash",
+        "scripts/gate/with-pg.sh"
+      ],
+      "cwd": ".",
+      "focus": {
+        "tests": "src/*.test.ts",
+        "arg": "{path}"
+      }
+    }
+  ],
+  "ciProfiles": {
+    "pull_request": {
+      "reason": "CI retains its existing hosted runtime and coverage commands; local release/platform requirements remain in phases. Hosted CI is the merge authority and runs the whole unit suite with coverage on every PR (the local gate runs only the changed tests).",
+      "phases": [
+        {
+          "name": "typecheck",
+          "kind": "check",
+          "argv": [
+            "npm",
+            "run",
+            "typecheck"
+          ],
+          "cwd": "."
+        },
+        {
+          "name": "test",
+          "kind": "test",
+          "argv": [
+            "env",
+            "MSGR_TEST_DATABASE_URL=postgres://postgres:pw@localhost:5432/scratch",
+            "npm",
+            "run",
+            "test:coverage"
+          ],
+          "cwd": "."
+        },
+        {
+          "name": "build",
+          "kind": "check",
+          "argv": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "."
+        }
+      ]
+    },
+    "default": {
+      "reason": "CI retains its existing hosted runtime and coverage commands; local release/platform requirements remain in phases. Non-PR native selection runs the full suite.",
+      "phases": [
+        {
+          "name": "typecheck",
+          "kind": "check",
+          "argv": [
+            "npm",
+            "run",
+            "typecheck"
+          ],
+          "cwd": "."
+        },
+        {
+          "name": "test",
+          "kind": "test",
+          "argv": [
+            "env",
+            "MSGR_TEST_DATABASE_URL=postgres://postgres:pw@localhost:5432/scratch",
+            "npm",
+            "run",
+            "test:coverage"
+          ],
+          "cwd": "."
+        },
+        {
+          "name": "build",
+          "kind": "check",
+          "argv": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "."
+        }
+      ]
+    }
+  }
+}

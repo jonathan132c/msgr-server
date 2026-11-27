@@ -60,10 +60,14 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
     npm ci --ignore-scripts && npm run typecheck && bash scripts/gate/with-pg.sh && npm run build
 
 That is the whole gate: CI runs the same legs (with a `services: postgres`
-container standing in for the script), and a change is not done until it exits 0
-locally. `scripts/gate/with-pg.sh` starts a throwaway `postgres:16-alpine`,
-exports `MSGR_TEST_DATABASE_URL`, runs `npm test` and removes the container, so
-the database suites execute instead of skipping. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
+container standing in for the script) and is the merge authority — a PR merges only
+on green hosted checks. The delivery lane's local gate runs install, typecheck, build
+and only the test files the change added or edited (`.claude/gate-plan.json`'s
+`focus`), leaving the whole suite to CI. `scripts/gate/with-pg.sh` starts a throwaway `postgres:16-alpine`,
+exports `MSGR_TEST_DATABASE_URL`, runs `npm run test:coverage` (the full suite
+plus the `coverage-baseline.json` floors CI enforces; given arguments it runs
+`npm test -- <args>` instead) and removes the container, so the database suites
+execute instead of skipping. `npm run build` emits `dist/`, `npm start` runs `dist/server/main.js`.
 
 ## Configuration
 

@@ -178,8 +178,8 @@ describe('nightly workflow signal', () => {
     expect(workflow).toContain('workflow_dispatch: {}')
     expect(workflow).not.toMatch(/^  push:/m)
     expect(workflow).toContain("github.ref == 'refs/heads/main'")
-    // The hosted quality-gate workflow is optional (the engine's local gate may have disabled it), so
-    // waiting for one of its runs would never deploy again. The gate runs here instead.
+    // The deploy waits on no other workflow's run (a schedule has no PR run to wait on, and the merge
+    // authority — hosted or local CI — may change), so the gate runs here instead.
     expect(workflow).not.toContain('claude-quality-gate.yml/runs')
     expect(yamlAt(jobs, 'deploy', 'needs')?.value).toBe('gate')
     expect(workflow).toContain('ref: ${{ needs.gate.outputs.sha }}')
@@ -201,9 +201,15 @@ describe('nightly workflow signal', () => {
     expect(runs(gate).filter((run) => run !== extra[0])).toEqual(runs(build))
     expect(yamlAt(gate?.children ?? [], 'services', 'postgres', 'image')?.value)
       .toBe(yamlAt(build?.children ?? [], 'services', 'postgres', 'image')?.value)
-    const dbUrl = (job: YamlNode | undefined) => workflowTestEnv(job, 'MSGR_TEST_DATABASE_URL')
-    expect(dbUrl(gate)).toBeDefined()
-    expect(dbUrl(gate)).toBe(dbUrl(build))
+    // Both jobs run the test phase through the gate-plan executor, so the database URL lives in the
+    // plan's CI profiles; every profile must point it at the service both jobs declare.
+    const serviceEnv = (job: YamlNode | undefined, key: string) => yamlAt(job?.children ?? [], 'services', 'postgres', 'env', key)?.value
+    for (const key of ['POSTGRES_PASSWORD', 'POSTGRES_DB']) expect(serviceEnv(gate, key)).toBe(serviceEnv(build, key))
+    const plan = JSON.parse(readRepoFile('.claude/gate-plan.json')) as { ciProfiles: Record<string, { phases: { name: string, argv: string[] }[] }> }
+    const url = `MSGR_TEST_DATABASE_URL=postgres://postgres:${serviceEnv(gate, 'POSTGRES_PASSWORD')}@localhost:5432/${serviceEnv(gate, 'POSTGRES_DB')}`
+    for (const profile of ['pull_request', 'default']) {
+      expect(plan.ciProfiles[profile]?.phases.find((phase) => phase.name === 'test')?.argv).toEqual(['env', url, 'npm', 'run', 'test:coverage'])
+    }
     const nodeVersion = (job: YamlNode | undefined) => (yamlAt(job?.children ?? [], 'steps')?.children ?? [])
       .map((step) => yamlAt(step.children, 'with', 'node-version')?.value).find((v) => v !== undefined)
     expect(nodeVersion(gate)).toBeDefined()
@@ -221,11 +227,3 @@ describe('nightly workflow signal', () => {
     }
   })
 })
-
-function workflowTestEnv(job: YamlNode | undefined, name: string): string | undefined {
-  for (const step of yamlAt(job?.children ?? [], 'steps')?.children ?? []) {
-    const value = yamlAt(step.children, 'env', name)?.value
-    if (value !== undefined) return value
-  }
-  return undefined
-}

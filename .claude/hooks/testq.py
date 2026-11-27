@@ -26,9 +26,10 @@ EXACT rather than inferred, immune to foreign load, and needs no calibration aga
 shifts by more than 2 with ordinary session activity. TESTQ_LOAD_RATIO remains a catastrophic valve, DEFAULT OFF — unset means
 load is never consulted, the only setting that cannot freeze a machine on a reading it cannot trust.
 
-FAIL OPEN, ALWAYS. Every degraded path ADMITS — unreadable/foreign-owned state dir, unwritable
+LEGACY FAIL OPEN. Unmanaged degraded paths ADMIT — unreadable/foreign-owned state dir, unwritable
 TMPDIR, any exception, and a wait past TESTQ_WAIT_MAX (which runs the command anyway, loudly). An
-EMPTY queue always admits. The only losable thing here is parallelism.
+EMPTY queue always admits. Managed requests defer on capacity/errors, never spill; device-only
+UI claims use a separate bounded quota. No caller evaluates admission without the kernel lock.
 
 TESTQ_WAIT_MAX MUST STAY UNDER THE CALLER'S OWN COMMAND TIMEOUT. The bypass is what makes this safe
 and is reachable only if we get there first. Claude Code's Bash tool caps a call at 600s, so an
@@ -38,7 +39,9 @@ gate-incomplete. A queue must never be able to park a ticket. Hence 45s: the qua
 tool's DEFAULT budget is 120s, not its 600s cap. Any gate longer than that needs an explicit
 timeout from its caller regardless of this queue — the wait must only ever be a fraction of it.
 
-FIFO, so waiting cannot starve — see _may_admit, whose RULE ORDER is the design. Ordering is the
+FIFO among runnable competing resource classes; disjoint build/UI work may pass. One build may
+backfill idle capacity while proven UI occupancy blocks every older competitor. The exception
+ends when UI capacity frees; an already-running backfill may finish. See testq_policy.py. Ordering is the
 waiter's own recorded (ts, token); a shared counter file collided under concurrency and produced
 duplicate tickets plus a fallback from a different number space.
 
@@ -60,7 +63,8 @@ Usage:
 Env:
   TESTQ_DISABLE=1   hard off — every acquire admits immediately (operator kill switch)
   TESTQ_DIR         state dir (default ~/.claude/testq); one queue per machine, per user
-  TESTQ_MAX_SLOTS   holder ceiling (default: max(2, cores // 4), matching the belt ceiling)
+  TESTQ_MAX_SLOTS   holder ceiling (default: the build+test+ui unit sum, never below the belt
+                    ceiling cores // 4; a value below the unit sum disables backfill)
   TESTQ_WAIT_MAX    seconds before admitting anyway (default 45; WAIT + BUILD must fit
                     the caller's timeout, whose default is 120s — not its 600s cap)
   TESTQ_LOAD_RATIO  OPTIONAL catastrophic valve; unset = load is never consulted
@@ -90,6 +94,8 @@ from testq_state import (
     _self_rec,
     _sweep,
     _write_rec,
+    pid_alive,
+    pid_starttime,
     state_dir,
 )
 
@@ -129,17 +135,19 @@ def cores():
 
 
 def max_slots():
-    """The holder ceiling, derived from core count so a bigger host gets more parallelism without an
-    edit: 16 cores -> 4, 32 -> 8. The floor of 2 is deliberate — 1 would serialize the fleet behind
-    one suite, which on an 8-lane board with ~10-minute gates is itself a stall.
+    """The holder ceiling: the build+test+ui unit sum (16 cores -> 2 + 4 + 2 = 8), so the unit
+    budgets in testq_policy.CAPACITY are what bounds the queue and the slot count can never cut a
+    lane the units would grant (a ceiling below the unit sum also switches backfill off). The
+    floor of 2 is deliberate — 1 would serialize the fleet behind one suite, which on an 8-lane
+    board with ~10-minute gates is itself a stall.
 
-    DERIVED THE SAME WAY AS lane_belt_ceiling() (cores // 4), and that agreement is the point. An
-    earlier draft used cores // 8 here while the belt used cores // 4, so the belt was tuned to
-    admit exactly TWICE what the queue could hold: the surplus lanes could only ever wait out
-    TESTQ_WAIT_MAX and then bypass, which is all of the delay and none of the bound. If you change
-    one, change the other."""
+    NEVER BELOW lane_belt_ceiling() (cores // 4), and that bound is the point. An earlier draft
+    used cores // 8 here while the belt used cores // 4, so the belt was tuned to admit exactly
+    TWICE what the queue could hold: the surplus lanes could only ever wait out TESTQ_WAIT_MAX and
+    then bypass, which is all of the delay and none of the bound."""
+    from testq_policy import CAPACITY
     n = cores()
-    return _int_env("TESTQ_MAX_SLOTS", max(2, n // 4) if n else 2)
+    return _int_env("TESTQ_MAX_SLOTS", max(2, n // 4 if n else 0, sum(CAPACITY.values())))
 
 
 def load1():
@@ -167,28 +175,8 @@ def overloaded():
 
 
 def _may_admit(live_holders, live_waiters, me):
-    """(bool, reason). THE ORDER OF THESE RULES IS THE DESIGN.
-
-    A first draft put the empty-queue rule first and measured LIFO: three waiters behind one blocker
-    completed third, second, first, because every waiter saw `live_holders == []` the instant the
-    blocker released, so the ordering rule below was dead code."""
-    cap = max_slots()
-    # 1. FIFO FIRST. Whoever queued ahead goes ahead, holders or no holders. Any rule above this one
-    #    silently disables it the moment the queue drains — exactly when ordering matters.
-    ahead = [w for w in live_waiters if _order_key(*w) < me]
-    if ahead:
-        return False, f"position {len(ahead) + 1} of {len(live_waiters)} in the queue (FIFO)"
-    # 2. FORWARD-PROGRESS GUARANTEE: the only test on the machine is never blocked by this file.
-    if not live_holders:
-        return True, "queue empty"
-    # 3. The exact, instant bound on what WE are running. This is the real cap.
-    if len(live_holders) >= cap:
-        return False, (f"{len(live_holders)}/{cap} slots held, "
-                       f"{len(live_waiters)} waiting")
-    # 4. The optional catastrophic valve, default OFF (see overloaded()).
-    if overloaded():
-        return False, f"host load {load1()} on {cores()} core(s) over TESTQ_LOAD_RATIO"
-    return True, f"admitted ({len(live_holders) + 1}/{cap} slots)"
+    from testq_policy import may_admit
+    return may_admit(live_holders, live_waiters, me, max_slots(), overloaded)
 
 
 # A token is a filename component we build from our own pid/clock/random. Anything else is not ours.
@@ -216,16 +204,32 @@ class AdmissionCancelled(Exception):
     """The owner stopped waiting; cancellation must never admit a command."""
 
 
+class CapacityDeferred(Exception):
+    """No command ran: retry through the bounded infrastructure rail, never a code repair."""
+
+
 def _check_cancel(cancel):
     if cancel is not None and cancel.is_set():
         raise AdmissionCancelled("test admission cancelled")
 
 
-def acquire(label="", cancel=None):
+def acquire(label="", cancel=None, resource=None, ui=None, workspace=None, argv=None, cwd=None,
+            pool=None):
     """Block until a slot is free, then return a token for release(). Returns SENTINEL_INHERITED for
     a LIVE inherited token (reentrancy), and admits on TESTQ_DISABLE or queue errors.
     Explicit owner cancellation raises AdmissionCancelled instead of admitting."""
     _check_cancel(cancel)
+    from testq_policy import ui_claim
+    if ui is not None and ui_claim({'resource': resource, 'ui': ui}) is None:
+        raise ValueError('invalid UI reservation')
+    if ui:
+        from test_ui import verify_ui
+        verify_ui(argv, cwd, workspace, os.environ, ui)
+    if resource not in (None, 'build', 'device'):
+        raise ValueError('unknown admission resource')
+    if pool not in (None, 'build', 'test', 'ios', 'android') or (
+            pool and resource != ('device' if pool in ('ios', 'android') else 'build')):
+        raise ValueError('unknown admission pool')
     if os.environ.get("TESTQ_DISABLE", "").strip() == "1":
         return SENTINEL_INHERITED
     # ONLY A TOKEN NAMING A LIVE HOLDER PASSES THROUGH. The sentinel is deliberately NOT accepted
@@ -235,22 +239,44 @@ def acquire(label="", cancel=None):
     # so nothing legitimate can present it.
     inherited = os.environ.get("TESTQ_TOKEN", "").strip()
     if inherited and _token_is_live(inherited):
+        with open(os.path.join(_paths()[1], f'{inherited}.json')) as f:
+            if ui_claim(json.load(f)):
+                raise CapacityDeferred('UI reservation cannot authorize nested work')
+        if resource:
+            with open(os.path.join(_paths()[1], f'{inherited}.json')) as f:
+                parent_rec = json.load(f)
+                parent = parent_rec.get('resource')
+            if ui_claim(parent_rec) or (ui and parent != 'device') or parent not in (resource, 'device'):
+                raise CapacityDeferred('nested resource upgrade requires a separately scheduled phase')
         return SENTINEL_INHERITED
     try:
-        return _acquire(label, cancel)
-    except AdmissionCancelled:
+        token = _acquire(label, cancel, resource, ui, workspace, pool)
+        try:
+            if ui:
+                verify_ui(argv, cwd, workspace, os.environ, ui)
+        except Exception:
+            release(token)
+            raise
+        return token
+    except (AdmissionCancelled, CapacityDeferred):
         raise
     except Exception as e:  # noqa — a broken queue must never block a build
+        if resource:
+            raise CapacityDeferred(f'resource queue unavailable: {e}') from e
         print(f"testq: queue unavailable ({e.__class__.__name__}: {e}) — running unqueued",
               file=sys.stderr)
         return SENTINEL_INHERITED
 
 
-def _acquire(label, cancel=None):
+def _acquire(label, cancel=None, resource=None, ui=None, workspace=None, pool=None):
     _ensure_dirs()
     _, holders, waiters, lockp = _paths()
     token = f"{os.getpid()}-{int(time.time() * 1000)}-{random.randrange(1 << 30)}"
     wait_max = _int_env("TESTQ_WAIT_MAX", 45)
+    if resource:
+        from test_resources import queue_seconds
+        wait_max = queue_seconds()
+    extra = {'resource': resource, 'ui': ui, 'workspace': workspace, 'pool': pool}
     deadline = _clock() + wait_max
     me = None
     registered = False
@@ -261,10 +287,12 @@ def _acquire(label, cancel=None):
         while True:
             _check_cancel(cancel)
             _, dead = _sweep(holders, waiters)             # probing OUTSIDE the lock (see _sweep)
-            with _AdmitLock(lockp):
+            with _AdmitLock(lockp) as admission_lock:
+                if not admission_lock.entered:
+                    raise OSError('admission lock unavailable')
                 _check_cancel(cancel)
                 if not registered:
-                    rec = _self_rec(label)
+                    rec = _self_rec(label, extra)
                     _write_rec(waiters, token, rec)
                     registered = True
                     me = _order_key(token, rec)
@@ -277,7 +305,9 @@ def _acquire(label, cancel=None):
                 if ok:
                     _rm(waiters, token)
                     registered = False
-                    _write_rec(holders, token, _self_rec(label))
+                    # `ts` becomes the admission time; the backfill rule needs the ARRIVAL to tell an
+                    # original holder from a prior backfill (DOCK-545), so carry it as `arrived`.
+                    _write_rec(holders, token, _self_rec(label, {**extra, 'arrived': rec['ts']}))
                     return token
             # OBSERVABLE WAITING. A single line followed by silence is indistinguishable from a
             # hang, and a watcher (human or agent) that reads a slow suite as a hung one starts
@@ -286,8 +316,9 @@ def _acquire(label, cancel=None):
             # from "stuck". Every line goes to stderr, so it can never contaminate a build's stdout.
             waited = int(_clock() - started)
             if not announced:
-                print(f"testq: waiting for a test slot — {reason}; will run anyway after "
-                      f"{wait_max}s regardless", file=sys.stderr)
+                expiry = (f'defer without executing after {wait_max}s' if resource else
+                          f'will run anyway after {wait_max}s unless protected capacity is held')
+                print(f"testq: waiting for a test slot — {reason}; {expiry}", file=sys.stderr)
                 announced = True
             elif waited - last_beat >= HEARTBEAT_SECS:
                 last_beat = waited
@@ -296,8 +327,12 @@ def _acquire(label, cancel=None):
                 # FAIL OPEN, LOUDLY. Waiting longer risks the caller's own deadline, and a build
                 # killed mid-wait produces NO output at all — which the lane reads as an incomplete
                 # gate and PARKS. A contended run that at least RAN is the better failure.
-                with _AdmitLock(lockp):
+                with _AdmitLock(lockp) as admission_lock:
+                    if not admission_lock.entered:
+                        raise OSError('admission lock unavailable')
                     _check_cancel(cancel)
+                    if resource or any(r.get('resource') for _, r in _live_now(holders, dead[holders])):
+                        raise CapacityDeferred('waiting-for-capacity: queue deadline reached; no command started')
                     _rm(waiters, token)
                     registered = False
                     _write_rec(holders, token, _self_rec(label, {"bypassed": True}))
@@ -319,6 +354,28 @@ def release(token):
         return
     try:
         _rm(_paths()[1], token)
+    except Exception:  # noqa — never let cleanup raise into a build's exit path
+        pass
+
+
+def retain(token, pids):
+    """Hand `token`'s slot to the processes that OUTLIVED their owner's cleanup (DK-44.5-FORGE).
+
+    The holder record is rebound from the supervisor to them, so the slot frees through the queue's
+    own liveness reclaim when the last one exits — never while a build nobody could settle is still
+    running. None alive = a plain release. Never raises: on any error the record stays the
+    supervisor's and frees with it, which is what happened before this existed."""
+    if not token or token == SENTINEL_INHERITED:
+        return
+    try:
+        held = [{"pid": p, "starttime": pid_starttime(p)} for p in pids if pid_alive(p)]
+        if not held:
+            release(token)
+            return
+        with open(os.path.join(_paths()[1], f'{token}.json')) as source:
+            reservation = json.load(source)
+        _write_rec(_paths()[1], token, {**reservation, **held[0], "retained": held[1:], "ts": time.time(), "cwd": os.getcwd(),
+                                        "label": "cleanup unproven: owned processes still running"})
     except Exception:  # noqa — never let cleanup raise into a build's exit path
         pass
 
@@ -367,12 +424,18 @@ def cmd_run(args):
 
 
 def _rows(entries, now):
+    from testq_policy import units
     out = []
     for t, rec in entries:
         rec = rec if isinstance(rec, dict) else {}
+        ts = rec.get("ts") if isinstance(rec.get("ts"), (int, float)) else None
         out.append({"token": t, "label": rec.get("label", ""), "pid": rec.get("pid"),
-                    "age_secs": round(now - rec.get("ts", now)),
-                    "bypassed": bool(rec.get("bypassed"))})
+                    "age_secs": round(now - (ts if ts is not None else now)), "ts": ts,
+                    "arrived": rec.get("arrived") if isinstance(rec.get("arrived"), (int, float)) else None,
+                    "cwd": rec.get("cwd"), "bypassed": bool(rec.get("bypassed")),
+                    "resource": rec.get('resource'), "ui": rec.get('ui'),
+                    "workspace": rec.get('workspace'), "pool": rec.get('pool'),
+                    "units": sum(units(rec).values())})
     return out
 
 
@@ -382,10 +445,17 @@ def cmd_status(args):
     live, _ = _sweep(holders, waiters)
     live_h, live_w = live[holders], live[waiters]
     now = time.time()
-    state = {"slots": max_slots(), "cores": cores(), "load1": load1(),
+    # wait_max/slots_source: consumers (the dashboard feed) must never hard-code 45 or assume the
+    # slots figure is fleet truth — it is resolved in THIS process's environment. Waiters list in
+    # the queue's own FIFO order (_order_key), not by rounded age, which ties.
+    from testq_policy import CAPACITY, units
+    usage = {k: sum(units(r)[k] for _, r in live_h) for k in CAPACITY}
+    state = {"resource_capacities": CAPACITY, "resource_usage": usage, "slots": max_slots(), "cores": cores(), "load1": load1(), "resource_capacity": CAPACITY['build'],
+             "slots_source": "env" if _int_env("TESTQ_MAX_SLOTS", 0) else "cores",
+             "wait_max": _int_env("TESTQ_WAIT_MAX", 45),
              "load_valve_armed": bool(str(os.environ.get("TESTQ_LOAD_RATIO", "")).strip()),
              "dir": state_dir(), "holders": _rows(live_h, now),
-             "waiters": sorted(_rows(live_w, now), key=lambda r: -r["age_secs"])}
+             "waiters": _rows(sorted(live_w, key=lambda w: _order_key(*w)), now)}
     if args.json:
         print(json.dumps(state, indent=2))
         return 0

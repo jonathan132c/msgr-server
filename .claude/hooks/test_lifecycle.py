@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 try:
+    from test_host import MARKER, host_policy, prepare_host
     from test_lifecycle_state import (
         alive,
         atomic,
@@ -40,12 +41,39 @@ try:
     from test_lifecycle_state import (
         workspace as canonical_workspace,
     )
+    from test_resources import (
+        bounded_command,
+        host_tool,
+        mobile_workspace,
+        npm_setup,
+        queue_seconds,
+        resource_for,
+    )
 except ImportError as exc:
     if __name__ == "__main__":
         print(f"test lifecycle: supervisor dependencies unavailable ({exc})", file=sys.stderr)
         sys.exit(125)
     raise
 
+
+def gate_workers():
+    """The worker ceiling a gate phase hands its test runner (GANTRY_GATE_WORKERS): half the
+    host, floor 2."""
+    return max(2, (os.cpu_count() or 2) // 2)
+
+
+def gate_environment():
+    """THE gate environment (DK-55.2-FORGE): {KEY: VALUE} a gate phase's child env carries on
+    top of its launcher's, derived from the running host. Defined HERE, in the lifecycle every
+    scaffolded repo receives byte-for-byte at .claude/hooks/, so it has one definition and
+    every caller runs it: the kit's gate launcher (gate_runtime.gate_environment ->
+    gate_advisory._launch), `gate_runtime.py --env`, and the starter CI templates'
+    `python3 .claude/hooks/test_lifecycle.py gate-env` — never a hardcoded copy."""
+    # Full repository phases routinely run longer than the interactive queue's 45s
+    # window. Keep their FIFO place while native work finishes; execution still has
+    # its own deadline and an exhausted queue remains incomplete, never a source red.
+    waiting = queue_seconds()
+    return {'GANTRY_GATE_WORKERS': str(gate_workers()), 'TESTQ_RESOURCE_WAIT_MAX': str(waiting)}
 
 
 def authenticated(root, token, directory, table=None):
@@ -141,7 +169,15 @@ def key_for(argv, cwd, env, phase, mode, inputs):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_inputs):
+JOIN_MISS = 75
+
+
+class JoinUnavailable(Exception):
+    """No matching live producer; join-only callers must acquire serialization before retry."""
+
+
+def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_inputs,
+             resource=None, drain_children=False, join_only=False, ui=None, ui_producer=None):
     root = root_dir(env.get('GANTRY_TEST_STATE'))
     table = process_table()
     waiter = waiter_identity(table)
@@ -166,7 +202,7 @@ def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_i
     stdin_stat = os.fstat(0)
     empty_stdin = stat.S_ISCHR(stdin_stat.st_mode) and stdin_stat.st_rdev == os.stat(os.devnull).st_rdev
     joinable = empty_stdin and (exact_inputs or not dependency_trees(workspace))
-    command_key = key_for(argv, cwd, env, phase, mode, inputs)
+    command_key = key_for([*argv, 'admission-policy', str(admission), str(resource), json.dumps(ui, sort_keys=True), json.dumps(ui_producer, sort_keys=True), str(timeout), str(drain_children)], cwd, env, phase, mode, inputs)
     caller = uuid.uuid4().hex
     # SNAPSHOT BEFORE THE LOCK. process_table() shells out to `ps -axo` and allows itself 15s
     # (see its own comment) because a loaded box occasionally needs it — so holding the
@@ -192,13 +228,19 @@ def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_i
                     and not read(directory / 'result.json')):
                 atomic(directory / ('waiter-' + caller + '.json'), waiter)
                 return directory, caller
+        if join_only:
+            # Lookup and attachment share this registry lock. A miss, including a producer
+            # that just completed, can NEVER fall through into a new producer registration.
+            raise JoinUnavailable
         run_id = uuid.uuid4().hex
         directory = root / run_id
         directory.mkdir(mode=0o700)
         rec = dict(runId=run_id, workspace=workspace, phase=phase, mode=mode, created=time.time(),
                    creator=owner, supervisor=None, child=None, stage='starting',
                    inputFingerprint=inputs, inputsInherited=inherited, commandKey=command_key,
-                   ancestors=ancestors, inputProfile=profile, joinable=joinable)
+                   ancestors=ancestors, inputProfile=profile, joinable=joinable, resource=resource, ui=ui, uiProducer=ui_producer)
+        if env.get(MARKER):
+            rec['hostPolicy'] = env[MARKER]
         atomic(directory / 'run.json', rec)
         rec['logicalOrder'] = logical_orders(root)[run_id]
         atomic(directory / 'run.json', rec)
@@ -207,7 +249,9 @@ def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_i
             (directory / name).touch(mode=0o600)
         stdin_fd = os.dup(0)
         spec = dict(argv=argv, cwd=cwd, timeout=timeout, admission=admission, phase=phase,
-                    stdinFd=stdin_fd)
+                    stdinFd=stdin_fd, resource=resource, ui=ui, uiProducer=ui_producer, drainChildren=drain_children)
+        if env.get(MARKER):
+            spec['hostPolicy'] = env[MARKER]
         try:
             supervisor = subprocess.Popen([sys.executable, str(Path(__file__).with_name(
                 'test_lifecycle_supervisor.py')), str(directory)], stdin=subprocess.PIPE,
@@ -228,10 +272,14 @@ def register(argv, cwd, env, timeout, mode, phase, workspace, admission, exact_i
 
 def supervised_run(argv, *, cwd=None, env=None, timeout=900, mode='read', phase='command',
                    result_path=None, admission=False, capture_output=False, text=False,
-                   workspace=None, exact_inputs=False):
+                   workspace=None, exact_inputs=False, resource=None, drain_children=False,
+                   join_only=False, infer_resource=True):
     """CompletedProcess plus .lifecycle; incomplete is exit 125 (never TimeoutExpired)."""
-    cwd = str(Path(cwd or os.getcwd()).resolve())
+    requested_cwd = Path(cwd or os.getcwd()).absolute()
+    requested_workspace = workspace or requested_cwd
+    cwd = str(requested_cwd.resolve())
     env = dict(os.environ if env is None else env)
+    env.pop(MARKER, None)
     workspace = canonical_workspace(workspace or cwd)
     if mode not in ('read', 'mutate', 'orchestrate', 'watch'):
         raise ValueError('unknown test lifecycle mode')
@@ -242,14 +290,58 @@ def supervised_run(argv, *, cwd=None, env=None, timeout=900, mode='read', phase=
     # A watch is a long-lived server, not a bounded test: admitted, it holds a queue slot for
     # its whole life. Two `npm run dev` servers held 2 of 3 slots for 20h, so every real suite
     # waited out TESTQ_WAIT_MAX and then bypassed — all of the delay, none of the bound.
-    admission = admission and mode != 'watch'
+    # Trusted metadata controllers can opt out of argv inference through the Python API.
+    # Their paths may contain native tool names; the CLI retains inference unconditionally.
+    # A direct npm install cannot need a simulator once lifecycle scripts are disabled.
+    # Normalize conservative agent requests too; otherwise they still block native builds.
+    host = (host_policy(argv, requested_cwd, requested_workspace, env=env)
+            if infer_resource and mode != 'watch' else None)
+    if host:
+        argv, env = prepare_host(argv, cwd, env)
+        resource = 'build'
+        env[MARKER] = host
+        for name in ('GANTRY_GATE_WORKERS', 'SELFTEST_J', 'RUNSH_J'):
+            if name == 'GANTRY_GATE_WORKERS' or name in env:
+                try:
+                    workers = int(env.get(name, gate_workers()))
+                except (ValueError, TypeError):
+                    workers = gate_workers()
+                env[name] = str(max(1, min(workers, gate_workers())))
+    elif infer_resource and mode != 'watch' and npm_setup(argv):
+        if '--ignore-scripts' not in argv:
+            argv = [*argv, '--ignore-scripts']
+        resource = 'build'
+    if not host:
+        resource = None if mode == 'watch' else (
+            resource_for(argv, resource) if infer_resource and resource != 'device' else resource)
+    if resource:
+        argv, env = bounded_command(argv, env)
+    ui = ui_producer = None
+    ui_refusal = []  # why a canonical UI runner could not be pinned -> receipt `uiRefusal`
+    if resource == 'device' and mode == 'read':
+        from test_ui import prepare_ui
+        argv, ui = prepare_ui(argv, cwd, workspace, env, ui_refusal)
+        if ui and ui.get('version') == 4:
+            ui_producer, ui = ui, None  # execution proof; keep opaque device admission
+    # A device reservation is exclusive (both units of the pool). A workspace that cannot boot a
+    # simulator or emulator (web, desktop, server) has nothing to protect, so an opaque script
+    # there takes one build unit instead of queuing behind a real UI run — unless the command
+    # names a device tool (appium, simctl, emulator) or UI admission recognised a canonical UI
+    # producer above. The guard tells agents to reserve the device for every opaque script;
+    # MSGR-13.2-DESKTOP's `npm run probe` waited behind an iOS suite for most of an hour that way.
+    # A known lint tool (test_resources.HOST_TOOLS) reads sources in ANY workspace, mobile included.
+    if (resource == 'device' and infer_resource and not host and mode != 'watch'
+            and ui is None and ui_producer is None
+            and (not mobile_workspace(workspace) or host_tool(argv)) and resource_for(argv) != 'device'):
+        resource = 'build'
+    admission = (admission or bool(resource)) and mode != 'watch'
     directory = caller = None
     output = [bytearray(), bytearray()]
     positions = [0, 0]
     cancelled = []
     handlers = {}
     started = time.monotonic()
-    limit = started + timeout if timeout else float('inf')
+    limit = started + timeout + (queue_seconds(env) + 30 if resource else 0) if timeout else float('inf')
     try:
         # Handlers FIRST: register() spawns the supervisor (and so the child) and may wait on
         # admission, so a TERM landing inside it used to take the default action — the waiter
@@ -261,7 +353,13 @@ def supervised_run(argv, *, cwd=None, env=None, timeout=900, mode='read', phase=
                 handlers[sig] = signal.signal(sig, lambda s, _f: cancelled.append(s))
             except ValueError:  # embedded caller in a thread: host owns signal delivery
                 pass
-        directory, caller = register(list(argv), cwd, env, timeout, mode, phase, workspace, admission, exact_inputs)
+        try:
+            directory, caller = register(list(argv), cwd, env, timeout, mode, phase, workspace,
+                                         admission, exact_inputs, resource, drain_children, join_only, ui, ui_producer)
+        except JoinUnavailable:
+            if cancelled:
+                raise RuntimeError('cancelled during producer lookup') from None
+            raise
         def drain():
             for i, name in enumerate(('stdout.log', 'stderr.log')):
                 with (directory / name).open('rb') as stream:
@@ -331,6 +429,9 @@ def supervised_run(argv, *, cwd=None, env=None, timeout=900, mode='read', phase=
             signal.signal(sig, handler)
         if directory and caller:
             (directory / ('waiter-' + caller + '.json')).unlink(missing_ok=True)
+    if ui_refusal and not result.get('uiRefusal'):  # as observed by THIS controller (a joined unpinned
+        # producer has the same post-prepare command key, so it was unpinned in the same window)
+        result['uiRefusal'] = '; '.join(ui_refusal)
     if result_path:
         atomic(Path(result_path), result)
     completed = subprocess.CompletedProcess(argv, result['exitCode'],
@@ -378,7 +479,9 @@ def main():
     run.add_argument('--timeout', type=float, default=900)
     run.add_argument('--result')
     run.add_argument('--admission', action='store_true')
+    run.add_argument('--resource', choices=['build', 'device'])
     run.add_argument('--exact-inputs', action='store_true')
+    run.add_argument('--join-only', action='store_true', help='join an exact live producer; exit 75 without a receipt on a miss')
     run.add_argument('command', nargs=argparse.REMAINDER)
     for action in ('status', 'identity', 'owned', 'reconcile'):
         p = sub.add_parser(action)
@@ -391,15 +494,25 @@ def main():
         if action == 'reconcile':
             p.add_argument('--cancel', action='store_true')
             p.add_argument('--timeout', type=float, default=30)
+    sub.add_parser('gate-env', help='print the gate environment (KEY=VALUE lines, sorted) a '
+                   'lane gate exports into a phase; CI writes it into $GITHUB_ENV at job start')
     args = parser.parse_args()
+    if args.action == 'gate-env':
+        for key, value in sorted(gate_environment().items()):
+            print(f'{key}={value}')
+        return 0
     directory = canonical_workspace(args.workspace)
     if args.action == 'run':
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         if not command:
             parser.error('run requires a command after --')
-        done = supervised_run(command, cwd=args.cwd, workspace=directory, timeout=args.timeout,
-                              mode=args.mode, phase=args.phase, result_path=args.result,
-                              admission=args.admission, exact_inputs=args.exact_inputs)
+        try:
+            done = supervised_run(command, cwd=args.cwd, workspace=directory, timeout=args.timeout,
+                                  mode=args.mode, phase=args.phase, result_path=args.result,
+                                  admission=args.admission, exact_inputs=args.exact_inputs,
+                                  resource=args.resource, join_only=args.join_only)
+        except JoinUnavailable:
+            return JOIN_MISS  # no execution, no intermediate result for an awaiter to consume
         if done.returncode == 125:
             print('test lifecycle: ' + done.lifecycle['reason'], file=sys.stderr)
         return done.returncode
