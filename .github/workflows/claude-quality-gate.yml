@@ -6,14 +6,12 @@ on:
   push:
     branches: [main]
   pull_request: {}
-  workflow_dispatch: {}
 
 permissions:
   contents: read
 
 concurrency:
-  # The event keeps a manual dispatch on main (and update-branch's dispatched run) out of the push and pull_request groups.
-  group: claude-quality-gate-${{ github.event_name }}-${{ github.ref }}
+  group: claude-quality-gate-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,8 +19,10 @@ jobs:
     # BEHIND PULL REQUESTS ARE UPDATED BEFORE THE SUITE RUNS. Strict branch protection re-runs CI after every
     # update-branch, so a suite run on a behind head is spent twice. When this pull_request run finds its branch
     # behind the base, it merges the base in (GitHub's update-branch, merge method, the same call the delivery
-    # lane's merge step makes), dispatches this workflow on the updated head and cancels itself. A push made with
-    # GITHUB_TOKEN starts no pull_request run, so the dispatched run is what puts `build` on the new head.
+    # lane's merge step makes), approves the pull_request run GitHub parks for that push and cancels itself.
+    # A push made with GITHUB_TOKEN gets its pull_request runs created as `action_required`; approving them is
+    # what puts `build` on the new head where the pull request's checks (and the delivery lane) see it. A
+    # workflow_dispatch run would not: its checks never reach the pull request's status rollup.
     # Every refusal before the branch moves (up to date, conflict, a base change GITHUB_TOKEN may not merge,
     # an API error, a fork, a re-run, a stale queued run) leaves the branch alone and the suite runs on this
     # head exactly as before. No checkout: no pull request code runs while this job holds write permissions.
@@ -56,7 +56,7 @@ jobs:
           if [ "$ATTEMPT" != 1 ]; then
             cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur=""
             if [ -n "$cur" ] && [ "$cur" != "$HEAD_SHA" ]; then
-              echo "::error::This run is for $HEAD_SHA, superseded by $cur; re-run the latest run instead (gh workflow run $WORKFLOW_FILE --ref $HEAD_REF)."
+              echo "::error::This run is for $HEAD_SHA, superseded by $cur; re-run the latest run on the pull request instead (gh run list --branch $HEAD_REF)."
               exit 1
             fi
           fi
@@ -84,38 +84,38 @@ jobs:
             parents=""
             sleep 5
           done
-          # Unknown parents fall through to the dispatch: a redundant run is waste, a missing one strands the head.
+          # Unknown parents (three failed reads) fall through to the approval rather than strand the head; the head
+          # is re-checked before every approval below.
           if [ -n "$parents" ]; then
             case " $parents " in
               *" $HEAD_SHA "*) [ "$(echo "$parents" | wc -w)" -eq 2 ] || keep "Head moved to $new by another push; that push runs its own CI." ;;
               *) keep "Head moved to $new by another push; that push runs its own CI." ;;
             esac
           fi
-          echo "Branch updated: $HEAD_SHA -> $new. Dispatching the suite on the new head."
-          # A run already listed on the new head, or a dispatch GitHub accepted, ends the loop; only a refused dispatch is retried.
-          found=0
-          dispatched=0
-          for delay in 0 15 30 60 120; do
+          echo "Branch updated: $HEAD_SHA -> $new. Approving the pull_request run GitHub parked for it."
+          # Every pull_request run GitHub created for the new head waits as action_required; approve them all, this
+          # gate's own run LAST (once approved it joins this pull request's concurrency group and cancels this job).
+          # An approved run starts as attempt 2 and runs the suite on the new head.
+          approved=0
+          for delay in 5 10 15 30 60 120; do
             sleep "$delay"
             cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
             [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
-            n="$(gh run list --workflow "$WORKFLOW_FILE" --commit "$new" --event workflow_dispatch --json databaseId --jq length 2>/dev/null)" || n=unknown
-            case "$n" in ''|*[!0-9]*) n=unknown ;; esac
-            if [ "$n" != unknown ] && [ "$n" -gt 0 ]; then found=1; break; fi
-            # An accepted dispatch (gh exit 0) is never repeated: GitHub took it, and a duplicate is a second full suite.
-            if [ "$dispatched" = 1 ]; then found=1; break; fi
-            gh workflow run "$WORKFLOW_FILE" --ref "$HEAD_REF" || continue
-            dispatched=1
-            sleep 10
-            n="$(gh run list --workflow "$WORKFLOW_FILE" --commit "$new" --event workflow_dispatch --json databaseId --jq length 2>/dev/null)" || n=unknown
-            case "$n" in ''|*[!0-9]*) found=1; break ;; esac
-            if [ "$n" -gt 0 ]; then found=1; break; fi
+            ids="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&status=action_required" \
+              --jq "[.workflow_runs[] | select(.conclusion == \"action_required\")] | sort_by(.path == \".github/workflows/$WORKFLOW_FILE\") | .[].id" 2>/dev/null)" || ids=""
+            for id in $ids; do
+              gh api -X POST "repos/$GH_REPO/actions/runs/$id/approve" >/dev/null && echo "Approved run $id on $new."
+            done
+            gate="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request" \
+              --jq "[.workflow_runs[] | select(.path == \".github/workflows/$WORKFLOW_FILE\") | select(.status != \"completed\" and .status != \"action_required\")] | length" 2>/dev/null)" || gate=""
+            case "$gate" in ''|*[!0-9]*) gate=0 ;; esac
+            if [ "$gate" -gt 0 ]; then approved=1; break; fi
           done
-          if [ "$found" != 1 ]; then
-            echo "::error::Branch moved to $new but no run could be dispatched on it. Recover with: gh workflow run $WORKFLOW_FILE --ref $HEAD_REF"
+          if [ "$approved" != 1 ]; then
+            echo "::error::Branch moved to $new but its pull_request run could not be approved. Recover by approving the parked run: gh api -X POST repos/$GH_REPO/actions/runs/<id>/approve (find it with: gh run list --commit $new); if none is listed, push an empty commit or close and reopen the pull request."
             exit 1
           fi
-          echo "::notice::Superseded by the dispatched run on $new; cancelling this run on the old head."
+          echo "::notice::Superseded by the approved run on $new; cancelling this run on the old head."
           gh run cancel "$RUN_ID" >/dev/null 2>&1 || true
           sleep 60
           echo "::error::Superseded by the run on $new, but this run was not cancelled."

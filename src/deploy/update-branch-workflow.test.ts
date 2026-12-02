@@ -1,7 +1,7 @@
 // The quality gate's `update-branch` job brings a behind pull request up to date before the suite runs. Strict branch
 // protection re-runs CI after every update-branch, so a suite run on a behind head is spent twice. The first job merges
-// the base into a behind pull request branch, dispatches the gate on the updated head (hence `workflow_dispatch`) and
-// cancels itself; every refusal leaves the branch alone and the suite runs as before. This pins what would fail
+// the base into a behind pull request branch, approves the pull_request run GitHub parks for that push (a
+// workflow_dispatch run's checks would never reach the PR's status rollup) and cancels itself; every refusal leaves the branch alone and the suite runs as before. This pins what would fail
 // silently: the job is first, `build` waits for it with no condition (nothing is ever skipped), it holds exactly the
 // three write scopes and never checks out pull request code, it acts only on a same-repository pull_request run's first
 // attempt, passes values through env rather than `${{ }}` in the script, and binds the update to the head it inspected.
@@ -65,7 +65,9 @@ function updateBranchProblems(text: string): string[] {
   const build = jobBlock(text, 'build')
   if (!build.includes('    needs: [update-branch]')) problems.push('build does not wait for update-branch')
   if (build.some((l) => /^ {4}if:/.test(l))) problems.push('build is conditional')
-  if (!topLevel(text, 'on').includes('  workflow_dispatch: {}')) problems.push('the gate cannot be dispatched on the updated head')
+  if (!body.includes('actions/runs/$id/approve')) problems.push('update-branch does not approve the parked pull_request run')
+  // A workflow_dispatch run's checks never reach the pull request's status rollup, so the lane would see no CI.
+  if (body.includes('gh workflow run')) problems.push('update-branch dispatches a run the pull request cannot see')
   return problems
 }
 
@@ -87,7 +89,8 @@ describe(`${WORKFLOW} update-branch`, () => {
     expect(mutated('      actions: write\n', '      actions: write\n      packages: write\n')).not.toEqual([])
     expect(mutated('[ "$EVENT" = pull_request ] || keep', 'true')).not.toEqual([])
     expect(mutated('keep() { echo', 'echo "${{ github.head_ref }}"\n          keep() { echo')).not.toEqual([])
-    expect(mutated('  workflow_dispatch: {}\n', '')).not.toEqual([])
+    expect(mutated('gh api -X POST "repos/$GH_REPO/actions/runs/$id/approve"', 'gh workflow run "$WORKFLOW_FILE" --ref "$HEAD_REF"'))
+      .toEqual(expect.arrayContaining(['update-branch does not approve the parked pull_request run', 'update-branch dispatches a run the pull request cannot see']))
     expect(mutated('jobs:\n  update-branch:\n', 'jobs:\n  first:\n    runs-on: ubuntu-latest\n  update-branch:\n')).toContain('update-branch is not the first job')
     expect(mutated('  update-branch:\n    # BEHIND', '  update-branch:\n    if: false\n    # BEHIND')).toContain('update-branch is conditional')
     expect(mutated(`[ "$HEAD_REPO" = "$GH_REPO" ] || keep`, 'true')).toContain(`update-branch lacks [ "$HEAD_REPO" = "$GH_REPO" ] || keep`)
