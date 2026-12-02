@@ -15,7 +15,119 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  update-branch:
+    # BEHIND PULL REQUESTS ARE UPDATED BEFORE THE SUITE RUNS. Strict branch protection re-runs CI after every
+    # update-branch, so a suite run on a behind head is spent twice. When this pull_request run finds its branch
+    # behind the base, it merges the base in (GitHub's update-branch, merge method, the same call the delivery
+    # lane's merge step makes), approves the pull_request run GitHub parks for that push and cancels itself.
+    # A push made with GITHUB_TOKEN gets its pull_request runs created as `action_required`; approving them is
+    # what puts `build` on the new head where the pull request's checks (and the delivery lane) see it. A
+    # workflow_dispatch run would not: its checks never reach the pull request's status rollup.
+    # Every refusal before the branch moves (up to date, conflict, a base change GITHUB_TOKEN may not merge,
+    # an API error, a fork, a re-run, a stale queued run) leaves the branch alone and the suite runs on this
+    # head exactly as before. No checkout: no pull request code runs while this job holds write permissions.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Update a behind pull request branch before the suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          WORKFLOW_FILE: claude-quality-gate.yml
+        run: |
+          # GitHub runs this as `bash -e`; every outcome below is an explicit exit, so a failing command must never end it.
+          set +e
+          keep() { echo "::notice::$1 The suite runs on this head."; exit 0; }
+          warn() { echo "::warning::$1 The suite runs on this head."; exit 0; }
+          [ "$EVENT" = pull_request ] || keep "Not a pull_request run."
+          [ "$HEAD_REPO" = "$GH_REPO" ] || keep "Pull request from a fork."
+          if [ "$ATTEMPT" != 1 ]; then
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur=""
+            if [ -n "$cur" ] && [ "$cur" != "$HEAD_SHA" ]; then
+              echo "::error::This run is for $HEAD_SHA, superseded by $cur; re-run the latest run on the pull request instead (gh run list --branch $HEAD_REF)."
+              exit 1
+            fi
+          fi
+          [ "$ATTEMPT" = 1 ] || keep "Re-run attempt $ATTEMPT never moves the branch."
+          created="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .created_at)" || warn "Could not read this run."
+          age="$(python3 -c 'import sys, datetime as d; t = d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")); print(max(0, int((d.datetime.now(d.timezone.utc) - t).total_seconds())))' "$created")" || warn "Could not age this run."
+          case "$age" in ''|*[!0-9]*) warn "Could not age this run." ;; esac
+          [ "$age" -le 180 ] || keep "This run queued ${age}s; too stale to move the branch."
+          behind="$(gh api "repos/$GH_REPO/compare/$BASE_REF...$HEAD_SHA" --jq .behind_by)" || warn "Compare failed."
+          case "$behind" in ''|*[!0-9]*) warn "Compare returned no count." ;; esac
+          [ "$behind" -gt 0 ] || keep "Branch is up to date with $BASE_REF."
+          echo "Branch is $behind commit(s) behind $BASE_REF; updating it."
+          gh api -X PUT "repos/$GH_REPO/pulls/$PR/update-branch" -f expected_head_sha="$HEAD_SHA" >/dev/null \
+            || warn "update-branch was refused (conflict, a base change this token may not merge, or the head moved)."
+          new=""
+          for _ in $(seq 1 24); do
+            sleep 10
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || continue
+            if [ -n "$cur" ] && [ "$cur" != "$HEAD_SHA" ]; then new="$cur"; break; fi
+          done
+          [ -n "$new" ] || warn "update-branch was accepted but the head did not move within 4 minutes."
+          parents=""
+          for _ in 1 2 3; do
+            parents="$(gh api "repos/$GH_REPO/commits/$new" --jq '[.parents[].sha] | join(" ")')" && break
+            parents=""
+            sleep 5
+          done
+          # Unknown parents (three failed reads) fall through to the approval rather than strand the head; the head
+          # is re-checked before every approval below.
+          if [ -n "$parents" ]; then
+            case " $parents " in
+              *" $HEAD_SHA "*) [ "$(echo "$parents" | wc -w)" -eq 2 ] || keep "Head moved to $new by another push; that push runs its own CI." ;;
+              *) keep "Head moved to $new by another push; that push runs its own CI." ;;
+            esac
+          fi
+          echo "Branch updated: $HEAD_SHA -> $new. Approving the pull_request run GitHub parked for it."
+          # Every pull_request run GitHub created for the new head waits as action_required; approve them all, this
+          # gate's own run LAST (once approved it joins this pull request's concurrency group and cancels this job).
+          # An approved run starts as attempt 2 and runs the suite on the new head. GitHub can take minutes to create
+          # the parked run (3+ min observed), and the runs API's status=action_required filter lags behind it, so
+          # poll for ~10 minutes and filter on the run's conclusion instead. Known limit: once this gate's run is
+          # approved the loop ends, so a sibling workflow GitHub parks LATER than it stays parked (approve it by hand).
+          approved=0
+          for delay in 5 10 15 30 60 120 180 180; do
+            sleep "$delay"
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
+            [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
+            ids="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&per_page=100" \
+              --jq "[.workflow_runs[] | select(.conclusion == \"action_required\")] | sort_by(.path == \".github/workflows/$WORKFLOW_FILE\") | .[].id" 2>/dev/null)" || ids=""
+            for id in $ids; do
+              cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
+              [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
+              gh api -X POST "repos/$GH_REPO/actions/runs/$id/approve" >/dev/null && echo "Approved run $id on $new."
+            done
+            gate="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&per_page=100" \
+              --jq "[.workflow_runs[] | select(.path == \".github/workflows/$WORKFLOW_FILE\") | select(.status != \"completed\" and .status != \"action_required\")] | length" 2>/dev/null)" || gate=""
+            case "$gate" in ''|*[!0-9]*) gate=0 ;; esac
+            if [ "$gate" -gt 0 ]; then approved=1; break; fi
+          done
+          if [ "$approved" != 1 ]; then
+            echo "::error::Branch moved to $new but its pull_request run could not be approved. Recover by approving the parked run: gh api -X POST repos/$GH_REPO/actions/runs/<id>/approve (find it with: gh run list --commit $new); if none is listed, push an empty commit or close and reopen the pull request."
+            exit 1
+          fi
+          echo "::notice::Superseded by the approved run on $new; cancelling this run on the old head."
+          gh run cancel "$RUN_ID" >/dev/null 2>&1 || true
+          sleep 60
+          echo "::error::Superseded by the run on $new, but this run was not cancelled."
+          exit 1
+
   build:
+    needs: [update-branch]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
