@@ -27,7 +27,7 @@ jobs:
     # an API error, a fork, a re-run, a stale queued run) leaves the branch alone and the suite runs on this
     # head exactly as before. No checkout: no pull request code runs while this job holds write permissions.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
       pull-requests: write
@@ -95,18 +95,23 @@ jobs:
           echo "Branch updated: $HEAD_SHA -> $new. Approving the pull_request run GitHub parked for it."
           # Every pull_request run GitHub created for the new head waits as action_required; approve them all, this
           # gate's own run LAST (once approved it joins this pull request's concurrency group and cancels this job).
-          # An approved run starts as attempt 2 and runs the suite on the new head.
+          # An approved run starts as attempt 2 and runs the suite on the new head. GitHub can take minutes to create
+          # the parked run (3+ min observed), and the runs API's status=action_required filter lags behind it, so
+          # poll for ~10 minutes and filter on the run's conclusion instead. Known limit: once this gate's run is
+          # approved the loop ends, so a sibling workflow GitHub parks LATER than it stays parked (approve it by hand).
           approved=0
-          for delay in 5 10 15 30 60 120; do
+          for delay in 5 10 15 30 60 120 180 180; do
             sleep "$delay"
             cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
             [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
-            ids="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&status=action_required" \
+            ids="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&per_page=100" \
               --jq "[.workflow_runs[] | select(.conclusion == \"action_required\")] | sort_by(.path == \".github/workflows/$WORKFLOW_FILE\") | .[].id" 2>/dev/null)" || ids=""
             for id in $ids; do
+              cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
+              [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
               gh api -X POST "repos/$GH_REPO/actions/runs/$id/approve" >/dev/null && echo "Approved run $id on $new."
             done
-            gate="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request" \
+            gate="$(gh api "repos/$GH_REPO/actions/runs?head_sha=$new&event=pull_request&per_page=100" \
               --jq "[.workflow_runs[] | select(.path == \".github/workflows/$WORKFLOW_FILE\") | select(.status != \"completed\" and .status != \"action_required\")] | length" 2>/dev/null)" || gate=""
             case "$gate" in ''|*[!0-9]*) gate=0 ;; esac
             if [ "$gate" -gt 0 ]; then approved=1; break; fi
