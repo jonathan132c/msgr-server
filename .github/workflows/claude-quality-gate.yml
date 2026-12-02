@@ -6,16 +6,123 @@ on:
   push:
     branches: [main]
   pull_request: {}
+  workflow_dispatch: {}
 
 permissions:
   contents: read
 
 concurrency:
-  group: claude-quality-gate-${{ github.ref }}
+  # The event keeps a manual dispatch on main (and update-branch's dispatched run) out of the push and pull_request groups.
+  group: claude-quality-gate-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  update-branch:
+    # BEHIND PULL REQUESTS ARE UPDATED BEFORE THE SUITE RUNS. Strict branch protection re-runs CI after every
+    # update-branch, so a suite run on a behind head is spent twice. When this pull_request run finds its branch
+    # behind the base, it merges the base in (GitHub's update-branch, merge method, the same call the delivery
+    # lane's merge step makes), dispatches this workflow on the updated head and cancels itself. A push made with
+    # GITHUB_TOKEN starts no pull_request run, so the dispatched run is what puts `build` on the new head.
+    # Every refusal before the branch moves (up to date, conflict, a base change GITHUB_TOKEN may not merge,
+    # an API error, a fork, a re-run, a stale queued run) leaves the branch alone and the suite runs on this
+    # head exactly as before. No checkout: no pull request code runs while this job holds write permissions.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Update a behind pull request branch before the suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          WORKFLOW_FILE: claude-quality-gate.yml
+        run: |
+          # GitHub runs this as `bash -e`; every outcome below is an explicit exit, so a failing command must never end it.
+          set +e
+          keep() { echo "::notice::$1 The suite runs on this head."; exit 0; }
+          warn() { echo "::warning::$1 The suite runs on this head."; exit 0; }
+          [ "$EVENT" = pull_request ] || keep "Not a pull_request run."
+          [ "$HEAD_REPO" = "$GH_REPO" ] || keep "Pull request from a fork."
+          if [ "$ATTEMPT" != 1 ]; then
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur=""
+            if [ -n "$cur" ] && [ "$cur" != "$HEAD_SHA" ]; then
+              echo "::error::This run is for $HEAD_SHA, superseded by $cur; re-run the latest run instead (gh workflow run $WORKFLOW_FILE --ref $HEAD_REF)."
+              exit 1
+            fi
+          fi
+          [ "$ATTEMPT" = 1 ] || keep "Re-run attempt $ATTEMPT never moves the branch."
+          created="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .created_at)" || warn "Could not read this run."
+          age="$(python3 -c 'import sys, datetime as d; t = d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")); print(max(0, int((d.datetime.now(d.timezone.utc) - t).total_seconds())))' "$created")" || warn "Could not age this run."
+          case "$age" in ''|*[!0-9]*) warn "Could not age this run." ;; esac
+          [ "$age" -le 180 ] || keep "This run queued ${age}s; too stale to move the branch."
+          behind="$(gh api "repos/$GH_REPO/compare/$BASE_REF...$HEAD_SHA" --jq .behind_by)" || warn "Compare failed."
+          case "$behind" in ''|*[!0-9]*) warn "Compare returned no count." ;; esac
+          [ "$behind" -gt 0 ] || keep "Branch is up to date with $BASE_REF."
+          echo "Branch is $behind commit(s) behind $BASE_REF; updating it."
+          gh api -X PUT "repos/$GH_REPO/pulls/$PR/update-branch" -f expected_head_sha="$HEAD_SHA" >/dev/null \
+            || warn "update-branch was refused (conflict, a base change this token may not merge, or the head moved)."
+          new=""
+          for _ in $(seq 1 24); do
+            sleep 10
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || continue
+            if [ -n "$cur" ] && [ "$cur" != "$HEAD_SHA" ]; then new="$cur"; break; fi
+          done
+          [ -n "$new" ] || warn "update-branch was accepted but the head did not move within 4 minutes."
+          parents=""
+          for _ in 1 2 3; do
+            parents="$(gh api "repos/$GH_REPO/commits/$new" --jq '[.parents[].sha] | join(" ")')" && break
+            parents=""
+            sleep 5
+          done
+          # Unknown parents fall through to the dispatch: a redundant run is waste, a missing one strands the head.
+          if [ -n "$parents" ]; then
+            case " $parents " in
+              *" $HEAD_SHA "*) [ "$(echo "$parents" | wc -w)" -eq 2 ] || keep "Head moved to $new by another push; that push runs its own CI." ;;
+              *) keep "Head moved to $new by another push; that push runs its own CI." ;;
+            esac
+          fi
+          echo "Branch updated: $HEAD_SHA -> $new. Dispatching the suite on the new head."
+          # A run already listed on the new head, or a dispatch GitHub accepted, ends the loop; only a refused dispatch is retried.
+          found=0
+          dispatched=0
+          for delay in 0 15 30 60 120; do
+            sleep "$delay"
+            cur="$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)" || cur="$new"
+            [ "$cur" = "$new" ] || keep "Head moved again to $cur; that push runs its own CI."
+            n="$(gh run list --workflow "$WORKFLOW_FILE" --commit "$new" --event workflow_dispatch --json databaseId --jq length 2>/dev/null)" || n=unknown
+            case "$n" in ''|*[!0-9]*) n=unknown ;; esac
+            if [ "$n" != unknown ] && [ "$n" -gt 0 ]; then found=1; break; fi
+            # An accepted dispatch (gh exit 0) is never repeated: GitHub took it, and a duplicate is a second full suite.
+            if [ "$dispatched" = 1 ]; then found=1; break; fi
+            gh workflow run "$WORKFLOW_FILE" --ref "$HEAD_REF" || continue
+            dispatched=1
+            sleep 10
+            n="$(gh run list --workflow "$WORKFLOW_FILE" --commit "$new" --event workflow_dispatch --json databaseId --jq length 2>/dev/null)" || n=unknown
+            case "$n" in ''|*[!0-9]*) found=1; break ;; esac
+            if [ "$n" -gt 0 ]; then found=1; break; fi
+          done
+          if [ "$found" != 1 ]; then
+            echo "::error::Branch moved to $new but no run could be dispatched on it. Recover with: gh workflow run $WORKFLOW_FILE --ref $HEAD_REF"
+            exit 1
+          fi
+          echo "::notice::Superseded by the dispatched run on $new; cancelling this run on the old head."
+          gh run cancel "$RUN_ID" >/dev/null 2>&1 || true
+          sleep 60
+          echo "::error::Superseded by the run on $new, but this run was not cancelled."
+          exit 1
+
   build:
+    needs: [update-branch]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
