@@ -39,6 +39,7 @@ for HTTP (JSON-schema body validation on every route), `ws` for WebSockets,
                          src/{profiles/profile,discovery/discovery}-contract.test.ts
     src/backups/         secure backups (MSGR-9.1-SERVER): BackupStore, the recovery-key-signed /v1/backups routes,
                          the request-signature check (libsignal XEdDSA), the subscription-provider port and the sweep
+    src/clientconfig/    client config (MSGR-31.1-SERVER): GET /v1/config serving MSGR_MEDIA_HD_DEFAULT as media.hdDefault
     src/metrics/         process-local counters and their Prometheus text rendering for GET /metrics
     src/discovery/       contact discovery (MSGR-2.3): DiscoveryStore (read-only lookup), GET /v1/discovery/pepper,
                          POST /v1/discovery/numbers; see docs/discovery.md for the privacy ceiling
@@ -102,7 +103,9 @@ messaging protocol compatibility policy (MSGR-1.11-SERVER) is
 non-positive or non-integer bound, a max above 9999 or min > max fails boot)
 and optional `MSGR_COMPAT_UPDATE_URL` (an `https://` URL without credentials,
 written in canonical form, e.g. with a `/` path, else boot fails; unset means refused clients get `updateUrl: null`); all three
-feed `configDigest`. A missing or malformed required key, or any `MSGR_*` key not
+feed `configDigest`. Optional `MSGR_MEDIA_HD_DEFAULT` (MSGR-31.1-SERVER) is the
+camera HD toggle's default served by `GET /v1/config`: `true` or `false`, `false`
+when unset or blank, any other value fails boot; it feeds `configDigest`. A missing or malformed required key, or any `MSGR_*` key not
 in that list, makes the process print the key to stderr and exit 1 before it
 binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
 `BUNDLE_FETCH_PER_MIN`, `USERNAME_LOOKUP_PER_MIN`, `USERNAME_LINK_RESOLVE_PER_MIN`, `DISCOVERY_LOOKUPS_PER_MIN` and
@@ -410,6 +413,12 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     per sliding minute (default 2) and `DISCOVERY_HASHES_PER_DAY` hashes per
     UTC day (default 20,000), each 429 with `retryAfter`. Nothing about a
     query is stored; the handler logs counts only.
+  - Client config (MSGR-31.1-SERVER). `GET /v1/config` →
+    `{"media": {"hdDefault": <boolean>}}` (exactly those fields;
+    `cache-control: no-store`), where `hdDefault` is `MSGR_MEDIA_HD_DEFAULT`
+    (false when unset): the camera HD toggle's default, changeable without an
+    app release. It reads only boot-time config: no database query, no account
+    data, nothing logged beyond the request log.
 - `WS /v1/websocket` (also `/websocket`, the edge-proxy path) delivers the same
   envelopes live (MSGR-1.7). The upgrade carries the same Basic credential and
   is throttled per IP; any auth failure is the same detail-free 401 written

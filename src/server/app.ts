@@ -20,6 +20,7 @@ import { StubSubscriptionProvider } from '../backups/subscriptions.js'
 import type { SubscriptionProvider } from '../backups/subscriptions.js'
 import { registerCallingRoutes } from '../calling/routes.js'
 import { TurnCredentialIssuer } from '../calling/turn.js'
+import { registerClientConfigRoutes } from '../clientconfig/routes.js'
 import { rateLimitHooks } from '../auth/rate-limit.js'
 import { installCompatGate } from '../compat/policy.js'
 import { configDigest } from '../config.js'
@@ -459,6 +460,7 @@ export function buildApp(config: Config, opts: BuildAppOptions = {}): FastifyIns
       registerAccountRoutes(scope, { accounts, connections, objects })
       registerPushRoutes(scope, { tokens: pushTokens })
       registerCallingRoutes(scope, { turn })
+      registerClientConfigRoutes(scope, { hdDefault: config.mediaHdDefault })
       registerKeyRoutes(scope, {
         keys: new KeyStore(pool),
         bundleFetchPerMin: config.bundleFetchPerMin,

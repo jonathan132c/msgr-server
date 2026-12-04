@@ -68,6 +68,7 @@ describe('loadConfig', () => {
       destinationSealSecret: 'test-seal-secret-not-a-real-secret',
       metricsAllowCidrs: [],
       compat: { minProtocol: 1, maxProtocol: 1, updateUrl: null },
+      mediaHdDefault: false,
       buildSha,
     })
   })
@@ -410,6 +411,29 @@ describe('loadConfig: TURN relay (MSGR-8.1-SERVER)', () => {
     ['an empty entry', 'turn:t.example.test,,turns:t.example.test'],
   ])('refuses TURN_URIS with %s', (_what, uris) => {
     expect(errorOf({ ...valid, ...testTurnEnv(), TURN_URIS: uris }).key).toBe('TURN_URIS')
+  })
+})
+
+describe('loadConfig: MSGR_MEDIA_HD_DEFAULT (MSGR-31.1-SERVER)', () => {
+  it('is false when unset or blank, and parses true and false', () => {
+    expect(loadConfig(valid).mediaHdDefault).toBe(false)
+    expect(loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: '' }).mediaHdDefault).toBe(false)
+    expect(loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: ' ' }).mediaHdDefault).toBe(false)
+    expect(loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: 'true' }).mediaHdDefault).toBe(true)
+    expect(loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: 'false' }).mediaHdDefault).toBe(false)
+  })
+
+  it.each(['yes', 'TRUE', '1', 'on'])('fails boot on %s, naming the key', (value) => {
+    const err = errorOf({ ...valid, MSGR_MEDIA_HD_DEFAULT: value })
+    expect(err.key).toBe('MSGR_MEDIA_HD_DEFAULT')
+    // The unknown-key guard also names the key; the message pins the boolean parse.
+    expect(err.message).toBe('invalid config: MSGR_MEDIA_HD_DEFAULT must be true or false')
+  })
+
+  it('feeds configDigest (non-secret), so flipping it changes the digest', () => {
+    const on = loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: 'true' })
+    expect(configDigest(on)).not.toBe(configDigest(loadConfig(valid)))
+    expect(configDigest(loadConfig({ ...valid, MSGR_MEDIA_HD_DEFAULT: 'false' }))).toBe(configDigest(loadConfig(valid)))
   })
 })
 

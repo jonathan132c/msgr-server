@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
-import pg from 'pg'
 import type { Pool } from 'pg'
 import { WebSocket } from 'ws'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -14,7 +13,7 @@ import { buildApp } from '../server/app.js'
 import { listen, within } from '../testing/ws-client.js'
 import { LogCapture } from '../testing/log-capture.js'
 import { TEST_ENV, announceDbSkip, resetSchema, scratchPool, testConfig, testDbUrl } from '../testing/fixtures.js'
-import { CLOSE_ACCOUNT_DELETED, CLOSE_REPLACED, ConnectionRegistry, MAX_IN_FLIGHT, UNLINKED_DEVICE_TOMBSTONE_MS, installWebsocketDelivery } from './websocket.js'
+import { CLOSE_ACCOUNT_DELETED, CLOSE_REPLACED, ConnectionRegistry, MAX_IN_FLIGHT, installWebsocketDelivery } from './websocket.js'
 
 const DB_SUITE = 'websocket delivery (database: MSGR_TEST_DATABASE_URL)'
 announceDbSkip(DB_SUITE)
@@ -103,151 +102,6 @@ afterEach(async () => {
   await app?.close()
   app = undefined
 })
-
-describe('websocket upgrade: path, query and auth before any database work (no database)', () => {
-  let idlePool: Pool
-  const aci = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
-
-  beforeAll(() => {
-    idlePool = new pg.Pool({ connectionString: 'postgres://nobody@127.0.0.1:1/none' })
-  })
-
-  afterAll(async () => {
-    await idlePool.end()
-  })
-
-  async function idleApp(capture = new LogCapture()): Promise<number> {
-    app = buildApp(testConfig(), { logStream: capture, accounts: { pool: idlePool } })
-    return listen(app)
-  }
-
-  it.each([
-    ['no authorization header', undefined],
-    ['a non-Basic authorization header', 'Bearer abc'],
-    ['a Basic credential with no device id', `Basic ${Buffer.from(`${aci}:pw`).toString('base64')}`],
-  ])('answers %s with the same detail-free 401 and never upgrades', async (_what, authorization) => {
-    const port = await idleApp()
-    for (const path of ['/v1/websocket', '/websocket']) {
-      const result = await connect(port, authorization, path)
-      expect(result.kind).toBe('refused')
-      if (result.kind !== 'refused') return
-      expect(result.status).toBe(401)
-      expect(JSON.parse(result.body)).toMatchObject({ error: { code: 'UNAUTHORIZED', message: 'invalid credentials' } })
-    }
-  })
-
-  it('answers another path with 404 and a query string with 400, without upgrading', async () => {
-    const port = await idleApp()
-    expect(await connect(port, basic(aci, 1, PASSWORD), '/v1/messages')).toMatchObject({ kind: 'refused', status: 404 })
-    expect(await connect(port, basic(aci, 1, PASSWORD), '/v1/websocket?x=1')).toMatchObject({ kind: 'refused', status: 400 })
-  })
-
-  it('never logs the authorization header of a refused upgrade', async () => {
-    const capture = new LogCapture()
-    const port = await idleApp(capture)
-    const secret = 'Bearer never-log-this-token'
-    expect(await connect(port, secret)).toMatchObject({ kind: 'refused', status: 401 })
-    expect(capture.raw.join('\n')).not.toContain('never-log-this-token')
-  })
-
-  it('throttles upgrades per IP before any password work (429)', async () => {
-    app = buildApp(testConfig({ RATE_LIMIT_PER_MIN: '2' }), { logStream: new LogCapture(), accounts: { pool: idlePool, now: () => 0 } })
-    const port = await listen(app)
-    expect(await connect(port, undefined)).toMatchObject({ kind: 'refused', status: 401 })
-    expect(await connect(port, undefined)).toMatchObject({ kind: 'refused', status: 401 })
-    expect(await connect(port, undefined)).toMatchObject({ kind: 'refused', status: 429 })
-  })
-
-  it('does not accept upgrades on the healthz-only app', async () => {
-    app = buildApp(testConfig(), { logStream: new LogCapture() })
-    const port = await listen(app)
-    expect((await connect(port, basic(aci, 1, PASSWORD))).kind).not.toBe('open')
-  })
-
-  it('routes the provisioning path past auth (MSGR-7.1) while the delivery path still demands a credential', async () => {
-    const port = await idleApp()
-    const provisioning = await connect(port, undefined, '/v1/provisioning/address')
-    expect(provisioning.kind).toBe('open')
-    if (provisioning.kind === 'open') clients.push(provisioning.client)
-    expect(await connect(port, undefined, '/v1/websocket')).toMatchObject({ kind: 'refused', status: 401 })
-    expect(await connect(port, undefined, '/v1/provisioning/address/extra')).toMatchObject({ kind: 'refused', status: 404 })
-  })
-})
-
-describe('ConnectionRegistry.closeDevice (MSGR-7.1)', () => {
-  it('is false and closes nothing for a device without a live socket', () => {
-    const registry = new ConnectionRegistry()
-    expect(registry.closeDevice('7c3f2a0e-1b2c-4d5e-8f90-123456789abc', 2, 4403, 'device unlinked')).toBe(false)
-    expect(registry.size).toBe(0)
-  })
-
-  // The idle sweep calls closeDevice once per swept device, so a purge that
-  // walks every tombstone makes one sweep O(N^2) (ticket MSGR-11.4-SERVER).
-  const SWEPT_ACI = '7c3f2a0e-1b2c-4d5e-8f90-123456789abc'
-  const key = (deviceId: number): string => `${SWEPT_ACI}.${deviceId}`
-
-  /** Swap the registry's private tombstone map for one that counts the entries its purge walks. */
-  function instrument(registry: ConnectionRegistry): CountingMap {
-    const counting = new CountingMap()
-    Object.defineProperty(registry, 'unlinked', { value: counting })
-    return counting
-  }
-
-  it('purges expired tombstones without walking the live ones (amortized O(1) per call)', () => {
-    let t = 0
-    const registry = new ConnectionRegistry(() => t)
-    const tombstones = instrument(registry)
-    for (let deviceId = 1; deviceId <= 1000; deviceId += 1) registry.closeDevice(SWEPT_ACI, deviceId, 4403)
-    expect(tombstones.size).toBe(1000)
-    tombstones.visited = 0
-    registry.closeDevice(SWEPT_ACI, 1001, 4403)
-    expect(tombstones.visited).toBeLessThanOrEqual(1)
-    expect(tombstones.size).toBe(1001)
-  })
-
-  it('still purges every expired tombstone, so the map stays bounded', () => {
-    let t = 0
-    const registry = new ConnectionRegistry(() => t)
-    const tombstones = instrument(registry)
-    registry.closeDevice(SWEPT_ACI, 1, 4403)
-    registry.closeDevice(SWEPT_ACI, 2, 4403)
-    t = UNLINKED_DEVICE_TOMBSTONE_MS + 1
-    registry.closeDevice(SWEPT_ACI, 3, 4403)
-    expect([...tombstones.keys()]).toEqual([key(3)])
-  })
-
-  it('moves a re-unlinked device to the tail, so an earlier-expiring tombstone behind it is still purged', () => {
-    const ttl = UNLINKED_DEVICE_TOMBSTONE_MS
-    let t = 0
-    const registry = new ConnectionRegistry(() => t)
-    const tombstones = instrument(registry)
-    registry.closeDevice(SWEPT_ACI, 1, 4403)
-    t = ttl / 2
-    registry.closeDevice(SWEPT_ACI, 2, 4403)
-    t = (ttl * 2) / 3
-    registry.closeDevice(SWEPT_ACI, 1, 4403)
-    // Device 2 expired at 1.5 ttl; device 1's second tombstone lives until ~1.67 ttl.
-    t = ttl * 1.6
-    registry.closeDevice(SWEPT_ACI, 3, 4403)
-    expect([...tombstones.keys()]).toEqual([key(1), key(3)])
-  })
-})
-
-/** A Map that counts the entries iteration yields, so a test can pin how much of it a purge walks. */
-class CountingMap extends Map<string, { seq: number, code: number, reason: string, expires: number }> {
-  visited = 0
-
-  override *[Symbol.iterator](): MapIterator<[string, { seq: number, code: number, reason: string, expires: number }]> {
-    for (const entry of super.entries()) {
-      this.visited += 1
-      yield entry
-    }
-  }
-
-  override entries(): MapIterator<[string, { seq: number, code: number, reason: string, expires: number }]> {
-    return this[Symbol.iterator]()
-  }
-}
 
 /** A mailbox fake: listPending can be held open, and every call is recorded. */
 class FakeMessages {

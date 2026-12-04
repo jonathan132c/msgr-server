@@ -182,6 +182,8 @@ export interface Config {
   readonly turn?: TurnConfig
   /** MSGR_COMPAT_*: the protocol compatibility policy (MSGR-1.11-SERVER); defaults to [1, 1] with no update URL. */
   readonly compat: CompatConfig
+  /** MSGR_MEDIA_HD_DEFAULT: the camera HD toggle's default served by GET /v1/config (MSGR-31.1-SERVER); false when unset or blank. */
+  readonly mediaHdDefault: boolean
   /** MSGR_BUILD_SHA: reused from src/version.ts so the two can never disagree. */
   readonly buildSha: string
 }
@@ -208,6 +210,7 @@ export const KNOWN_MSGR_KEYS: readonly string[] = [
   'MSGR_COMPAT_MIN_PROTOCOL',
   'MSGR_COMPAT_UPDATE_URL',
   'MSGR_DESTINATION_SEAL_SECRET',
+  'MSGR_MEDIA_HD_DEFAULT',
   'MSGR_METRICS_ALLOW_CIDRS',
   'MSGR_TEST_DATABASE_URL',
 ]
@@ -258,6 +261,15 @@ function positiveInt(key: string, raw: string): number {
 function positiveIntOr(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const raw = env[key]
   return raw === undefined || raw === '' ? fallback : positiveInt(key, raw)
+}
+
+// Exactly true or false; unset or blank is false. Anything else (yes, 1, TRUE) fails
+// boot rather than guessing which way the operator meant it.
+function booleanOrFalse(env: NodeJS.ProcessEnv, key: string): boolean {
+  const raw = env[key]
+  if (raw === undefined || raw.trim() === '' || raw === 'false') return false
+  if (raw === 'true') return true
+  throw new ConfigError(key, 'must be true or false')
 }
 
 function httpUrl(key: string, raw: string): string {
@@ -518,7 +530,7 @@ function fcmConfig(env: NodeJS.ProcessEnv): FcmConfig | undefined {
  * malformed value for any of them still fails boot.
  * The optional MSGR_METRICS_ALLOW_CIDRS is the empty allow list when unset,
  * which keeps /metrics closed. The MSGR_COMPAT_* policy (MSGR-1.11-SERVER)
- * defaults to protocols [1, 1] with no update URL.
+ * defaults to protocols [1, 1] with no update URL; MSGR_MEDIA_HD_DEFAULT to false.
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   // Unknown MSGR_* keys first, so a typo'd key is reported even when other keys are fine.
@@ -587,6 +599,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // Optional like the object store: without it GET /v1/calling/turn answers 503.
     ...optional('turn', turnConfig(env)),
     compat: compatConfig(env),
+    mediaHdDefault: booleanOrFalse(env, 'MSGR_MEDIA_HD_DEFAULT'),
     buildSha,
   }
 }
@@ -630,6 +643,7 @@ export function configDigest(config: Config): string {
     MSGR_COMPAT_MAX_PROTOCOL: config.compat.maxProtocol,
     MSGR_COMPAT_MIN_PROTOCOL: config.compat.minProtocol,
     MSGR_COMPAT_UPDATE_URL: config.compat.updateUrl,
+    MSGR_MEDIA_HD_DEFAULT: config.mediaHdDefault,
     MSGR_METRICS_ALLOW_CIDRS: config.metricsAllowCidrs,
     PORT: config.port,
     PUBLIC_BASE_URL: config.publicBaseUrl,
