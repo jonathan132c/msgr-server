@@ -613,3 +613,7 @@ definition, whatever it fixes.
   TLS-terminating proxy and is never exposed to the internet directly.
   The production stack (`deploy/`, see `deploy/README.md`) puts a Caddy edge
   in front and publishes no host port for the server.
+
+## License
+
+msgr links libsignal, which is AGPL-3.0-only, so msgr is distributed under AGPL-3.0 (see [LICENSE](LICENSE)). msgr has its own branding; the Signal name and marks are not used.
