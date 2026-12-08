@@ -78,6 +78,8 @@ describe('group routes: wiring, auth and schema before any database work (no dat
       { method: 'POST', url: GROUPS, payload: createBody },
       { method: 'GET', url: `${GROUPS}/${id}` },
       { method: 'PATCH', url: `${GROUPS}/${id}`, payload: { revision: 1, inviteLinkApproval: true } },
+      // MSGR-33.1 AC4: no credential -> 401, refused before any store call (the idle pool never connects).
+      { method: 'DELETE', url: `${GROUPS}/${id}` },
       { method: 'PUT', url: `${GROUPS}/${id}/messages`, payload: { timestamp: 1, messages: [{ destinationAci: id, destinationDeviceId: 1, destinationRegistrationId: 1, type: 'ciphertext', content: 'AA==' }] } },
       { method: 'POST', url: `${GROUPS}/${id}/invite-link` },
       { method: 'POST', url: `${GROUPS}/join/${'ab'.repeat(16)}` },

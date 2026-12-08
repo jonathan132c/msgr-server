@@ -402,6 +402,19 @@ binds a port; no required key is ever defaulted (only the tuning keys `PORT`,
     `{blocks: [aci, ...]}` (lowercase, oldest first) for device sync. Neither
     PUT nor DELETE writes an access-log line, since their URL names the blocked
     aci. Message requests stay client-side; the relay keeps only this list.
+  - Groups (MSGR-6.1; every request and reply shape is listed atop
+    `registerGroupRoutes` in `src/groups/routes.ts`). Every group route keeps
+    the same split: 404 `NOT_FOUND` for a group that never existed or was
+    disbanded, 403 `FORBIDDEN` for a caller the group refuses; clients rely on
+    404 meaning "disbanded or never existed".
+    `DELETE /v1/groups/{id}` → 204 disbands the group (MSGR-33.1): admins only,
+    it deletes the group, its roster and its invite link in one transaction
+    that first locks the group row, so a concurrent `PATCH` lands before it or
+    gets 404. A member, pending or non-member caller is 403 `FORBIDDEN` and
+    nothing changes; an unknown id is 404 `NOT_FOUND`. Afterwards `GET`/`PATCH
+    /v1/groups/{id}`, `PUT /v1/groups/{id}/messages`, `POST
+    /v1/groups/{id}/invite-link` and a join through the old invite link all
+    answer 404. Group-tagged envelopes already queued stay in their mailboxes.
   - Contact discovery (MSGR-2.3; hashed lookup, not private contact
     discovery — read `docs/discovery.md`). `PUT /v1/accounts/discoverability`
     `{byNumber: boolean}` → 204 sets `accounts.discoverable_by_number`
