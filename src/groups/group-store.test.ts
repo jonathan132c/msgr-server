@@ -453,4 +453,60 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       expect(rev[0]?.revision).toBe(patched.kind === 'patched' ? 3 : 2)
     }
   })
+
+  /** Resolve once a backend running `sqlPrefix` is blocked by backend `holderPid`; reject after 10 s, naming what never showed. */
+  async function untilBlockedBy(holderPid: number, sqlPrefix: string): Promise<void> {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const { rows } = await pool.query(
+        'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)) AND starts_with(query, $2)',
+        [holderPid, sqlPrefix],
+      )
+      if (rows.length > 0) return
+      if (Date.now() > deadline) throw new Error(`no backend blocked by ${holderPid} ran: ${sqlPrefix}`)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  it('MSGR-33.1: disbandGroup waits on a PATCH holding the group row, then deletes; a later PATCH is not-found', async () => {
+    const a = await account()
+    const b = await account()
+    const g = await created(a, [{ aci: b, role: 'member' }])
+    // A PATCH in flight: the groups row FOR UPDATE, then its write, uncommitted.
+    const patcher = await pool.connect()
+    try {
+      const { rows: me } = await patcher.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const patcherPid = me[0]?.pid ?? -1
+      await patcher.query('BEGIN')
+      await patcher.query('SELECT 1 FROM groups WHERE id = $1 FOR UPDATE', [g])
+      await patcher.query('UPDATE groups SET revision = 2 WHERE id = $1', [g])
+      const disband = groups.disbandGroup(g, a)
+      await untilBlockedBy(patcherPid, 'SELECT 1 FROM groups WHERE id = $1 FOR UPDATE')
+      await patcher.query('COMMIT')
+      expect(await disband).toEqual({ kind: 'disbanded' })
+    } finally {
+      // A no-op after the COMMIT; after a failure it frees the row before the client returns to the pool.
+      await patcher.query('ROLLBACK')
+      patcher.release()
+    }
+    expect(await groups.patch(g, a, { revision: 2, inviteLinkApproval: true })).toEqual({ kind: 'not-found' })
+    const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM group_members WHERE group_id = $1', [g])
+    expect(rows[0]?.n).toBe(0)
+  })
+
+  it('MSGR-33.1: disbandGroup racing a PATCH: the PATCH lands first or is not-found, and the group is gone', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const a = await account()
+      const b = await account()
+      const g = await created(a, [{ aci: b, role: 'member' }])
+      const [disbanded, patched] = await Promise.all([
+        groups.disbandGroup(g, a),
+        groups.patch(g, a, { revision: 1, inviteLinkApproval: true }),
+      ])
+      expect(disbanded).toEqual({ kind: 'disbanded' })
+      expect(['patched', 'not-found']).toContain(patched.kind)
+      const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM groups WHERE id = $1', [g])
+      expect(rows[0]?.n).toBe(0)
+    }
+  })
 })

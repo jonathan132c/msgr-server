@@ -15,6 +15,8 @@ import type { EnvelopeRow, MailboxAddress, MailboxTrim } from '../messages/messa
 // so no two of them can deadlock (no new advisory class is introduced):
 // - PATCH / join / invite-link mint: the groups row FOR UPDATE first; then,
 //   only for acis not yet on that group's roster, accounts FOR SHARE.
+// - disband (MSGR-33.1): the groups row FOR UPDATE, then its delete, which
+//   cascades into the roster and the invite link; it never locks accounts.
 // - create: accounts FOR SHARE (no group row exists yet to lock).
 // - group send: an unlocked groups/roster read (404/403 answered there, before
 //   any lock), then the mailbox lock slot rows (lockMailboxes,
@@ -122,6 +124,13 @@ export type JoinGroupResult =
 export type MintLinkResult =
   | { readonly kind: 'minted', readonly linkId: string }
   | { readonly kind: 'not-found' }
+  | { readonly kind: 'forbidden' }
+
+/** DELETE /groups/{id} (MSGR-33.1): distinct from PATCH's 'deleted', which answers 200 {revision}. */
+export type DisbandGroupResult =
+  | { readonly kind: 'disbanded' }
+  | { readonly kind: 'not-found' }
+  /** The caller is not an admin (a member, a pending joiner, or not on the roster). */
   | { readonly kind: 'forbidden' }
 
 /** One envelope of a group batch, already validated (decoded content, known type code, unique (aci, device)). */
@@ -431,6 +440,27 @@ export class GroupStore {
         [groupId, linkHash(linkId)],
       )
       return { kind: 'minted', linkId: linkId.toString('hex') }
+    })
+  }
+
+  /**
+   * DELETE /groups/{id} (MSGR-33.1): an admin disbands the group. The groups
+   * row is locked first, so a concurrent PATCH either commits before the
+   * delete or then finds no row (not-found). The roster and the invite link
+   * go by ON DELETE CASCADE; group-tagged envelopes already queued stay in
+   * their mailboxes (messages.group_id carries no foreign key).
+   */
+  async disbandGroup(groupId: string, callerAci: string): Promise<DisbandGroupResult> {
+    return withTransaction(this.pool, async (tx) => {
+      const { rows } = await tx.query('SELECT 1 FROM groups WHERE id = $1 FOR UPDATE', [groupId])
+      if (rows.length === 0) return { kind: 'not-found' }
+      const { rows: caller } = await tx.query<{ role: GroupRole }>(
+        'SELECT role FROM group_members WHERE group_id = $1 AND aci = $2',
+        [groupId, callerAci],
+      )
+      if (caller[0]?.role !== 'admin') return { kind: 'forbidden' }
+      await tx.query('DELETE FROM groups WHERE id = $1', [groupId])
+      return { kind: 'disbanded' }
     })
   }
 

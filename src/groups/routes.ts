@@ -50,6 +50,8 @@ const IDS_IN_URL_LOG_LEVEL = 'warn'
 
 const authedErrors = { 400: errorSchema, 401: errorSchema, 429: rateLimitedSchema }
 
+const noContent = { type: 'null' } as const
+
 // Wire facts the schemas below are built from. contracts/msgr-1-14-server.yaml publishes
 // them, and src/groups/group-contract.test.ts pins the lane-parsed contract to these values.
 /** POST /v1/groups body fields in schema order (MSGR-6.1); every one but inviteLinkApproval is required. */
@@ -203,6 +205,10 @@ function validated<T>(request: FastifyRequest, reply: FastifyReply, fn: () => T)
  *   inviteLinkApproval?} -> 200 {revision}; members is the full replacement
  *   roster (a pending join that stays pending is echoed as role 'pending'); a
  *   stale revision -> 409 {error: REVISION_MISMATCH, revision: <current>}.
+ * - DELETE /v1/groups/:id -> 204, admins only (MSGR-33.1): the group, its
+ *   roster and its invite link go in one transaction, and every group route
+ *   answers 404 for that id from then on; 403 for a member, pending or
+ *   non-member caller; 404 for an unknown id.
  * - PUT /v1/groups/:id/messages {timestamp, messages: [{destinationAci,
  *   destinationDeviceId, destinationRegistrationId, type, content}]} -> 200 {},
  *   or 409 {error, missingDevices, extraDevices} / 410 {error, staleDevices},
@@ -391,6 +397,30 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
         case 'patched':
         case 'deleted':
           return reply.status(200).send({ revision: result.revision })
+      }
+    },
+  )
+
+  scope.delete<{ Params: { id: string } }>(
+    `${GROUPS_PATH}/:id`,
+    {
+      logLevel: IDS_IN_URL_LOG_LEVEL,
+      schema: {
+        querystring: noQuery,
+        params: groupParams,
+        response: { 204: noContent, 403: errorSchema, 404: errorSchema, ...authedErrors },
+      },
+    },
+    async (request, reply) => {
+      const device = authenticatedDevice(request)
+      const result = await deps.groups.disbandGroup(request.params.id.toLowerCase(), device.aci)
+      switch (result.kind) {
+        case 'not-found':
+          return sendError(request, reply, 404, 'NOT_FOUND', 'no such group')
+        case 'forbidden':
+          return sendError(request, reply, 403, 'FORBIDDEN', 'only an admin can disband the group')
+        case 'disbanded':
+          return reply.status(204).send()
       }
     },
   )
