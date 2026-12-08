@@ -454,7 +454,11 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     }
   })
 
-  /** Resolve once a backend running `sqlPrefix` is blocked by backend `holderPid`; reject after 10 s, naming what never showed. */
+  /**
+   * Resolve once a backend running `sqlPrefix` is blocked by backend `holderPid`; reject after 10 s, naming what never showed.
+   * Polls are paced 25 ms apart: back-to-back pg_stat_activity queries would monopolize the shared pool
+   * while the operation under test is itself waiting on a connection from it.
+   */
   async function untilBlockedBy(holderPid: number, sqlPrefix: string): Promise<void> {
     const deadline = Date.now() + 10_000
     for (;;) {
@@ -464,7 +468,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       )
       if (rows.length > 0) return
       if (Date.now() > deadline) throw new Error(`no backend blocked by ${holderPid} ran: ${sqlPrefix}`)
-      await new Promise((resolve) => setImmediate(resolve))
+      await new Promise((resolve) => setTimeout(resolve, 25))
     }
   }
 
