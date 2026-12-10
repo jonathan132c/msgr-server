@@ -7,10 +7,13 @@ CREATE TABLE conversation_disbands (
   kind text NOT NULL CHECK (kind IN ('direct', 'group')),
   target uuid NOT NULL,
   id uuid NOT NULL,
-  cutoff bigint NOT NULL,
+  cutoff bigint NOT NULL CHECK (cutoff >= 0),
   PRIMARY KEY (aci, device_id, kind, target),
   FOREIGN KEY (aci, device_id) REFERENCES devices (aci, device_id) ON DELETE CASCADE
 );
 
 CREATE INDEX conversation_disbands_device_order
   ON conversation_disbands (aci, device_id, cutoff, id);
+
+CREATE UNIQUE INDEX conversation_disbands_device_ack
+  ON conversation_disbands (aci, device_id, id);

@@ -42,12 +42,15 @@ const replace = `ON CONFLICT (aci, device_id, kind, target) DO UPDATE
 /** Record the deletion for the roster in the transaction that deletes the group. */
 export async function queueGroupDisband(tx: PoolClient, groupId: string): Promise<void> {
   const { id, cutoff } = await event(tx, 'group', groupId)
+  // Lock the selected devices before inserting so a racing unlink can neither
+  // strand a queue row nor fail the entire disband's foreign-key check.
   await tx.query(
     `${insert}
      SELECT d.aci, d.device_id, 'group', $1, $2, $3
      FROM group_members m JOIN devices d ON d.aci = m.aci
      WHERE m.group_id = $1
      ORDER BY d.aci, d.device_id
+     FOR KEY SHARE OF d
      ${replace}`,
     [groupId, id, cutoff],
   )
@@ -56,11 +59,15 @@ export async function queueGroupDisband(tx: PoolClient, groupId: string): Promis
 async function queueDirectDisband(pool: Pool, caller: string, peer: string): Promise<Disband> {
   return withTransaction(pool, async (tx) => {
     const deletion = await event(tx, 'direct', peer)
+    // A closed peer account has no recipient. The caller still receives the
+    // local wipe response without retaining rows for arbitrary missing peers.
     await tx.query(
       `${insert}
-       SELECT aci, device_id, 'direct', CASE WHEN aci = $1 THEN $2::uuid ELSE $1::uuid END, $3, $4
-       FROM devices WHERE aci IN ($1, $2)
-       ORDER BY aci, device_id
+       SELECT d.aci, d.device_id, 'direct', CASE WHEN d.aci = $1 THEN $2::uuid ELSE $1::uuid END, $3, $4
+       FROM devices d
+       WHERE d.aci IN ($1, $2) AND EXISTS (SELECT 1 FROM accounts WHERE aci = $2)
+       ORDER BY d.aci, d.device_id
+       FOR KEY SHARE OF d
        ${replace}`,
       [caller, peer, deletion.id, deletion.cutoff],
     )
@@ -101,6 +108,8 @@ export function registerConversationDisbandRoutes(scope: FastifyInstance, pool: 
   })
 
   scope.delete<{ Params: { id: string } }>(`${PATH}/:id`, {
+    // An event id is shared by the devices involved in the disband.
+    logLevel: 'warn',
     schema: {
       querystring: noQuery,
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: uuid } },
