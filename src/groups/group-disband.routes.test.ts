@@ -149,6 +149,34 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(await count('group_invite_links', g.id)).toBe(0)
   })
 
+  it('keeps an offline member’s disband pending until that device acknowledges the deletion', async () => {
+    const g = await fixture()
+    const path = '/v1/conversation-disbands'
+    expect((await inject('DELETE', `${GROUPS}/${g.id}`, g.admin)).statusCode).toBe(204)
+    const pending = await inject('GET', path, g.member)
+    expect(pending.statusCode, pending.body).toBe(200)
+    const { events } = pending.json() as { events: { id: string }[] }
+    expect(events).toEqual([expect.objectContaining({ kind: 'group', target: g.id })])
+    const event = events[0]!
+    expect((await inject('DELETE', `${path}/${event.id}`, await account())).statusCode).toBe(204)
+    expect((await inject('GET', path, g.member)).json()).toEqual({ events })
+    expect((await inject('DELETE', `${path}/${event.id}`, g.member)).statusCode).toBe(204)
+    expect((await inject('GET', path, g.member)).json()).toEqual({ events: [] })
+  })
+
+  it('delivers a 1:1 disband only to the caller and the named peer, with their corresponding chat targets', async () => {
+    const caller = await account()
+    const peer = await account()
+    const path = '/v1/conversation-disbands'
+    const result = await inject('POST', `${path}/direct`, caller, { peer })
+    expect(result.statusCode, result.body).toBe(200)
+    expect(result.json()).toMatchObject({ kind: 'direct', target: peer, cutoff: expect.any(Number) })
+    expect((await inject('GET', path, caller)).json()).toEqual({ events: [result.json()] })
+    expect((await inject('GET', path, peer)).json()).toMatchObject({ events: [{ kind: 'direct', target: caller }] })
+    expect((await inject('GET', path, await account())).json()).toEqual({ events: [] })
+    expect((await inject('POST', `${path}/direct`, caller, { peer: caller })).statusCode).toBe(400)
+  })
+
   it.each(['member', 'pending'] as const)('MSGR-33.1 AC2: a %s caller\'s DELETE is 403 and every row is unchanged', async (who) => {
     const g = await fixture()
     const before = await counts(g.id)
