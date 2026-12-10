@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { queueGroupDisband } from '../conversations/disbands.js'
 import { withTransaction } from '../db/pool.js'
 import { MAX_DEVICES } from '../devices/device-store.js'
 import { insertEnvelopes, lockMailboxes, trimMailboxes } from '../messages/message-store.js'
@@ -459,6 +460,7 @@ export class GroupStore {
         [groupId, callerAci],
       )
       if (caller[0]?.role !== 'admin') return { kind: 'forbidden' }
+      await queueGroupDisband(tx, groupId)
       await tx.query('DELETE FROM groups WHERE id = $1', [groupId])
       return { kind: 'disbanded' }
     })
