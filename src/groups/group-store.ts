@@ -71,6 +71,8 @@ export interface GroupRecord {
   readonly permissions: GroupPermissions
   readonly stateCiphertext: Buffer
   readonly inviteLinkApproval: boolean
+  /** Admin-only plaintext flag (MSGR-33.18): clients block screenshots of the group's chat. */
+  readonly blockScreenshotters: boolean
 }
 
 /** POST /groups, already validated: roles are admin/member, no aci repeats. */
@@ -79,6 +81,7 @@ export interface NewGroup {
   readonly permissions: GroupPermissions
   readonly stateCiphertext: Buffer
   readonly inviteLinkApproval: boolean
+  readonly blockScreenshotters: boolean
 }
 
 /** PATCH /groups/{id}, already validated: no aci repeats in members. */
@@ -90,6 +93,7 @@ export interface GroupChange {
   readonly permissions?: GroupPermissions
   readonly stateCiphertext?: Buffer
   readonly inviteLinkApproval?: boolean
+  readonly blockScreenshotters?: boolean
 }
 
 export type CreateGroupResult =
@@ -172,10 +176,11 @@ interface GroupRow {
   perm_edit_info: PermissionLevel
   perm_pin_messages: PermissionLevel
   invite_link_approval: boolean
+  block_screenshotters: boolean
 }
 
 const GROUP_COLUMNS = `id, revision, state_ciphertext, perm_add_members, perm_send_messages,
-  perm_edit_info, perm_pin_messages, invite_link_approval`
+  perm_edit_info, perm_pin_messages, invite_link_approval, block_screenshotters`
 
 function permissionsOf(row: GroupRow): GroupPermissions {
   return {
@@ -198,6 +203,7 @@ function satisfies(role: GroupRole | undefined, level: PermissionLevel): boolean
  */
 function removesOnlySelf(current: Map<string, GroupRole>, callerAci: string, change: GroupChange): boolean {
   if (change.permissions !== undefined || change.stateCiphertext !== undefined || change.inviteLinkApproval !== undefined) return false
+  if (change.blockScreenshotters !== undefined) return false
   const members = change.members
   if (members === undefined || members.length !== current.size - 1) return false
   if (new Set(members.map((m) => m.aci)).size !== members.length) return false
@@ -253,8 +259,8 @@ export class GroupStore {
       const id = randomUUID()
       await tx.query(
         `INSERT INTO groups (id, revision, state_ciphertext, perm_add_members, perm_send_messages,
-                             perm_edit_info, perm_pin_messages, invite_link_approval)
-         VALUES ($1, 1, $2, $3, $4, $5, $6, $7)`,
+                             perm_edit_info, perm_pin_messages, invite_link_approval, block_screenshotters)
+         VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)`,
         [
           id,
           group.stateCiphertext,
@@ -263,6 +269,7 @@ export class GroupStore {
           group.permissions.editInfo,
           group.permissions.pinMessages,
           group.inviteLinkApproval,
+          group.blockScreenshotters,
         ],
       )
       await tx.query(
@@ -292,6 +299,7 @@ export class GroupStore {
           permissions: permissionsOf(row),
           stateCiphertext: row.state_ciphertext,
           inviteLinkApproval: row.invite_link_approval,
+          blockScreenshotters: row.block_screenshotters,
         },
       }
     })
@@ -307,12 +315,14 @@ export class GroupStore {
    *   pending join, or removing anyone else needs admin;
    * - removing yourself is always allowed;
    * - changing permissions or inviteLinkApproval needs admin;
+   * - sending blockScreenshotters at all needs admin (MSGR-33.18), even with
+   *   its current value and whatever editInfo says;
    * - stateCiphertext needs editInfo.
    * A pending caller may only remove itself: any other change is refused with
    * one fixed reason before the members are looked at, so a pending joiner can
    * neither bump the revision nor probe who is on the roster. A change that
-   * leaves the group as it is (no roster, permission, inviteLinkApproval or
-   * state change) is invalid and writes nothing. A roster with active members
+   * leaves the group as it is (no roster, permission, inviteLinkApproval,
+   * blockScreenshotters or state change) is invalid and writes nothing. A roster with active members
    * but no admin is invalid. The revision goes up by one; when no active
    * member remains the group is deleted.
    */
@@ -361,12 +371,18 @@ export class GroupStore {
       if (change.inviteLinkApproval !== undefined && change.inviteLinkApproval !== row.invite_link_approval && !isAdmin) {
         return { kind: 'forbidden', reason: 'only an admin can change inviteLinkApproval' }
       }
+      // Strict by design: a non-admin who names the flag at all is refused, never
+      // judged by editInfo, so the 403 does not depend on the stored value.
+      if (change.blockScreenshotters !== undefined && !isAdmin) {
+        return { kind: 'forbidden', reason: 'only an admin can change blockScreenshotters' }
+      }
       if (change.stateCiphertext !== undefined && !satisfies(callerRole, permissions.editInfo)) {
         return { kind: 'forbidden', reason: 'editing group state needs editInfo' }
       }
       const changesSomething = added.length > 0 || removed.length > 0 || changed.length > 0
         || (change.permissions !== undefined && GROUP_PERMISSION_KEYS.some((k) => change.permissions?.[k] !== permissions[k]))
         || (change.inviteLinkApproval !== undefined && change.inviteLinkApproval !== row.invite_link_approval)
+        || (change.blockScreenshotters !== undefined && change.blockScreenshotters !== row.block_screenshotters)
         || (change.stateCiphertext !== undefined && !change.stateCiphertext.equals(row.state_ciphertext))
       if (!changesSomething) return { kind: 'invalid', reason: 'the change leaves the group as it is' }
       const roles = [...next.values()]
@@ -403,7 +419,8 @@ export class GroupStore {
       const perms = change.permissions ?? permissions
       await tx.query(
         `UPDATE groups SET revision = $2, state_ciphertext = $3, perm_add_members = $4, perm_send_messages = $5,
-                           perm_edit_info = $6, perm_pin_messages = $7, invite_link_approval = $8
+                           perm_edit_info = $6, perm_pin_messages = $7, invite_link_approval = $8,
+                           block_screenshotters = $9
          WHERE id = $1`,
         [
           groupId,
@@ -414,6 +431,7 @@ export class GroupStore {
           perms.editInfo,
           perms.pinMessages,
           change.inviteLinkApproval ?? row.invite_link_approval,
+          change.blockScreenshotters ?? row.block_screenshotters,
         ],
       )
       return { kind: 'patched', revision }

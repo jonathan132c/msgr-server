@@ -2,8 +2,9 @@
 //   node scripts/group-contract-receipts.mjs --kit <gantry checkout> --instance <MSGR board dir>
 // The MSGR-1.10 procedure (scripts/contract-receipts.mjs, whose helpers this reuses) for three names:
 // contract_gate.py runs on an ISOLATED copy of the instance contract store (never the live store) that
-// holds this round's exact candidate proposal (contracts/msgr-1-14-server.yaml) and the MSGR-6.4-ANDROID
-// and MSGR-6.5-IOS candidate-consumer expectation fixtures, then replays the deliberate mutations in
+// holds this round's exact candidate proposal (contracts/msgr-1-14-server.yaml, replacing the published
+// record of the same name), the store's registered consumers (MSGR-6.4-ANDROID among them) and the
+// MSGR-6.5-IOS candidate-consumer expectation fixture, then replays the deliberate mutations in
 // test/contracts/group-mutations.json. Each receipt binds its exit code and verdict to SHA-256 hashes of
 // the exact producer/consumer/store records checked; producer/name/consumer pairs are resolved through
 // the lane's own readers (test/contracts/resolve_pair.py). It also records the no-consumer run (a no-op,
@@ -25,11 +26,17 @@ export const mutationsFile = 'test/contracts/group-mutations.json'
 /** The legacy mobile-owned producer record the proposal's equivalence map reconciles against (not edited here). */
 const reconciled = Object.freeze({ key: 'MSGR-6.2-ANDROID', record: 'contracts/msgr-6-2-android.yaml',
   names: ['create-group-request', 'patch-group-request'] })
-/** Candidate consumers: none is registered in the store, so each is an expectation fixture. */
+/**
+ * Candidate consumers with no store record, so each is an expectation fixture. MSGR-6.4-ANDROID and others
+ * registered their own records since MSGR-1.14 (coverage() labels them registered-store, and each asserts
+ * less than the old 6.4 fixture did, so a mutation need not break every one). The retained 6.4 expectation
+ * fixture stays in test/contracts/ unedited and is no longer replayed.
+ */
 export const consumerFixtures = Object.freeze([
-  { key: 'MSGR-6.4-ANDROID', coverage: 'expectation-fixture', file: 'test/contracts/msgr-6-4-android.expectation.yaml', storeName: 'msgr-6-4-android.yaml' },
   { key: 'MSGR-6.5-IOS', coverage: 'expectation-fixture', file: 'test/contracts/msgr-6-5-ios.expectation.yaml', storeName: 'msgr-6-5-ios.yaml' },
 ])
+/** The consumers every exit-1 mutation of a consumed name must name: the fixtures, which assert every wire fact. */
+export const consumerKeys = Object.freeze(consumerFixtures.map((f) => f.key))
 
 const root = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '')
 const storeFile = `${proposalFile.split('/').pop()}`
@@ -46,7 +53,9 @@ export async function collectGroupReceipts({ kit, instance }) {
   for (const f of fixtures) {
     if (store.some((r) => r.key === f.key)) throw new Error(`${f.key} now has a registered store record: label it registered-store, not a fixture`)
   }
-  if (store.some((r) => r.key === ticket)) throw new Error(`${ticket} already has a published record: receipts must name it as the stored producer`)
+  // A revision of an already published record: the candidate proposal replaces it in the isolated copies
+  // (same file name), and the receipts name the published bytes it was checked against.
+  const storedProducer = store.find((r) => r.key === ticket)
   const head = run('git', ['-C', root, 'rev-parse', 'HEAD'])
   const sourceRevision = head.stdout.trim()
   if (head.exit !== 0 || !/^[0-9a-f]{40}$/.test(sourceRevision)) throw new Error('could not read the source revision')
@@ -59,12 +68,16 @@ export async function collectGroupReceipts({ kit, instance }) {
   try {
     const iso = join(tmp, 'instance'), bare = join(tmp, 'instance-no-consumer'), pub = join(tmp, 'instance-publish')
     await isolate(instance, iso, [[storeFile, proposal], ...fixtures.map((f) => [f.storeName, f.text])])
-    await isolate(instance, bare, [])
     await isolate(instance, pub, [])
     const resolvedRun = run('python3', [resolver, engine, iso, ticket, ...contractNames, ...reconciled.names])
     if (resolvedRun.exit !== 0) throw new Error(`resolve_pair.py failed: ${scrub(resolvedRun.stderr)}`)
     const resolvedAll = JSON.parse(resolvedRun.stdout)
     const resolved = Object.fromEntries(contractNames.map((n) => [n, resolvedAll[n]]))
+    // The no-consumer copy drops every registered consumer's record, so "no consumers" stays true.
+    await isolate(instance, bare, [])
+    const registeredKeys = new Set(contractNames.flatMap((n) => resolved[n].consumers.map((c) => c.key))
+      .filter((key) => !fixtures.some((f) => f.key === key)))
+    for (const r of store.filter((s) => registeredKeys.has(s.key))) await rm(join(bare, r.file))
     const coverage = () => Object.fromEntries(contractNames.map((n) => [n, resolved[n].consumers.map((c) => {
       const fixture = fixtures.find((f) => f.key === c.key)
       const stored = store.find((r) => r.key === c.key)
@@ -96,7 +109,7 @@ export async function collectGroupReceipts({ kit, instance }) {
       await mkdir(join(wt, 'contracts'), { recursive: true })
       await writeFile(join(wt, proposalFile), text)
       const r = gateRun(iso, wt)
-      const named = consumerFixtures.every((f) => r.verdict?.breaking_consumers?.includes(f.key))
+      const named = consumerKeys.every((key) => r.verdict?.breaking_consumers?.includes(key))
       const couldNotRun = r.verdict?.details?.some((d) => d.startsWith(`${m.contract}: could not run`)) === true
       scenarios.push({ scenario: m.scenario, expectedExit: m.expectedExit, countsAsEvidence: true,
         producer: { key: ticket, source: 'mutant-of-candidate-proposal', contract: m.contract, mutation: { from: m.from, to: m.to }, sha256: sha256(text) },
@@ -122,7 +135,9 @@ export async function collectGroupReceipts({ kit, instance }) {
     })
     const fixtureLeaked = (await readdir(join(pub, 'contracts'))).some((n) => consumerFixtures.some((f) => f.storeName === n))
     const after = await storeRecords(pub)
-    const legacyUnchanged = store.every((r) => after.some((a) => a.file === r.file && a.sha256 === r.sha256))
+    // Publishing replaces this ticket's own stored record by design; every other record must be untouched.
+    const legacyUnchanged = store.filter((r) => r.key !== ticket)
+      .every((r) => after.some((a) => a.file === r.file && a.sha256 === r.sha256))
     scenarios.push({ scenario: 'publish rehearsal on an isolated copy of the real store, read back', expectedExit: 0,
       countsAsEvidence: false, producer: candidate, consumers: {}, ...published,
       readBack: { record: `contracts/${storeFile}`, sha256: storedText === null ? null : sha256(storedText),
@@ -145,7 +160,9 @@ export async function collectGroupReceipts({ kit, instance }) {
       consumerFixtures: fixtures.map((f) => ({ key: f.key, coverage: f.coverage, record: f.file, sha256: sha256(f.text) })),
       isolatedStore: { publishedRecords: store, candidates: [{ record: proposalFile, as: `contracts/${storeFile}` },
         ...fixtures.map((f) => ({ record: f.file, as: `contracts/${f.storeName}` }))] },
-      registeredStoreConsumers: Object.values(coverage()).flat().filter((c) => c.coverage === 'registered-store'),
+      storedProducer: storedProducer === undefined ? null : { record: storedProducer.file, sha256: storedProducer.sha256 },
+      registeredStoreConsumers: [...new Map(Object.values(coverage()).flat()
+        .filter((c) => c.coverage === 'registered-store').map((c) => [c.key, c])).values()],
       reconciledRecord: { key: reconciled.key, record: reconciled.record, sha256: reconciledStored?.sha256 ?? null,
         names: Object.fromEntries(reconciled.names.map((n) => [n, {
           producers: (resolvedAll[n]?.producers ?? []).map((p) => p.key), consumers: (resolvedAll[n]?.consumers ?? []).map((c) => c.key) }])),

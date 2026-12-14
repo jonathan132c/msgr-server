@@ -297,6 +297,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'groups', name: 'perm_pin_messages', type: 'text' },
       { table: 'groups', name: 'invite_link_approval', type: 'boolean' },
       { table: 'groups', name: 'created_at', type: 'timestamptz' },
+      { table: 'groups', name: 'block_screenshotters', type: 'boolean' },
     ])
     expect(columns.filter((c) => c.table === 'group_members')).toEqual([
       { table: 'group_members', name: 'group_id', type: 'uuid' },

@@ -1,7 +1,8 @@
 # MSGR-1.14-SERVER proposal: the SERVER-owned group membership service contracts.
 #
-# Source revision: origin/main 626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7 (src/groups/routes.ts,
-# src/groups/group-store.ts; implemented by MSGR-6.1-SERVER). Every wire fact below is copied from the
+# Source revision: origin/main 44f76e8324934e7a9dfcd4f1ca7578530bd8be10 (src/groups/routes.ts,
+# src/groups/group-store.ts; implemented by MSGR-6.1-SERVER, revised by MSGR-33.18-SERVER, which adds
+# blockScreenshotters: see the difference noted in the map below). Every wire fact below is copied from the
 # production fastify schemas in src/groups/routes.ts (CREATE_GROUP_FIELDS / PATCH_GROUP_FIELDS /
 # GROUP_RECORD_FIELDS, CREATE_MEMBER_ROLES / ROSTER_MEMBER_ROLES / PERMISSION_LEVELS) and
 # GROUP_PERMISSION_KEYS in src/groups/group-store.ts. Every body is additionalProperties: false, so
@@ -36,24 +37,28 @@
 #
 # Equivalence/difference map against the legacy mobile-owned MSGR-6.2-ANDROID record (NOT edited here;
 # these are different contract names, so neither record gates the other):
-#   create-group-request -> msgr-server-create-group-request-v1: equivalent. Same four fields, the same
-#     required/optional split (only inviteLinkApproval optional), none nullable. The server name adds the
+#   create-group-request -> msgr-server-create-group-request-v1: equivalent except one added field. Same
+#     four fields plus blockScreenshotters (MSGR-33.18-SERVER, optional, default false, admin-only: a
+#     non-admin who sends it at all gets 403 on PATCH), the same required/optional split (inviteLinkApproval
+#     and blockScreenshotters optional), none nullable. The server name adds the
 #     nested facts the legacy record does not assert: members.aci/members.role with role admin|member,
 #     and the four permission levels admins|members.
-#   patch-group-request -> msgr-server-patch-group-request-v1: equivalent. Same five fields, only
-#     revision required, none nullable. Difference: the server name also states members.role
+#   patch-group-request -> msgr-server-patch-group-request-v1: equivalent except one added field. Same
+#     five fields plus blockScreenshotters (MSGR-33.18-SERVER, optional, admin-only; a change bumps the
+#     revision), only revision required, none nullable. Difference: the server name also states members.role
 #     admin|member|pending (a pending join an admin keeps is echoed as pending); the legacy record asserts
 #     no role enum, so a client that never sends pending is unaffected.
-#   (none) -> msgr-server-group-record-response-v1: new; the legacy record publishes no GET body.
+#   (none) -> msgr-server-group-record-response-v1: new; the legacy record publishes no GET body. It
+#     carries blockScreenshotters (MSGR-33.18-SERVER, always present, false for a group that never set it).
 #   group-messages-request: not part of this ticket's assignment; stays as published by MSGR-6.2-ANDROID.
 #   group-state, content-document-group-key, content-document-sender-key-distribution,
 #     content-document-text-mentions: client-owned, carried inside ciphertext, opaque to the server.
-# Affected pending consumers: MSGR-6.4-ANDROID and MSGR-6.5-IOS are assigned
-# msgr-server-patch-group-request-v1 and msgr-server-group-record-response-v1. Neither has an
-# implementation or contract record yet, so they are checked only through the expectation fixtures in
-# test/contracts/ (never published, expected compatibility only). No ticket is assigned
-# msgr-server-create-group-request-v1, so the gate has no consumer to check it against; its evidence is
-# the production schema tests. Jira Blocked By MSGR-6.1-SERVER remains the merge-order prerequisite.
+# Consumers: MSGR-6.4-ANDROID is now a registered store consumer of the patch and record names, and
+# MSGR-6.5-IOS is still checked only through its expectation fixture in test/contracts/ (never published,
+# expected compatibility only). This record is a revision of the already published MSGR-1.14-SERVER one.
+# blockScreenshotters is a producer-side addition no assigned consumer requires yet, so a consumer that
+# does not name it stays satisfied (producer superset); its evidence is the production schema probes in
+# src/groups/group-contract.test.ts and the route tests in src/groups/group-screenshot-flag.routes.test.ts.
 #
 # Gate receipts: scripts/group-contract-receipts.mjs runs contract_gate.py on an isolated store copy
 # against those fixtures and the mutations in test/contracts/group-mutations.json, retained as
@@ -68,6 +73,7 @@ exposes:
     - stateCiphertext
     - permissions
     - inviteLinkApproval
+    - blockScreenshotters
     wire:
       members:
         name: members
@@ -124,6 +130,10 @@ exposes:
         name: inviteLinkApproval
         nullable: false
         optional: true
+      blockScreenshotters:
+        name: blockScreenshotters
+        nullable: false
+        optional: true
 - name: msgr-server-patch-group-request-v1
   type: mock
   spec:
@@ -133,6 +143,7 @@ exposes:
     - permissions
     - stateCiphertext
     - inviteLinkApproval
+    - blockScreenshotters
     wire:
       revision:
         name: revision
@@ -194,6 +205,10 @@ exposes:
         name: inviteLinkApproval
         nullable: false
         optional: true
+      blockScreenshotters:
+        name: blockScreenshotters
+        nullable: false
+        optional: true
 - name: msgr-server-group-record-response-v1
   type: mock
   spec:
@@ -204,6 +219,7 @@ exposes:
     - permissions
     - stateCiphertext
     - inviteLinkApproval
+    - blockScreenshotters
     wire:
       id:
         name: id
@@ -267,6 +283,10 @@ exposes:
         optional: false
       inviteLinkApproval:
         name: inviteLinkApproval
+        nullable: false
+        optional: false
+      blockScreenshotters:
+        name: blockScreenshotters
         nullable: false
         optional: false
 dependsOn: []
