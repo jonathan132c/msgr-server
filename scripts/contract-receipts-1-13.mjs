@@ -27,9 +27,11 @@ export const config = Object.freeze({
   storeName: 'msgr-1-13-server.yaml',
   receiptsFile: 'test/contracts/receipts-msgr-1-13.json',
   mutationsFile: 'test/contracts/mutations-msgr-1-13.json',
-  // Neither consumer has a store record, so each is labelled an expectation fixture, never live coverage.
+  // The legacy pair has no store record of its own, so it is an expectation fixture, never live coverage.
+  // MSGR-2.15-IOS and the other desktop/iOS consumers have registered their own records since MSGR-1.13
+  // (the lib labels them registered-store); the retained 2.15 expectation fixture stays in test/contracts/
+  // unedited and is no longer replayed.
   consumerFixtures: Object.freeze([
-    { key: 'MSGR-2.15-IOS', coverage: 'expectation-fixture', file: 'test/contracts/msgr-2-15-ios.expectation.yaml', storeName: 'msgr-2-15-ios.yaml' },
     { key: 'LEGACY-MSGR-2.8-ANDROID-2.9-IOS', coverage: 'expectation-fixture', file: 'test/contracts/legacy-mobile.expectation.yaml', storeName: 'legacy-msgr-2-8-android-2-9-ios.yaml' },
   ]),
   // The mobile-owned records the proposal maps against (different, unversioned names). Never edited here.

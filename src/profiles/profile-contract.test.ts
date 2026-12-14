@@ -25,6 +25,10 @@ import type { StoredProfile } from './profile-store.js'
 import { newAvatarKey, registerProfileRoutes } from './routes.js'
 
 const { ticket: TICKET, pendingIos: IOS, legacy: LEGACY } = MSGR_1_13
+// The registered store consumers of the profile names (each asserts less than the retired 2.15 fixture did).
+const DESKTOP_PROFILE = 'MSGR-15.1-DESKTOP'
+const DESKTOP_PROFILE_VIEW = 'MSGR-15.18-DESKTOP'
+const IOS_FLAGS = 'MSGR-33.7-IOS'
 const PROFILE_NAMES = [
   'msgr-server-profile-put-request-v1',
   'msgr-server-profile-get-response-v1',
@@ -51,10 +55,14 @@ describe('MSGR-1.13 contract receipts (contract_gate.py on an isolated store)', 
     expect(receipts.assignedNames).toEqual(ALL_NAMES)
     expect(receipts.consumedNames).toEqual([])
     expect(receipts.producerProposal, 're-run scripts/contract-receipts-1-13.mjs').toEqual({ record: MSGR_1_13.proposal, sha256: sha256(proposalText) })
+    // MSGR-2.15-IOS and later consumers registered their own records: only the legacy pair is still a fixture.
     expect(receipts.consumerFixtures).toEqual([
-      { key: IOS, coverage: 'expectation-fixture', record: MSGR_1_13.pendingIosFixture, sha256: sha256(readRepoFile(MSGR_1_13.pendingIosFixture)) },
       { key: LEGACY, coverage: 'expectation-fixture', record: MSGR_1_13.legacyFixture, sha256: sha256(readRepoFile(MSGR_1_13.legacyFixture)) },
     ])
+    // A revision of the published record (MSGR-33.2-SERVER): the receipts name the bytes it replaced.
+    expect(receipts.storedProducer).toMatchObject({ record: MSGR_1_13.proposal })
+    expect(receipts.storedProducer?.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(receipts.storedProducer?.sha256).not.toBe(receipts.producerProposal.sha256)
     expect(receipts.engine.map((e) => e.file)).toEqual(['contract_gate.py', 'contract_checkers.py', 'lane_contracts.py'])
     expect(receipts.legacyRecords.map((l) => [l.key, l.record])).toEqual([
       ['MSGR-2.8-ANDROID', 'contracts/msgr-2-8-android.yaml'],
@@ -64,22 +72,44 @@ describe('MSGR-1.13 contract receipts (contract_gate.py on an isolated store)', 
     expect(receiptsText).not.toMatch(/\/Users\/|\/home\/|\/private\/|\/var\/folders\//)
   })
 
-  it('the lane resolved this ticket as the only producer of each name, and each consumer as an expectation fixture', () => {
+  it('the lane resolved this ticket as the only producer of each name, with the exact registered and fixture consumers', () => {
+    const expectedConsumers: Record<string, string[]> = {
+      'msgr-server-profile-put-request-v1': [LEGACY, DESKTOP_PROFILE, IOS],
+      'msgr-server-profile-get-response-v1': [LEGACY, DESKTOP_PROFILE_VIEW, IOS, IOS_FLAGS],
+      'msgr-server-avatar-upload-url-request-v1': [LEGACY, DESKTOP_PROFILE, IOS],
+      'msgr-server-avatar-upload-url-response-v1': [LEGACY, DESKTOP_PROFILE, IOS],
+      'msgr-server-avatar-blob-put-v1': [LEGACY, DESKTOP_PROFILE, IOS],
+    }
     for (const name of ALL_NAMES) {
       const resolved = receipts.resolved[name]
       expect(resolved?.producers.map((p) => [p.key, p.type]), name).toEqual([[TICKET, 'mock']])
-      const expected = (PROFILE_NAMES as readonly string[]).includes(name) ? [IOS, LEGACY] : [LEGACY]
-      expect(resolved?.consumers.map((c) => c.key).sort(), name).toEqual([...expected].sort())
+      expect(resolved?.consumers.map((c) => c.key).sort(), name).toEqual([...(expectedConsumers[name] ?? [LEGACY])].sort())
     }
-    // No pending or registered consumer is claimed as live coverage.
-    expect(receipts.registeredStoreConsumers).toEqual([])
+    // Registered store records are labelled as such, never as expectation fixtures.
+    expect(receipts.registeredStoreConsumers.map((c) => c.key).sort()).toEqual([DESKTOP_PROFILE, DESKTOP_PROFILE_VIEW, IOS, IOS_FLAGS].sort())
+    for (const c of receipts.registeredStoreConsumers) {
+      expect(c.coverage, c.key).toBe('registered-store')
+      expect(c.sha256, c.key).toMatch(/^[0-9a-f]{64}$/)
+    }
+  })
+
+  it('MSGR-33.7-IOS is a registered consumer of the get response and requires the optional flagsCiphertext', () => {
+    const consumer = receipts.resolved['msgr-server-profile-get-response-v1']?.consumers.find((c) => c.key === IOS_FLAGS)
+    expect(consumer?.requires.fields).toEqual(['flagsCiphertext'])
+    expect(consumer?.requires.wire['flagsCiphertext']).toEqual({ name: 'flagsCiphertext', nullable: false, optional: true })
+    // The compatible pair was checked with it present, and a rename of the field breaks exactly it.
+    const s = scenarioOf(receipts, 'compatible candidate pair')
+    expect(s.consumers['msgr-server-profile-get-response-v1']?.some((c) => c.key === IOS_FLAGS && c.coverage === 'registered-store')).toBe(true)
+    expect(s.verdict.breaking).toBe(false)
+    expect(scenarioOf(receipts, 'wire-name mismatch (msgr-server-profile-get-response-v1 flagsCiphertext').verdict.breaking_consumers).toEqual([IOS_FLAGS])
   })
 
   it('MSGR-2.15-IOS is bound to the server facts: updatedAt required, avatarUrl optional', () => {
     const ios = receipts.resolved['msgr-server-profile-get-response-v1']?.consumers.find((c) => c.key === IOS)
     expect(ios?.requires.fields).toContain('updatedAt')
     expect(ios?.requires.wire['updatedAt']).toEqual({ name: 'updatedAt', nullable: false, optional: false })
-    expect(ios?.requires.wire['avatarUrl']).toEqual({ name: 'avatarUrl', nullable: false, optional: true })
+    // The registered record tolerates a null avatarUrl (the retired fixture did not); the server never sends one.
+    expect(ios?.requires.wire['avatarUrl']).toEqual({ name: 'avatarUrl', nullable: true, optional: true })
   })
 
   it('the compatible pair passed with the checker seeing a consumer for every one of the nine names', () => {
@@ -92,7 +122,9 @@ describe('MSGR-1.13 contract receipts (contract_gate.py on an isolated store)', 
     for (const name of ALL_NAMES) {
       expect(s.verdict.details.some((d) => d.startsWith(`${name}: no consumers`)), name).toBe(false)
       expect(s.consumers[name]?.length, name).toBeGreaterThan(0)
-      for (const c of s.consumers[name] ?? []) expect(c.coverage, `${name} ${c.key}`).toBe('expectation-fixture')
+      for (const c of s.consumers[name] ?? []) {
+        expect(c.coverage, `${name} ${c.key}`).toBe(c.key === LEGACY ? 'expectation-fixture' : 'registered-store')
+      }
     }
   })
 
@@ -122,9 +154,9 @@ describe('MSGR-1.13 contract receipts (contract_gate.py on an isolated store)', 
     }
   })
 
-  it('dropping updatedAt breaks only the pending consumer: the legacy records never knew it', () => {
+  it('dropping updatedAt breaks only the consumers that ask for it: the legacy records never knew it', () => {
     const s = scenarioOf(receipts, 'required-field removal (msgr-server-profile-get-response-v1 drops updatedAt')
-    expect(s.verdict.breaking_consumers).toEqual([IOS])
+    expect([...s.verdict.breaking_consumers].sort()).toEqual([DESKTOP_PROFILE_VIEW, IOS].sort())
   })
 
   it('a zero exit with no consumer is recorded as a no-op for every name, never as evidence', () => {
@@ -167,6 +199,10 @@ describe('MSGR-1.13 profile/avatar wire facts agree with the production schemas'
     expect(producerSpec('msgr-server-avatar-upload-url-response-v1')).toEqual(specFromSchema(upload?.response?.['200']))
     // Non-vacuous: the derivation sees the optional and nested facts the contract publishes.
     expect(specFromSchema(get?.response?.['200']).wire['avatarUrl']?.optional).toBe(true)
+    // MSGR-33.2-SERVER: the optional, never-null flags blob on both sides of the profile.
+    const optionalFlags = { name: 'flagsCiphertext', nullable: false, optional: true }
+    expect(specFromSchema(put?.body).wire['flagsCiphertext']).toEqual(optionalFlags)
+    expect(specFromSchema(get?.response?.['200']).wire['flagsCiphertext']).toEqual(optionalFlags)
     expect(Object.keys(specFromSchema(upload?.response?.['200']).wire)).toContain('uploadHeaders.content-length')
   })
 
@@ -232,6 +268,15 @@ describe('MSGR-1.13 profile/avatar request boundaries through the production rou
     expect(await putProfile({ ...PROFILE_BODY, avatarKey: 'avatars/mine.jpg' }), 'pattern').toEqual(refused)
   })
 
+  it('PUT /v1/profile flagsCiphertext may be absent (optional: true) but never null, renamed, empty or non-base64', async () => {
+    const flagsCiphertext = Buffer.alloc(61, 7).toString('base64')
+    expect((await putProfile({ ...PROFILE_BODY, flagsCiphertext })).status, 'present reaches auth').toBe(401)
+    expect(await putProfile({ ...PROFILE_BODY, flagsCiphertext: null }), 'null (nullable: false)').toEqual(refused)
+    expect(await putProfile({ ...PROFILE_BODY, flags_ciphertext: flagsCiphertext }), 'another wire name').toEqual(refused)
+    expect(await putProfile({ ...PROFILE_BODY, flagsCiphertext: '' }), 'empty').toEqual(refused)
+    expect(await putProfile({ ...PROFILE_BODY, flagsCiphertext: 'not base64!' }), 'non-base64').toEqual(refused)
+  })
+
   it.each([
     ['absent', {}],
     ['null', { contentLength: null }],
@@ -288,11 +333,12 @@ describe('MSGR-1.13 profile/avatar response shapes (stub store, no database)', (
     return built
   }
 
-  function stored(avatarKey: string | null): StoredProfile {
+  function stored(avatarKey: string | null, flagsCiphertext: Buffer | null = null): StoredProfile {
     const row = {
       nameCiphertext: Buffer.from([1]),
       aboutCiphertext: Buffer.from([2]),
       avatarKey,
+      flagsCiphertext,
       identityKey: Buffer.from([5, 1]),
       version: 'q3Xv9TzR0bLw7mKc1aYdEg',
       updatedAt: new Date('2026-10-23T12:34:56.789Z'),
@@ -314,6 +360,17 @@ describe('MSGR-1.13 profile/avatar response shapes (stub store, no database)', (
     expect(withAvatar.statusCode).toBe(200)
     expect(Object.keys(withAvatar.json() as object).sort()).toEqual(['aboutCiphertext', 'avatarUrl', 'identityKey', 'nameCiphertext', 'updatedAt'])
     expect((withAvatar.json() as { updatedAt: string }).updatedAt).toBe('q3Xv9TzR0bLw7mKc1aYdEg')
+  })
+
+  it('GET 200 adds exactly flagsCiphertext when one is stored, byte-identical, and never serves null when none is', async () => {
+    const flags = Buffer.from([1, 0, 255, 9, 8, 7])
+    const withFlags = await getProfile(new InMemoryObjectStore(), stored(null, flags))
+    expect(withFlags.statusCode).toBe(200)
+    expect(Object.keys(withFlags.json() as object).sort()).toEqual(['aboutCiphertext', 'flagsCiphertext', 'identityKey', 'nameCiphertext', 'updatedAt'])
+    expect((withFlags.json() as { flagsCiphertext: string }).flagsCiphertext).toBe(flags.toString('base64'))
+    await app?.close()
+    const without = await getProfile(new InMemoryObjectStore(), stored(null))
+    expect(Object.hasOwn(without.json() as object, 'flagsCiphertext')).toBe(false)
   })
 
   it('GET distinguishes 404 NOT_FOUND (no profile) from 503 UNAVAILABLE (an avatar but no object store)', async () => {

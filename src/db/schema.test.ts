@@ -229,7 +229,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
     expect(columns.filter((c) => c.table === 'username_reservations').map((c) => c.name)).not.toContain('token')
   })
 
-  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012) and an opaque version (0018)', async () => {
+  it('adds profiles holding the name and about text only as ciphertext, plus an avatar object key (0012), an opaque version (0018) and the sealed flags blob (0022)', async () => {
     const all = await repoColumns()
     expect(plaintextProfileViolations(all)).toEqual([])
     expect(all.filter((c) => c.table === 'profiles')).toEqual([
@@ -239,6 +239,7 @@ describe('schema: no raw phone number column (static scan of migrations/)', () =
       { table: 'profiles', name: 'avatar_key', type: 'text' },
       { table: 'profiles', name: 'updated_at', type: 'timestamptz' },
       { table: 'profiles', name: 'version', type: 'text' },
+      { table: 'profiles', name: 'flags_ciphertext', type: 'bytea' },
     ])
   })
 
@@ -455,6 +456,9 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     await expect(
       pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext) VALUES ($1, $2, $3)', [aci, Buffer.alloc(4097), Buffer.alloc(1)]),
     ).rejects.toThrow(/profiles_name_ciphertext_check/)
+    await expect(
+      pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, flags_ciphertext) VALUES ($1, $2, $3, $4)', [aci, Buffer.alloc(1), Buffer.alloc(1), Buffer.alloc(4097)]),
+    ).rejects.toThrow(/profiles_flags_ciphertext_check/)
     await pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext) VALUES ($1, $2, $3)', [aci, Buffer.alloc(4096), Buffer.alloc(1)])
     await pool.query('DELETE FROM accounts WHERE aci = $1', [aci])
     const { rows: left } = await pool.query('SELECT 1 FROM profiles WHERE aci = $1', [aci])

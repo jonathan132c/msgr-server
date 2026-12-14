@@ -52,6 +52,12 @@ export interface ProfileWrite {
   readonly aboutCiphertext: Buffer
   /** The avatar object's key, or null for no avatar. */
   readonly avatarKey: string | null
+  /**
+   * The sealed profile flags blob (MSGR-33.2-SERVER), opaque. null = KEEP the
+   * stored value, the opposite of avatarKey (where null removes): a linked
+   * device or an older client never writes flags, and must not erase them.
+   */
+  readonly flagsCiphertext: Buffer | null
 }
 
 /** upsertProfile's outcome: the avatar key the write replaced (null when there was none), or 'not-found' when the account is gone. */
@@ -71,6 +77,8 @@ export interface StoredProfile {
   readonly nameCiphertext: Buffer
   readonly aboutCiphertext: Buffer
   readonly avatarKey: string | null
+  /** The sealed profile flags blob, opaque; null until a client first sends one. */
+  readonly flagsCiphertext: Buffer | null
   /** The account's public identity key (identity_keys, MSGR-1.4). Public material. */
   readonly identityKey: Buffer
   /**
@@ -141,15 +149,16 @@ export class ProfileStore {
         if (claimed.length === 0) return { kind: 'avatar-not-issued' }
       }
       await tx.query(
-        `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key, version)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, avatar_key, version, flags_ciphertext)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (aci) DO UPDATE SET
            name_ciphertext = EXCLUDED.name_ciphertext,
            about_ciphertext = EXCLUDED.about_ciphertext,
            avatar_key = EXCLUDED.avatar_key,
+           flags_ciphertext = COALESCE(EXCLUDED.flags_ciphertext, profiles.flags_ciphertext),
            version = EXCLUDED.version,
            updated_at = GREATEST(now(), profiles.updated_at + interval '1 millisecond')`,
-        [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey, newProfileVersion()],
+        [aci, write.nameCiphertext, write.aboutCiphertext, write.avatarKey, newProfileVersion(), write.flagsCiphertext],
       )
       if (previousAvatarKey !== null && previousAvatarKey !== write.avatarKey) {
         await recordAvatarDeletions(tx, [previousAvatarKey])
@@ -227,10 +236,11 @@ export class ProfileStore {
       name_ciphertext: Buffer
       about_ciphertext: Buffer
       avatar_key: string | null
+      flags_ciphertext: Buffer | null
       public_key: Buffer
       version: string
     }>(
-      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, k.public_key, p.version
+      `SELECT p.name_ciphertext, p.about_ciphertext, p.avatar_key, p.flags_ciphertext, k.public_key, p.version
        FROM profiles p JOIN identity_keys k ON k.aci = p.aci
        WHERE p.aci = $1`,
       [aci],
@@ -241,6 +251,7 @@ export class ProfileStore {
       nameCiphertext: row.name_ciphertext,
       aboutCiphertext: row.about_ciphertext,
       avatarKey: row.avatar_key,
+      flagsCiphertext: row.flags_ciphertext,
       identityKey: row.public_key,
       version: row.version,
     }

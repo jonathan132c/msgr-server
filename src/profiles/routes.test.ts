@@ -329,6 +329,7 @@ describe('profile routes: wiring and validation (no database)', () => {
       nameCiphertext: Buffer.from([1]),
       aboutCiphertext: Buffer.from([2]),
       avatarKey: null,
+      flagsCiphertext: null,
       identityKey: Buffer.from([5, 1]),
       version: 'q3Xv9TzR0bLw7mKc1aYdEg',
       updatedAt: writtenAt,
@@ -417,7 +418,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
       [schema],
     )
-    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version'])
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version', 'flags_ciphertext'])
   })
 
   it('serves the avatar through a signed GET URL valid 10 minutes', async () => {
@@ -650,7 +651,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
       `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'profiles' ORDER BY ordinal_position`,
       [schema],
     )
-    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version'])
+    expect(cols.map((c) => c.column_name)).toEqual(['aci', 'name_ciphertext', 'about_ciphertext', 'avatar_key', 'updated_at', 'version', 'flags_ciphertext'])
   })
 
   it('MSGR-11.48: updatedAt is a fresh opaque token per write (two back-to-back writes included) that never reveals the write time', async () => {

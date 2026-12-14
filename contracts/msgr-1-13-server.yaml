@@ -1,7 +1,8 @@
 # MSGR-1.13-SERVER proposal: the server-owned profile, avatar and contact-discovery wire contracts.
 #
 # Backfill of behavior that already shipped (MSGR-2.2-SERVER, MSGR-2.3-SERVER, MSGR-2.13-SERVER,
-# MSGR-11.48-SERVER). Source revision inspected: 626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7 (branch
+# MSGR-11.48-SERVER), revised by MSGR-33.2-SERVER (the optional flagsCiphertext on the profile put and
+# get names). Source revision inspected: 626ae90706c1d4c30936c6cdd8bb82d67a7cb4e7 (branch
 # ticket/msgr-1-13-server, off origin/main). Every wire fact below is transcribed from the production
 # fastify schemas, which run with additionalProperties: false and coerceTypes: false (src/server/app.ts).
 # src/profiles/profile-contract.test.ts and src/discovery/discovery-contract.test.ts derive the same
@@ -13,12 +14,16 @@
 #   msgr-server-profile-put-request-v1: src/profiles/routes.ts, PUT /v1/profile. 204 stored; 400 bad
 #     body, a ciphertext that is not canonical base64 of 1-4096 bytes, or an avatarKey that is not an
 #     unclaimed key issued to the caller; 404 no account. avatarKey absent removes the avatar.
+#     flagsCiphertext (MSGR-33.2-SERVER, optional) is the sealed profile flags blob, opaque like the
+#     other ciphertexts: not canonical base64 of 1-4096 bytes is a 400. Unlike avatarKey, absent KEEPS
+#     the stored value (a linked device or older client never writes it); null is a 400.
 #   msgr-server-profile-get-response-v1: src/profiles/routes.ts, GET /v1/profile/:aci, 200 body. Any
 #     authenticated account may read any profile. 404 NOT_FOUND when the account has no profile; 503
 #     UNAVAILABLE when it has an avatar but no object store is configured. avatarUrl (a 10-minute
 #     signed GET) is present only when an avatar is set; the strict serializer drops every undeclared
 #     field. updatedAt is profiles.version: an opaque random token, fresh on every write and compared
-#     for equality only. It is not a timestamp (MSGR-11.48-SERVER).
+#     for equality only. It is not a timestamp (MSGR-11.48-SERVER). flagsCiphertext (MSGR-33.2-SERVER)
+#     is present only when a client stored one, never null.
 #   msgr-server-avatar-upload-url-request-v1: src/profiles/routes.ts, POST /v1/profile/avatar/upload-url
 #     body. contentLength is an integer 1..1048576 (a string is a 400; no coercion).
 #   msgr-server-avatar-upload-url-response-v1: the same route's 200 body. avatarKey is server-minted as
@@ -89,6 +94,7 @@ exposes:
     - nameCiphertext
     - aboutCiphertext
     - avatarKey
+    - flagsCiphertext
     wire:
       nameCiphertext:
         name: nameCiphertext
@@ -102,6 +108,10 @@ exposes:
         name: avatarKey
         nullable: false
         optional: true
+      flagsCiphertext:
+        name: flagsCiphertext
+        nullable: false
+        optional: true
 - name: msgr-server-profile-get-response-v1
   type: mock
   spec:
@@ -111,6 +121,7 @@ exposes:
     - identityKey
     - updatedAt
     - avatarUrl
+    - flagsCiphertext
     wire:
       nameCiphertext:
         name: nameCiphertext
@@ -130,6 +141,10 @@ exposes:
         optional: false
       avatarUrl:
         name: avatarUrl
+        nullable: false
+        optional: true
+      flagsCiphertext:
+        name: flagsCiphertext
         nullable: false
         optional: true
 - name: msgr-server-avatar-upload-url-request-v1
