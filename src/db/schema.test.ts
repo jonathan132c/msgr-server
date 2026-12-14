@@ -456,6 +456,17 @@ describe.skipIf(dbUrl === undefined || dbUrl === '')(DB_SUITE, () => {
     await expect(
       pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext) VALUES ($1, $2, $3)', [aci, Buffer.alloc(4097), Buffer.alloc(1)]),
     ).rejects.toThrow(/profiles_name_ciphertext_check/)
+    // MSGR-11.267-SERVER: review nit on migrations/0022_profiles_flags_ciphertext.sql:2 (the review cited :100, a stale
+    // line; the file has 2): "the inline CHECK on ADD COLUMN scans profiles under ACCESS EXCLUSIVE". DECLINED.
+    // Why the reason lives here and not in 0022: runMigrations checksums every file's exact bytes and verifyApplied
+    // refuses an applied file that changed, so src/server/entry.ts would fail to boot on any database that already ran
+    // 0022. Even a comment inside 0022 is unsafe.
+    // Why the scan is harmless where it runs: scripts/deploy/nightly.sh recreates the single `server` service
+    // (deploy/compose.yml has no other DATABASE_URL consumer) and entry.ts migrates before listen, so no other session
+    // waits on the profiles lock; every row checked holds NULL in the brand-new column.
+    // The usual mitigation (ADD COLUMN, then ADD CONSTRAINT ... NOT VALID, then VALIDATE) would need 0022 rewritten
+    // anyway, and inside the runner's one-transaction-per-file the lock is held until commit regardless.
+    // If a second DB consumer or a rolling deploy appears, revisit this.
     await expect(
       pool.query('INSERT INTO profiles (aci, name_ciphertext, about_ciphertext, flags_ciphertext) VALUES ($1, $2, $3, $4)', [aci, Buffer.alloc(1), Buffer.alloc(1), Buffer.alloc(4097)]),
     ).rejects.toThrow(/profiles_flags_ciphertext_check/)
