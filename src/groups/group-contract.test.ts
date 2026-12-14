@@ -32,10 +32,14 @@ const CREATE = 'msgr-server-create-group-request-v1'
 const PATCH = 'msgr-server-patch-group-request-v1'
 const RECORD = 'msgr-server-group-record-response-v1'
 const NAMES = [CREATE, PATCH, RECORD]
-/** The names MSGR-6.4-ANDROID and MSGR-6.5-IOS are assigned to consume; nothing is assigned the create name. */
+/** The names MSGR-6.4-ANDROID and MSGR-6.5-IOS are assigned to consume (the store's other registered consumers are in the receipts). */
 const CONSUMED = [PATCH, RECORD]
-const CONSUMERS = ['MSGR-6.4-ANDROID', 'MSGR-6.5-IOS']
-const FIXTURES = ['test/contracts/msgr-6-4-android.expectation.yaml', 'test/contracts/msgr-6-5-ios.expectation.yaml']
+/** MSGR-6.5-IOS has no store record, so only it is still an expectation fixture; MSGR-6.4-ANDROID registered its own. */
+const FIXTURE_CONSUMER = 'MSGR-6.5-IOS'
+const REGISTERED_CONSUMER = 'MSGR-6.4-ANDROID'
+const FIXTURE = 'test/contracts/msgr-6-5-ios.expectation.yaml'
+/** MSGR-33.18-SERVER: the one field the producer has that no assigned consumer requires yet. */
+const PRODUCER_ONLY = ['blockScreenshotters']
 const PROPOSAL = 'contracts/msgr-1-14-server.yaml'
 
 const read = (path: string): string => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
@@ -67,7 +71,8 @@ interface Receipts {
   producerProposal: { record: string, sha256: string }
   mutationsFile: { record: string, sha256: string }
   consumerFixtures: Consumer[]
-  registeredStoreConsumers: unknown[]
+  storedProducer: { record: string, sha256: string } | null
+  registeredStoreConsumers: Consumer[]
   referencedFiles: unknown[]
   isolatedStore: { publishedRecords: Array<{ file: string, key: string | null, sha256: string }> }
   reconciledRecord: { key: string, record: string, sha256: string | null, names: Record<string, { producers: string[], consumers: string[] }> }
@@ -119,9 +124,13 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
     expect(receipts.referencedFiles).toEqual([])
     expect(receipts.producerProposal, 're-run npm run contract:group-receipts').toEqual({ record: PROPOSAL, sha256: sha256(proposalText) })
     expect(receipts.mutationsFile).toEqual({ record: 'test/contracts/group-mutations.json', sha256: sha256(mutationsText) })
-    expect(receipts.consumerFixtures).toEqual(CONSUMERS.map((key, i) => ({
-      key, coverage: 'expectation-fixture', record: FIXTURES[i], sha256: sha256(read(FIXTURES[i] ?? '')),
-    })))
+    expect(receipts.consumerFixtures).toEqual([
+      { key: FIXTURE_CONSUMER, coverage: 'expectation-fixture', record: FIXTURE, sha256: sha256(read(FIXTURE)) },
+    ])
+    // A revision of the published record: the receipts name the stored bytes the candidate replaced.
+    expect(receipts.storedProducer).toMatchObject({ record: PROPOSAL })
+    expect(receipts.storedProducer?.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(receipts.storedProducer?.sha256).not.toBe(receipts.producerProposal.sha256)
     expect(receipts.sourceRevision).toMatch(/^[0-9a-f]{40}$/)
     expect(proposalText).toContain(receipts.sourceRevision)
     expect(receiptsText).not.toMatch(/\/Users\/|\/home\/|\/private\/|\/var\/folders\//)
@@ -129,10 +138,20 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
 
   it('the lane resolved this producer for every name and the expectation fixtures for the consumed names only', () => {
     for (const name of NAMES) expect(receipts.resolved[name]?.producers.map((p) => p.key), name).toEqual([TICKET])
-    for (const name of CONSUMED) expect(receipts.resolved[name]?.consumers.map((c) => c.key), name).toEqual(CONSUMERS)
-    expect(receipts.resolved[CREATE]?.consumers).toEqual([])
-    expect(receipts.uncoveredNames.map((u) => u.name)).toEqual([CREATE])
-    expect(receipts.registeredStoreConsumers).toEqual([])
+    const registered = receipts.registeredStoreConsumers.map((c) => c.key)
+    expect(registered).toContain(REGISTERED_CONSUMER)
+    expect(registered).not.toContain(FIXTURE_CONSUMER)
+    expect(receipts.registeredStoreConsumers.every((c) => c.coverage === 'registered-store' && c.sha256 !== null)).toBe(true)
+    for (const name of CONSUMED) {
+      const keys = receipts.resolved[name]?.consumers.map((c) => c.key) ?? []
+      expect(keys, name).toEqual(expect.arrayContaining([REGISTERED_CONSUMER, FIXTURE_CONSUMER]))
+      expect(keys.every((k) => k === FIXTURE_CONSUMER || registered.includes(k)), `${name}: every consumer is the fixture or registered`).toBe(true)
+    }
+    for (const name of NAMES) {
+      const keys = receipts.resolved[name]?.consumers.map((c) => c.key) ?? []
+      expect(keys.every((k) => k === FIXTURE_CONSUMER || registered.includes(k)), name).toBe(true)
+    }
+    expect(receipts.uncoveredNames.map((u) => u.name)).toEqual(NAMES.filter((n) => (receipts.resolved[n]?.consumers.length ?? 0) === 0))
   })
 
   it('the lane-parsed proposal equals the production schema constants, and each fixture asserts the same facts', () => {
@@ -142,10 +161,20 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
       expect(producer?.spec, name).toEqual(EXPECTED[name])
     }
     expect(GROUP_PERMISSION_KEYS).toEqual(['addMembers', 'sendMessages', 'editInfo', 'pinMessages'])
-    for (const name of CONSUMED) {
+    for (const name of NAMES) {
+      const producer = EXPECTED[name]
       for (const consumer of receipts.resolved[name]?.consumers ?? []) {
-        expect(consumer.requires, `${consumer.key} ${name}`).toEqual(EXPECTED[name])
+        // Every consumer is satisfied by a producer superset: nothing it requires is missing.
+        expect(producer?.fields, `${consumer.key} ${name}`).toEqual(expect.arrayContaining(consumer.requires.fields))
       }
+    }
+    // The fixture states every fact but the producer-only one, so the pin cannot silently widen.
+    for (const name of CONSUMED) {
+      const producer = EXPECTED[name]
+      const fixture = receipts.resolved[name]?.consumers.find((c) => c.key === FIXTURE_CONSUMER)
+      const { blockScreenshotters: _flag, ...sharedWire } = producer?.wire ?? {}
+      expect(fixture?.requires, name).toEqual({ fields: producer?.fields.filter((f) => !PRODUCER_ONLY.includes(f)), wire: sharedWire })
+      expect(producer?.fields.filter((f) => !fixture?.requires.fields.includes(f)), name).toEqual(PRODUCER_ONLY)
     }
   })
 
@@ -156,13 +185,15 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
     expect(s.producer).toMatchObject({ key: TICKET, source: 'candidate-proposal', sha256: sha256(proposalText) })
     expect(s.verdict.contracts).toEqual(NAMES.map((name) => ({ name, type: 'mock' })))
     for (const name of CONSUMED) {
-      expect(s.consumers[name]?.map((c) => [c.key, c.coverage]), name).toEqual(CONSUMERS.map((k) => [k, 'expectation-fixture']))
+      const coverage = new Map(s.consumers[name]?.map((c) => [c.key, c.coverage]))
+      expect(coverage.get(FIXTURE_CONSUMER), name).toBe('expectation-fixture')
+      expect(coverage.get(REGISTERED_CONSUMER), name).toBe('registered-store')
       expect(s.verdict.details.some((d) => d.startsWith(`${name}: no consumers`)), name).toBe(false)
     }
     expect(s.verdict.details.filter((d) => d.includes('never emits'))).toEqual([])
   })
 
-  it('every deliberate mutation applies once, is bound to its exact mutant, and fails as expected naming both consumers', () => {
+  it('every deliberate mutation applies once, is bound to its exact mutant, and fails as expected naming the fixture consumer', () => {
     const kinds = ['required-field removal', 'wire-name mismatch', 'nullable boundary', 'optional boundary', 'enum boundary', 'unverifiable']
     for (const kind of kinds) expect(mutations.some((m) => m.scenario.startsWith(kind)), kind).toBe(true)
     for (const m of mutations) {
@@ -172,7 +203,10 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
       expect(s.exit, m.scenario).toBe(m.expectedExit)
       expect(s.pass, m.scenario).toBe(true)
       if (m.expectedExit === 1) {
-        expect(s.verdict.breaking_consumers, m.scenario).toEqual(CONSUMERS)
+        // The fixture asserts every wire fact; a registered consumer breaks only on the facts it asserts.
+        const consumers = receipts.resolved[m.contract]?.consumers.map((c) => c.key) ?? []
+        expect(s.verdict.breaking_consumers, m.scenario).toContain(FIXTURE_CONSUMER)
+        expect(s.verdict.breaking_consumers.every((k) => consumers.includes(k)), m.scenario).toBe(true)
       } else {
         expect(s.exit, 'could-not-run never passes').not.toBe(0)
         expect(s.verdict, m.scenario).toMatchObject({ error: true, breaking: false })
@@ -202,8 +236,10 @@ describe('server group contracts: receipts (contract_gate.py on an isolated stor
     expect(receipts.reconciledRecord).toMatchObject({ key: 'MSGR-6.2-ANDROID', record: 'contracts/msgr-6-2-android.yaml', sha256: legacy?.sha256 })
     expect(receipts.reconciledRecord.names['create-group-request']).toEqual({ producers: ['MSGR-6.2-ANDROID'], consumers: [] })
     expect(receipts.reconciledRecord.names['patch-group-request']).toEqual({ producers: ['MSGR-6.2-ANDROID'], consumers: [] })
-    expect(receipts.isolatedStore.publishedRecords.some((r) => r.key === TICKET || CONSUMERS.includes(r.key ?? ''))).toBe(false)
-    for (const key of ['MSGR-6.2-ANDROID', ...CONSUMERS]) expect(proposalText, key).toContain(key)
+    const published = receipts.isolatedStore.publishedRecords.map((r) => r.key)
+    expect(published).toEqual(expect.arrayContaining([TICKET, REGISTERED_CONSUMER]))
+    expect(published).not.toContain(FIXTURE_CONSUMER)
+    for (const key of ['MSGR-6.2-ANDROID', REGISTERED_CONSUMER, FIXTURE_CONSUMER]) expect(proposalText, key).toContain(key)
   })
 })
 
@@ -215,9 +251,11 @@ describe('server group contracts through the production fastify schemas (no data
   const open = Object.fromEntries(GROUP_PERMISSION_KEYS.map((k) => [k, 'members']))
   const createBody = (): Record<string, unknown> => ({
     members: [{ aci: randomUUID(), role: 'member' }], stateCiphertext: randomBytes(32).toString('base64'), permissions: { ...open }, inviteLinkApproval: true,
+    blockScreenshotters: true,
   })
   const patchBody = (): Record<string, unknown> => ({
     revision: 1, members: [{ aci: randomUUID(), role: 'pending' }], permissions: { ...open }, stateCiphertext: randomBytes(32).toString('base64'), inviteLinkApproval: false,
+    blockScreenshotters: false,
   })
 
   beforeAll(() => {

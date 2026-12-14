@@ -5,15 +5,15 @@
       "scenario": "required-field removal (group record drops stateCiphertext)",
       "expectedExit": 1,
       "contract": "msgr-server-group-record-response-v1",
-      "from": "    - stateCiphertext\n    - inviteLinkApproval\n    wire:\n      id:\n",
-      "to": "    - inviteLinkApproval\n    wire:\n      id:\n"
+      "from": "    - stateCiphertext\n    - inviteLinkApproval\n    - blockScreenshotters\n    wire:\n      id:\n",
+      "to": "    - inviteLinkApproval\n    - blockScreenshotters\n    wire:\n      id:\n"
     },
     {
       "scenario": "wire-name mismatch (PATCH inviteLinkApproval serialized as invite_link_approval)",
       "expectedExit": 1,
       "contract": "msgr-server-patch-group-request-v1",
-      "from": "      inviteLinkApproval:\n        name: inviteLinkApproval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n",
-      "to": "      inviteLinkApproval:\n        name: invite_link_approval\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n"
+      "from": "      inviteLinkApproval:\n        name: inviteLinkApproval\n        nullable: false\n        optional: true\n      blockScreenshotters:\n        name: blockScreenshotters\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n",
+      "to": "      inviteLinkApproval:\n        name: invite_link_approval\n        nullable: false\n        optional: true\n      blockScreenshotters:\n        name: blockScreenshotters\n        nullable: false\n        optional: true\n- name: msgr-server-group-record-response-v1\n"
     },
     {
       "scenario": "nullable boundary (group record id nullable: true)",

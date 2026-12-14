@@ -313,7 +313,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect((res.json() as ErrorBody).error.code).toBe('FORBIDDEN')
     const own = await inject('GET', `${GROUPS}/${g}`, a)
     expect(own.statusCode).toBe(200)
-    expect(Object.keys(own.json() as object)).toEqual(['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'])
+    expect(Object.keys(own.json() as object)).toEqual(['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval', 'blockScreenshotters'])
   })
 
   it('a PATCH that leaves the group as it is answers 400 and keeps the revision', async () => {

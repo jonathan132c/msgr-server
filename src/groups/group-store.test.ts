@@ -57,7 +57,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
   }
 
   async function created(creator: string, members: GroupMember[], permissions = OPEN): Promise<string> {
-    const result = await groups.create(creator, { members, permissions, stateCiphertext: randomBytes(16), inviteLinkApproval: false })
+    const result = await groups.create(creator, { members, permissions, stateCiphertext: randomBytes(16), inviteLinkApproval: false, blockScreenshotters: false })
     if (result.kind !== 'created') throw new Error(`expected created, got ${result.kind}`)
     return result.id
   }
@@ -171,7 +171,7 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const g = await created(a, [{ aci: a, role: 'member' }])
     const got = await groups.get(g, a)
     expect(got.kind === 'found' ? got.group.members : []).toEqual([{ aci: a, role: 'admin' }])
-    expect(await groups.create(a, { members: [{ aci: randomUUID(), role: 'member' }], permissions: OPEN, stateCiphertext: randomBytes(1), inviteLinkApproval: false }))
+    expect(await groups.create(a, { members: [{ aci: randomUUID(), role: 'member' }], permissions: OPEN, stateCiphertext: randomBytes(1), inviteLinkApproval: false, blockScreenshotters: false }))
       .toEqual({ kind: 'unknown-member' })
     const { rows } = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM groups')
     expect(rows[0]?.n).toBe(1)

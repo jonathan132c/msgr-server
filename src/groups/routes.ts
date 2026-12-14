@@ -54,16 +54,16 @@ const noContent = { type: 'null' } as const
 
 // Wire facts the schemas below are built from. contracts/msgr-1-14-server.yaml publishes
 // them, and src/groups/group-contract.test.ts pins the lane-parsed contract to these values.
-/** POST /v1/groups body fields in schema order (MSGR-6.1); every one but inviteLinkApproval is required. */
-export const CREATE_GROUP_FIELDS = ['members', 'stateCiphertext', 'permissions', 'inviteLinkApproval'] as const
+/** POST /v1/groups body fields in schema order (MSGR-6.1, blockScreenshotters MSGR-33.18); only members, stateCiphertext and permissions are required. */
+export const CREATE_GROUP_FIELDS = ['members', 'stateCiphertext', 'permissions', 'inviteLinkApproval', 'blockScreenshotters'] as const
 /** The required POST /v1/groups body fields (MSGR-6.1). */
 export const CREATE_GROUP_REQUIRED = ['members', 'stateCiphertext', 'permissions'] as const
-/** PATCH /v1/groups/:id body fields in schema order (MSGR-6.1); only revision is required, with at least one other. */
-export const PATCH_GROUP_FIELDS = ['revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'] as const
+/** PATCH /v1/groups/:id body fields in schema order (MSGR-6.1, blockScreenshotters MSGR-33.18); only revision is required, with at least one other. */
+export const PATCH_GROUP_FIELDS = ['revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval', 'blockScreenshotters'] as const
 /** The required PATCH /v1/groups/:id body fields (MSGR-6.1). */
 export const PATCH_GROUP_REQUIRED = ['revision'] as const
-/** GET /v1/groups/:id 200 body fields (MSGR-6.1), all required and never null. */
-export const GROUP_RECORD_FIELDS = ['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval'] as const
+/** GET /v1/groups/:id 200 body fields (MSGR-6.1, blockScreenshotters MSGR-33.18), all required and never null. */
+export const GROUP_RECORD_FIELDS = ['id', 'revision', 'members', 'permissions', 'stateCiphertext', 'inviteLinkApproval', 'blockScreenshotters'] as const
 /** Member roles a create body may name (MSGR-6.1): pending exists only through an invite-link join. */
 export const CREATE_MEMBER_ROLES = ['admin', 'member'] as const satisfies readonly GroupRole[]
 /** Member roles a PATCH roster and a GET record carry (MSGR-6.1): a pending join is echoed as pending. */
@@ -120,6 +120,7 @@ interface CreateBody {
   stateCiphertext: string
   permissions: GroupPermissions
   inviteLinkApproval?: boolean
+  blockScreenshotters?: boolean
 }
 
 interface PatchBody {
@@ -128,6 +129,7 @@ interface PatchBody {
   permissions?: GroupPermissions
   stateCiphertext?: string
   inviteLinkApproval?: boolean
+  blockScreenshotters?: boolean
 }
 
 interface WireGroupEnvelope {
@@ -197,14 +199,19 @@ function validated<T>(request: FastifyRequest, reply: FastifyReply, fn: () => T)
  * Groups (MSGR-6.1-SERVER), all device-authenticated:
  * - POST /v1/groups {members: [{aci, role: admin|member}], stateCiphertext,
  *   permissions: {addMembers, sendMessages, editInfo, pinMessages: admins|members},
- *   inviteLinkApproval?} -> 200 {id, revision}. The caller is always an admin.
+ *   inviteLinkApproval?, blockScreenshotters?} -> 200 {id, revision}. The
+ *   caller is always an admin; blockScreenshotters defaults to false.
  * - GET /v1/groups/:id -> 200 {id, revision, members: [{aci, role}],
- *   permissions, stateCiphertext, inviteLinkApproval} for an active member;
- *   clients refetch it after a 409 and build their fan-out from it.
+ *   permissions, stateCiphertext, inviteLinkApproval, blockScreenshotters}
+ *   for an active member; clients refetch it after a 409 and build their
+ *   fan-out from it.
  * - PATCH /v1/groups/:id {revision, members?, permissions?, stateCiphertext?,
- *   inviteLinkApproval?} -> 200 {revision}; members is the full replacement
- *   roster (a pending join that stays pending is echoed as role 'pending'); a
- *   stale revision -> 409 {error: REVISION_MISMATCH, revision: <current>}.
+ *   inviteLinkApproval?, blockScreenshotters?} -> 200 {revision}; members is
+ *   the full replacement roster (a pending join that stays pending is echoed
+ *   as role 'pending'); a stale revision -> 409 {error: REVISION_MISMATCH,
+ *   revision: <current>}. blockScreenshotters (MSGR-33.18) is admin-only: any
+ *   other caller who sends it, even with its current value and whatever
+ *   editInfo says, gets 403; a change bumps the revision.
  * - DELETE /v1/groups/:id -> 204, admins only (MSGR-33.1): the group, its
  *   roster and its invite link go in one transaction, and every group route
  *   answers 404 for that id from then on; 403 for a member, pending or
@@ -241,6 +248,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
             stateCiphertext: stateCiphertextSchema,
             permissions: permissionsSchema,
             inviteLinkApproval: { type: 'boolean' },
+            blockScreenshotters: { type: 'boolean' },
           },
         },
         response: {
@@ -266,6 +274,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
         stateCiphertext: input.stateCiphertext,
         permissions: request.body.permissions,
         inviteLinkApproval: request.body.inviteLinkApproval ?? false,
+        blockScreenshotters: request.body.blockScreenshotters ?? false,
       })
       switch (result.kind) {
         case 'unknown-member':
@@ -297,6 +306,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
               permissions: permissionsSchema,
               stateCiphertext: { type: 'string' },
               inviteLinkApproval: { type: 'boolean' },
+              blockScreenshotters: { type: 'boolean' },
             },
           },
           403: errorSchema,
@@ -321,6 +331,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
             permissions: result.group.permissions,
             stateCiphertext: result.group.stateCiphertext.toString('base64'),
             inviteLinkApproval: result.group.inviteLinkApproval,
+            blockScreenshotters: result.group.blockScreenshotters,
           })
       }
     },
@@ -345,6 +356,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
             permissions: permissionsSchema,
             stateCiphertext: stateCiphertextSchema,
             inviteLinkApproval: { type: 'boolean' },
+            blockScreenshotters: { type: 'boolean' },
           },
         },
         response: {
@@ -379,6 +391,7 @@ export function registerGroupRoutes(scope: FastifyInstance, deps: GroupRouteDeps
         ...input,
         ...(body.permissions === undefined ? {} : { permissions: body.permissions }),
         ...(body.inviteLinkApproval === undefined ? {} : { inviteLinkApproval: body.inviteLinkApproval }),
+        ...(body.blockScreenshotters === undefined ? {} : { blockScreenshotters: body.blockScreenshotters }),
       })
       switch (result.kind) {
         case 'not-found':
