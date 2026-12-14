@@ -59,10 +59,11 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     return rows.map((r) => [r.avatar_key, r.secs])
   }
 
-  const write = (avatarKey: string | null, name = 'n') => ({
+  const write = (avatarKey: string | null, name = 'n', flagsCiphertext: Buffer | null = null) => ({
     nameCiphertext: Buffer.from(name),
     aboutCiphertext: Buffer.from('a'),
     avatarKey,
+    flagsCiphertext,
   })
 
   it('creates, then replaces, returning the avatar key each write replaced', async () => {
@@ -79,9 +80,40 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const aci = await account(identityKey)
     const name = Buffer.from([0, 255, 1, 254])
     await issue(aci, 'k')
-    await store.upsertProfile(aci, { nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k' })
-    expect(await store.getProfile(aci)).toEqual({ nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k', identityKey, version: expect.any(String) })
+    await store.upsertProfile(aci, { nameCiphertext: name, aboutCiphertext: Buffer.from([7]), avatarKey: 'k', flagsCiphertext: null })
+    expect(await store.getProfile(aci)).toEqual({
+      nameCiphertext: name,
+      aboutCiphertext: Buffer.from([7]),
+      avatarKey: 'k',
+      flagsCiphertext: null,
+      identityKey,
+      version: expect.any(String),
+    })
     expect(await store.getProfile(await account())).toBeUndefined()
+  })
+
+  it('MSGR-33.2-SERVER: a null flagsCiphertext KEEPS the stored flags, a new one replaces them, byte for byte', async () => {
+    const aci = await account()
+    const first = Buffer.from([1, 0, 255, 9, 8, 7])
+    const second = Buffer.from([1, 4, 5, 6])
+    await store.upsertProfile(aci, write(null, 'n', first))
+    expect((await store.getProfile(aci))?.flagsCiphertext?.equals(first)).toBe(true)
+    // The later write carries no flags (a linked device, an older client): the stored ones stay.
+    await store.upsertProfile(aci, write(null, 'renamed'))
+    const kept = await store.getProfile(aci)
+    expect(kept?.nameCiphertext.equals(Buffer.from('renamed'))).toBe(true)
+    expect(kept?.flagsCiphertext?.equals(first)).toBe(true)
+    await store.upsertProfile(aci, write(null, 'renamed', second))
+    expect((await store.getProfile(aci))?.flagsCiphertext?.equals(second)).toBe(true)
+  })
+
+  it('MSGR-33.2-SERVER: a profile written without flags reads flagsCiphertext null, and a flags-free write still changes the version', async () => {
+    const aci = await account()
+    await store.upsertProfile(aci, write(null))
+    const before = await store.getProfile(aci)
+    expect(before?.flagsCiphertext).toBeNull()
+    await store.upsertProfile(aci, write(null))
+    expect((await store.getProfile(aci))?.version).not.toBe(before?.version)
   })
 
   /** The row's internal updated_at, in ms: no longer served (MSGR-11.48), so read straight from the table. */

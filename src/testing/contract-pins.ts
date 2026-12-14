@@ -68,7 +68,9 @@ export interface Receipts {
   engine: Array<{ file: string, sha256: string }>
   producerProposal: { record: string, sha256: string }
   consumerFixtures: CoveredConsumer[]
-  registeredStoreConsumers: unknown[]
+  /** The published record the candidate proposal revises (null on a first publication). */
+  storedProducer?: { record: string, sha256: string } | null
+  registeredStoreConsumers: CoveredConsumer[]
   legacyRecords: Array<{ key: string, record: string, sha256: string | null }>
   resolved: Record<string, { consumers: Array<{ key: string, requires: Spec }>, producers: Array<{ key: string, type: string, spec: Spec }> }>
   scenarios: Scenario[]

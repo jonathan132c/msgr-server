@@ -13,7 +13,7 @@ import type { ObjectStore } from './object-store.js'
 import { AVATAR_UPLOAD_CLAIM_SECONDS } from './profile-store.js'
 import type { ProfileStore } from './profile-store.js'
 
-/** Largest decoded nameCiphertext / aboutCiphertext: 4 KiB (ticket MSGR-2.2-SERVER). */
+/** Largest decoded nameCiphertext / aboutCiphertext / flagsCiphertext: 4 KiB (tickets MSGR-2.2-SERVER, MSGR-33.2-SERVER). */
 export const PROFILE_CIPHERTEXT_MAX_BYTES = 4096
 
 /** What the profile routes need from the composition root. */
@@ -53,6 +53,7 @@ interface ProfileBody {
   nameCiphertext: string
   aboutCiphertext: string
   avatarKey?: string
+  flagsCiphertext?: string
 }
 
 class ProfileFieldError extends Error {}
@@ -105,6 +106,8 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
             nameCiphertext: ciphertextField,
             aboutCiphertext: ciphertextField,
             avatarKey: { type: 'string', pattern: AVATAR_KEY_PATTERN },
+            // Optional, and an omitted field KEEPS the stored value (unlike avatarKey).
+            flagsCiphertext: ciphertextField,
           },
         },
         response: { 204: noContent, 404: errorSchema, ...authedErrors },
@@ -115,16 +118,19 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
       const body = request.body
       let nameCiphertext: Buffer
       let aboutCiphertext: Buffer
+      let flagsCiphertext: Buffer | null
       try {
         nameCiphertext = decodeCiphertext(body.nameCiphertext, 'nameCiphertext')
         aboutCiphertext = decodeCiphertext(body.aboutCiphertext, 'aboutCiphertext')
+        // Opaque like the others: only length and encoding are checked, never the content.
+        flagsCiphertext = body.flagsCiphertext === undefined ? null : decodeCiphertext(body.flagsCiphertext, 'flagsCiphertext')
       } catch (err) {
         if (err instanceof ProfileFieldError) return sendError(request, reply, 400, 'VALIDATION_FAILED', err.message)
         throw err
       }
       const avatarKey = body.avatarKey ?? null
       if (avatarKey !== null && avatarKey.split('/')[1] !== aci.toLowerCase()) return avatarNotIssued(request, reply)
-      const result = await deps.profiles.upsertProfile(aci, { nameCiphertext, aboutCiphertext, avatarKey })
+      const result = await deps.profiles.upsertProfile(aci, { nameCiphertext, aboutCiphertext, avatarKey, flagsCiphertext })
       if (result.kind === 'not-found') return sendError(request, reply, 404, 'NOT_FOUND', 'account not found')
       if (result.kind === 'avatar-not-issued') return avatarNotIssued(request, reply)
       // Replacing or removing the avatar removes the old object, after the
@@ -167,6 +173,8 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
               identityKey: { type: 'string' },
               updatedAt: { type: 'string' },
               avatarUrl: { type: 'string' },
+              // Optional: the strict serializer drops any field this schema omits.
+              flagsCiphertext: { type: 'string' },
             },
           },
           404: errorSchema,
@@ -198,6 +206,8 @@ export function registerProfileRoutes(scope: FastifyInstance, deps: ProfileRoute
         // (MSGR-11.48-SERVER). The wire name stays updatedAt (MSGR-2.13 contract).
         updatedAt: profile.version,
         ...(avatarUrl === undefined ? {} : { avatarUrl }),
+        // Present only when a client stored one, never null (MSGR-33.2-SERVER).
+        ...(profile.flagsCiphertext === null ? {} : { flagsCiphertext: profile.flagsCiphertext.toString('base64') }),
       }
     },
   )

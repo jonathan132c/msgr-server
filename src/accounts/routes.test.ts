@@ -448,10 +448,14 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     const profile = await app?.inject({
       method: 'PUT',
       url: '/v1/profile',
-      payload: { nameCiphertext: 'bmFtZQ==', aboutCiphertext: 'YWJvdXQ=', avatarKey },
+      // flagsCiphertext (MSGR-33.2-SERVER): 61 sealed bytes, the real blob size.
+      payload: { nameCiphertext: 'bmFtZQ==', aboutCiphertext: 'YWJvdXQ=', avatarKey, flagsCiphertext: Buffer.alloc(61, 3).toString('base64') },
       headers: { authorization },
     })
     expect(profile?.statusCode).toBe(204)
+    // The setup holds a stored flag, so the cascade below erases real flags, not an empty column.
+    const { rows: flagged } = await pool.query('SELECT 1 FROM profiles WHERE aci = $1 AND flags_ciphertext IS NOT NULL', [aci])
+    expect(flagged).toHaveLength(1)
     expect(objects.keys()).toEqual([avatarKey])
     return `/v1/accounts/username/${createHash('sha256').update(username).digest('hex')}`
   }
@@ -481,6 +485,8 @@ describe.skipIf(testDbUrl === undefined)(DB_SUITE, () => {
     expect(res.statusCode).toBe(204)
     expect(res.body).toBe('')
     expect(Object.values(await rowCounts(aci)).every((n) => n === 0), JSON.stringify(await rowCounts(aci))).toBe(true)
+    // MSGR-33.2-SERVER AC3: the profile row, flags included, is gone.
+    expect((await pool.query('SELECT 1 FROM profiles WHERE aci = $1', [aci])).rows).toEqual([])
     // The avatar object went with the profile row (deleted before the 204).
     expect(objects.keys()).toEqual([])
 

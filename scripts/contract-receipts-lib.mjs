@@ -40,7 +40,9 @@ export async function collectReceipts(config, { kit, instance }) {
   for (const f of fixtures) {
     if (store.some((r) => r.key === f.key)) throw new Error(`${f.key} now has a registered store record: label it registered-store, not a fixture`)
   }
-  if (store.some((r) => r.key === ticket)) throw new Error(`${ticket} already has a published record: receipts must name it as the stored producer`)
+  // A revision of an already published record: the candidate proposal replaces it in the isolated copies
+  // (same file name), and the receipts name the published bytes it was checked against.
+  const storedProducer = store.find((r) => r.key === ticket)
   // realpath: the lane resolves its instance dir, so an alias must not leak a host path.
   const tmp = await realpath(await mkdtemp(join(root, '.contract-receipts-')))
   // tmp lives inside the checkout, which may live inside the gantry checkout: replace innermost first.
@@ -55,6 +57,10 @@ export async function collectReceipts(config, { kit, instance }) {
     const resolvedRun = run('python3', [resolver, engine, iso, ticket, ...contractNames])
     if (resolvedRun.exit !== 0) throw new Error(`resolve_pair.py failed: ${scrub(resolvedRun.stderr)}`)
     const resolved = JSON.parse(resolvedRun.stdout)
+    // The no-consumer copy drops every registered consumer's record, so "no consumers" stays true.
+    const registeredKeys = new Set(contractNames.flatMap((name) => resolved[name].consumers.map((c) => c.key))
+      .filter((key) => !fixtures.some((f) => f.key === key)))
+    for (const r of store.filter((s) => registeredKeys.has(s.key))) await rm(join(bare, r.file))
     /** Per contract name: every consumer the lane resolved, labelled with its coverage, record identity and content hash. */
     const coverage = () => Object.fromEntries(contractNames.map((name) => [name, resolved[name].consumers.map((c) => {
       const fixture = fixtures.find((f) => f.key === c.key)
@@ -125,7 +131,8 @@ export async function collectReceipts(config, { kit, instance }) {
       consumerFixtures: fixtures.map((f) => ({ key: f.key, coverage: f.coverage, record: f.file, sha256: sha256(f.text) })),
       isolatedStore: { publishedRecords: store, candidates: [{ record: proposalFile, as: `contracts/${storeName}` },
         ...fixtures.map((f) => ({ record: f.file, as: `contracts/${f.storeName}` }))] },
-      registeredStoreConsumers: allCoverage.filter((c) => c.coverage === 'registered-store'),
+      storedProducer: storedProducer === undefined ? null : { record: storedProducer.file, sha256: storedProducer.sha256 },
+      registeredStoreConsumers: [...new Map(allCoverage.filter((c) => c.coverage === 'registered-store').map((c) => [c.key, c])).values()],
       legacyRecords: (config.legacyRecords ?? []).map((l) => ({ ...l, sha256: store.find((r) => r.file === l.record)?.sha256 ?? null })),
       resolved, scenarios, allPass: scenarios.every((s) => s.pass),
     }

@@ -5,7 +5,7 @@
       "scenario": "required-field removal (msgr-server-profile-put-request-v1 drops aboutCiphertext)",
       "name": "msgr-server-profile-put-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "    - nameCiphertext\n    - aboutCiphertext\n    - avatarKey\n",
       "to": "    - nameCiphertext\n    - avatarKey\n"
     },
@@ -13,7 +13,7 @@
       "scenario": "wire-name mismatch (msgr-server-profile-put-request-v1 avatarKey serialized as avatar_key)",
       "name": "msgr-server-profile-put-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      avatarKey:\n        name: avatarKey\n        nullable: false\n        optional: true\n",
       "to": "      avatarKey:\n        name: avatar_key\n        nullable: false\n        optional: true\n"
     },
@@ -21,15 +21,15 @@
       "scenario": "nullable boundary (msgr-server-profile-put-request-v1 nameCiphertext nullable: true)",
       "name": "msgr-server-profile-put-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
-      "from": "    - avatarKey\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: false\n",
-      "to": "    - avatarKey\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: true\n"
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
+      "from": "    - avatarKey\n    - flagsCiphertext\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: false\n",
+      "to": "    - avatarKey\n    - flagsCiphertext\n    wire:\n      nameCiphertext:\n        name: nameCiphertext\n        nullable: true\n"
     },
     {
       "scenario": "optional boundary (msgr-server-profile-put-request-v1 aboutCiphertext optional: true)",
       "name": "msgr-server-profile-put-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      aboutCiphertext:\n        name: aboutCiphertext\n        nullable: false\n        optional: false\n      avatarKey:\n",
       "to": "      aboutCiphertext:\n        name: aboutCiphertext\n        nullable: false\n        optional: true\n      avatarKey:\n"
     },
@@ -37,7 +37,7 @@
       "scenario": "required-field removal (msgr-server-profile-get-response-v1 drops updatedAt, the legacy-record divergence)",
       "name": "msgr-server-profile-get-response-v1",
       "expectedExit": 1,
-      "consumers": ["MSGR-2.15-IOS"],
+      "consumers": ["MSGR-15.18-DESKTOP", "MSGR-2.15-IOS"],
       "from": "    - identityKey\n    - updatedAt\n",
       "to": "    - identityKey\n"
     },
@@ -45,15 +45,23 @@
       "scenario": "wire-name mismatch (msgr-server-profile-get-response-v1 avatarUrl serialized as avatar_url)",
       "name": "msgr-server-profile-get-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.18-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      avatarUrl:\n        name: avatarUrl\n",
       "to": "      avatarUrl:\n        name: avatar_url\n"
+    },
+    {
+      "scenario": "wire-name mismatch (msgr-server-profile-get-response-v1 flagsCiphertext serialized as flags_ciphertext)",
+      "name": "msgr-server-profile-get-response-v1",
+      "expectedExit": 1,
+      "consumers": ["MSGR-33.7-IOS"],
+      "from": "      avatarUrl:\n        name: avatarUrl\n        nullable: false\n        optional: true\n      flagsCiphertext:\n        name: flagsCiphertext\n",
+      "to": "      avatarUrl:\n        name: avatarUrl\n        nullable: false\n        optional: true\n      flagsCiphertext:\n        name: flags_ciphertext\n"
     },
     {
       "scenario": "nullable boundary (msgr-server-profile-get-response-v1 identityKey nullable: true)",
       "name": "msgr-server-profile-get-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.18-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      identityKey:\n        name: identityKey\n        nullable: false\n",
       "to": "      identityKey:\n        name: identityKey\n        nullable: true\n"
     },
@@ -61,7 +69,7 @@
       "scenario": "optional boundary (msgr-server-profile-get-response-v1 updatedAt optional: true)",
       "name": "msgr-server-profile-get-response-v1",
       "expectedExit": 1,
-      "consumers": ["MSGR-2.15-IOS"],
+      "consumers": ["MSGR-15.18-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      updatedAt:\n        name: updatedAt\n        nullable: false\n        optional: false\n",
       "to": "      updatedAt:\n        name: updatedAt\n        nullable: false\n        optional: true\n"
     },
@@ -69,7 +77,7 @@
       "scenario": "required-field removal (msgr-server-avatar-upload-url-request-v1 drops contentLength)",
       "name": "msgr-server-avatar-upload-url-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "    - contentLength\n",
       "to": "    - contentBytes\n"
     },
@@ -77,7 +85,7 @@
       "scenario": "wire-name mismatch (msgr-server-avatar-upload-url-request-v1 contentLength serialized as content_length)",
       "name": "msgr-server-avatar-upload-url-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      contentLength:\n        name: contentLength\n",
       "to": "      contentLength:\n        name: content_length\n"
     },
@@ -85,7 +93,7 @@
       "scenario": "nullable boundary (msgr-server-avatar-upload-url-request-v1 contentLength nullable: true)",
       "name": "msgr-server-avatar-upload-url-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "        name: contentLength\n        nullable: false\n",
       "to": "        name: contentLength\n        nullable: true\n"
     },
@@ -93,7 +101,7 @@
       "scenario": "optional boundary (msgr-server-avatar-upload-url-request-v1 contentLength optional: true)",
       "name": "msgr-server-avatar-upload-url-request-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "        name: contentLength\n        nullable: false\n        optional: false\n",
       "to": "        name: contentLength\n        nullable: false\n        optional: true\n"
     },
@@ -101,7 +109,7 @@
       "scenario": "required-field removal (msgr-server-avatar-upload-url-response-v1 drops uploadUrl)",
       "name": "msgr-server-avatar-upload-url-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "    - uploadUrl\n",
       "to": ""
     },
@@ -109,7 +117,7 @@
       "scenario": "wire-name mismatch (msgr-server-avatar-upload-url-response-v1 nested uploadHeaders.content-length serialized as content_length)",
       "name": "msgr-server-avatar-upload-url-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "      uploadHeaders.content-length:\n        name: content-length\n",
       "to": "      uploadHeaders.content-length:\n        name: content_length\n"
     },
@@ -117,7 +125,7 @@
       "scenario": "nullable boundary (msgr-server-avatar-upload-url-response-v1 uploadUrl nullable: true)",
       "name": "msgr-server-avatar-upload-url-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "        name: uploadUrl\n        nullable: false\n",
       "to": "        name: uploadUrl\n        nullable: true\n"
     },
@@ -125,7 +133,7 @@
       "scenario": "optional boundary (msgr-server-avatar-upload-url-response-v1 nested uploadHeaders.content-length optional: true)",
       "name": "msgr-server-avatar-upload-url-response-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "        name: content-length\n        nullable: false\n        optional: false\n",
       "to": "        name: content-length\n        nullable: false\n        optional: true\n"
     },
@@ -133,7 +141,7 @@
       "scenario": "required-field removal (msgr-server-avatar-blob-put-v1 drops content-length)",
       "name": "msgr-server-avatar-blob-put-v1",
       "expectedExit": 1,
-      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-2.15-IOS"],
+      "consumers": ["LEGACY-MSGR-2.8-ANDROID-2.9-IOS", "MSGR-15.1-DESKTOP", "MSGR-2.15-IOS"],
       "from": "    - content-length\n",
       "to": "    - content-range\n"
     },
